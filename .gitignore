@@ -1,0 +1,23 @@
+# сборка
+bin/
+obj/
+dist/
+
+# база и служебные файлы SQLite
+db/*.db
+db/*.db-shm
+db/*.db-wal
+*.db
+*.db-shm
+*.db-wal
+
+# локальные настройки и логи
+*.user
+*.suo
+.vs/
+server.log
+*.log
+
+# системное
+Thumbs.db
+.DS_Store

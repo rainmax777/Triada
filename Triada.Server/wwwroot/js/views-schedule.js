@@ -1,0 +1,490 @@
+import { api } from './api.js';
+import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
+import {
+  esc, money, fmtDate, fmtTime, fmtDateFull, isoDate, todayISO, Calendar, openModal, confirmBox,
+  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS
+} from './ui.js';
+
+const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
+const RSVP_LABELS = { will: 'Буду', no: 'Не буду', late: 'Возможно опоздаю', sick: 'Болею' };
+const trainerIds = (row) => String(row?.trainer_ids || row?.trainer_id || '')
+  .split(',').map((x) => x.trim()).filter(Boolean);
+const trainerNames = (row) => row?.trainer_names || row?.trainer_name || '';
+const trainerNameById = (id) => (state.meta?.trainers || [])
+  .find((t) => Number(t.id) === Number(id))?.full_name || '';
+
+/* ================= календарь ================= */
+export function TrainerCalendarPage(root) {
+  return calendarPage(root, 'trainer');
+}
+
+export function OwnerCalendarPage(root) {
+  return calendarPage(root, 'owner');
+}
+
+async function calendarPage(root, mode) {
+  const isOwnerMode = mode === 'owner';
+  let filters = { trainerId: '', groupId: '' };
+  let selectedDay = todayISO();
+  let rows = [];
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>${isOwnerMode ? 'Расписание школы' : 'Мои занятия'}</h1>
+        <div class="desc">${isOwnerMode ? 'Все группы и преподаватели. Нажмите на занятие, чтобы отметить посещения или изменить его.' : 'Нажмите на занятие, чтобы отметить посещения.'}</div>
+      </div>
+      ${isOwnerMode ? `<div class="actions">
+        <button class="btn btn-primary" data-act="new" type="button">+ Занятие</button>
+        <button class="btn" data-act="generate" type="button">Сгенерировать по шаблону</button>
+        <button class="btn btn-danger" data-act="clear-comments" type="button">Очистить комментарии</button>
+      </div>` : ''}
+    </div>
+
+    ${isOwnerMode ? `<div class="card tight" style="margin-bottom:14px">
+      <div class="chips">
+        ${field({ name: 'f-trainer', label: 'Преподаватель', type: 'select', options: [{ value: '', label: 'Все преподаватели' }, ...trainerOptions()] })}
+        ${field({ name: 'f-group', label: 'Группа', type: 'select', options: [{ value: '', label: 'Все группы' }, ...groupOptions()] })}
+      </div>
+    </div>` : ''}
+
+    <div class="card tight"><div id="cal"></div></div>
+    <div class="day-panel" id="day"></div>`;
+
+  if (isOwnerMode) {
+    const fTrainer = root.querySelector('select[name="f-trainer"]');
+    const fGroup = root.querySelector('select[name="f-group"]');
+    fTrainer.onchange = () => { filters.trainerId = fTrainer.value; load(); };
+    fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
+    root.querySelector('[data-act="new"]').onclick = () => openLessonForm({
+      date: selectedDay,
+      onSaved: () => load()
+    });
+    root.querySelector('[data-act="generate"]').onclick = () => openGenerateModal(() => load());
+    root.querySelector('[data-act="clear-comments"]').onclick = async () => {
+      if (!(await confirmBox('Очистить комментарии для учеников и родителей у всех занятий? Тема, заметка и история посещений не изменятся.', {
+        title: 'Очистка комментариев', okText: 'Очистить'
+      }))) return;
+      try {
+        const res = await api.post('/api/admin/lessons/clear-comments');
+        toast(`Комментарии очищены: ${res.cleared}`, 'good');
+        await load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  }
+
+  const cal = new Calendar(root.querySelector('#cal'), {
+    selected: selectedDay,
+    onMonthChange: () => load(),
+    onDaySelect: (iso) => { selectedDay = iso; renderDay(); },
+    onLessonClick: (id) => openLessonModal(id, () => load())
+  });
+
+  async function load() {
+    const m = cal.month;
+    const from = isoDate(new Date(m.getFullYear(), m.getMonth(), 1 - 7));
+    const to = isoDate(new Date(m.getFullYear(), m.getMonth() + 1, 7));
+    try {
+      if (isOwnerMode) {
+        const q = new URLSearchParams({ from, to });
+        if (filters.trainerId) q.set('trainerId', filters.trainerId);
+        if (filters.groupId) q.set('groupId', filters.groupId);
+        rows = await api.get(`/api/admin/res/lessons?${q}`);
+      } else {
+        rows = await api.get(`/api/trainer/lessons?from=${from}&to=${to}`);
+      }
+      cal.setLessons(rows);
+      renderDay();
+    } catch (e) {
+      toast(e.message, 'bad');
+    }
+  }
+
+  function renderDay() {
+    const list = rows.filter((l) => String(l.starts_at).slice(0, 10) === selectedDay)
+      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    const box = root.querySelector('#day');
+    box.innerHTML = `
+      <div class="card-head" style="margin-top:18px">
+        <h3>${esc(fmtDateFull(selectedDay))}</h3>
+        <span class="badge">${list.length} ${plural(list.length, ['занятие', 'занятия', 'занятий'])}</span>
+        ${isOwnerMode ? '<button class="btn btn-sm more" data-act="new-day" type="button">+ Занятие в этот день</button>' : ''}
+      </div>
+      ${list.length === 0 ? emptyState('На этот день занятий нет') : list.map((l) => `
+        <div class="lesson-row" data-open="${l.id}">
+          <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
+          <div class="lesson-main">
+            <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}</div>
+            <div class="meta">${esc(trainerNames(l))}${l.location_name ? ' · ' + esc(l.location_name) : ''}${l.topic ? ' · ' + esc(l.topic) : ''}</div>
+          </div>
+          <div class="lesson-side">
+            <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
+            <span class="badge">${Number(l.students_count) || 0} уч.</span>
+            <span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+          </div>
+        </div>`).join('')}`;
+
+    box.querySelectorAll('[data-open]').forEach((el) => {
+      el.onclick = () => openLessonModal(Number(el.dataset.open), () => load());
+    });
+    const addBtn = box.querySelector('[data-act="new-day"]');
+    if (addBtn) addBtn.onclick = () => openLessonForm({ date: selectedDay, onSaved: () => load() });
+  }
+
+  await load();
+}
+
+/* ================= подробности и посещения ================= */
+export async function openLessonModal(id, onSaved) {
+  let data;
+  try {
+    data = await api.get(`/api/trainer/lessons/${id}`);
+  } catch (e) {
+    toast(e.message, 'bad');
+    return;
+  }
+  const { lesson, students } = data;
+  const marks = {};
+  for (const s of students) if (s.attendance) marks[s.id] = s.attendance;
+
+  const content = `
+    <div class="kv"><span class="k">Группа</span><span>${esc(lesson.group_name || '—')}</span></div>
+    <div class="kv"><span class="k">Когда</span><span>${esc(fmtDateFull(lesson.starts_at))}, ${esc(fmtTime(lesson.starts_at))} · ${lesson.duration_min} мин</span></div>
+    <div class="kv"><span class="k">Преподаватели</span><span>${esc(trainerNames(lesson) || '—')}</span></div>
+    ${lesson.substituted_at ? `<div class="kv"><span class="k">Замена</span><span class="small">${esc(trainerNameById(lesson.original_trainer_id) || 'прежний преподаватель')} → ${esc(trainerNames(lesson))} · ${esc(fmtDate(lesson.substituted_at))}</span></div>` : ''}
+    <div class="kv"><span class="k">Место</span><span>${esc(lesson.location_name || '—')}${lesson.location_address ? ` · ${esc(lesson.location_address)}` : ''}</span></div>
+    <div class="kv"><span class="k">Статус</span><span>${lessonStatusBadge(lesson.status)}</span></div>
+    ${lesson.notice ? `<div class="notice" style="margin:10px 0">${esc(lesson.notice)}</div>` : ''}
+    <div class="kv"><span class="k">Подтвердили</span><span>${Number(lesson.rsvp_count) || 0} · буду: ${Number(lesson.rsvp_will) || 0}, опоздают: ${Number(lesson.rsvp_late) || 0}, не будут: ${Number(lesson.rsvp_no) || 0}, болеют: ${Number(lesson.rsvp_sick) || 0}</span></div>
+    <div class="form-row" style="margin-top:16px">
+      ${field({ name: 'status', label: 'Статус занятия', type: 'select', value: lesson.status, options: [
+        { value: 'planned', label: 'Занятие будет' }, { value: 'done', label: 'Проведено' }, { value: 'cancelled', label: 'Отменено' }
+      ] })}
+      ${field({ name: 'topic', label: 'Тема занятия', value: lesson.topic || '', placeholder: 'например, связка + баттл' })}
+    </div>
+    <div class="card-head" style="margin-bottom:8px">
+      <h3>Посещения</h3>
+      <span class="badge">${students.length} ${plural(students.length, ['ученик', 'ученика', 'учеников'])}</span>
+      <button class="btn btn-sm more" data-act="all-present" type="button">Все были</button>
+    </div>
+    <div class="small muted" style="margin-bottom:10px">Списание с абонемента идёт за «Был» и «Опоздал». «Уважительная» не списывает.</div>
+    <div id="att-list"></div>
+    <div id="att-warn"></div>`;
+
+  const m = openModal({
+    title: `${lesson.group_name || 'Занятие'} · ${fmtDate(lesson.starts_at)}`,
+    content,
+    wide: true,
+    footer: `
+      <button class="btn" data-act="close" type="button">Закрыть</button>
+      ${['owner', 'admin'].includes(state.user?.role) && lesson.status !== 'cancelled'
+        ? '<button class="btn" data-act="substitute" type="button">Заменить тренера</button>' : ''}
+      ${state.user?.role === 'owner' ? '<button class="btn" data-act="edit" type="button">Изменить занятие</button>' : ''}
+      <button class="btn btn-primary" data-act="save" type="button">Сохранить</button>`
+  });
+  const r = m.root;
+  const list = r.querySelector('#att-list');
+
+  function renderList() {
+    if (students.length === 0) {
+      list.innerHTML = emptyState('В группе пока нет учеников');
+      return;
+    }
+    list.innerHTML = students.map((s) => {
+      const subInfo = s.subscription_id
+        ? `<span class="badge ${Number(s.debt) > 0 ? 'warn' : 'good'}">абонемент до ${esc(fmtDate(s.sub_ends_on))}${Number(s.lessons_total) === 0 ? ' · безлимит' : ` · ${s.lessons_left} зан.`}</span>`
+        : '<span class="badge bad">нет абонемента</span>';
+      return `<div class="att-row" data-row="${s.id}">
+        <div class="att-name">${esc(s.full_name)}<small>${s.phone ? esc(s.phone) : 'телефон не указан'}${s.parents ? ' · ' + esc(s.parents) : ''}</small>
+          <small>${s.rsvp_status ? `Подтверждение: ${esc(RSVP_LABELS[s.rsvp_status] || s.rsvp_status)}${s.rsvp_comment ? ' · ' + esc(s.rsvp_comment) : ''}` : 'Подтверждение: нет'}</small></div>
+        ${subInfo}
+        <div class="seg">
+          ${ATT_ORDER.map((st) => `<button type="button" data-student="${s.id}" data-status="${st}"
+            class="${marks[s.id] === st ? 'on' : ''}" data-v="${st}">${ATT_LABELS[st]}</button>`).join('')}
+        </div>
+      </div>`;
+    }).join('');
+
+    list.querySelectorAll('button[data-status]').forEach((b) => {
+      b.onclick = () => {
+        const sid = b.dataset.student;
+        if (marks[sid] === b.dataset.status) delete marks[sid];
+        else marks[sid] = b.dataset.status;
+        renderList();
+      };
+    });
+  }
+
+  renderList();
+
+  r.querySelector('[data-act="all-present"]').onclick = () => {
+    for (const s of students) marks[s.id] = 'present';
+    renderList();
+  };
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const editBtn = r.querySelector('[data-act="edit"]');
+  if (editBtn) editBtn.onclick = () => {
+    m.close();
+    openLessonForm({ lesson, onSaved });
+  };
+  const subBtn = r.querySelector('[data-act="substitute"]');
+  if (subBtn) subBtn.onclick = () => openSubstituteForm(lesson, () => {
+    m.close();
+    if (onSaved) onSaved();
+  });
+
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const btn = r.querySelector('[data-act="save"]');
+    btn.disabled = true;
+    btn.textContent = 'Сохраняем…';
+    try {
+      const payload = Object.entries(marks).map(([student_id, status]) => ({ student_id: Number(student_id), status }));
+      let unpaid = 0;
+      let unpaidAmount = 0;
+      if (payload.length > 0) {
+        const res = await api.post(`/api/trainer/lessons/${id}/attendance`, { marks: payload });
+        unpaid = res.unpaid || 0;
+        unpaidAmount = Number(res.unpaid_amount) || 0;
+      }
+      const v = formValues(r);
+      await api.put(`/api/trainer/lessons/${id}`, { status: v.status, topic: v.topic });
+      toast(unpaid > 0
+        ? `Сохранено. Без абонемента: ${unpaid}${unpaidAmount > 0 ? ` · разовое ${money(unpaidAmount)}` : ''}`
+        : 'Посещения сохранены', unpaid > 0 ? '' : 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      btn.disabled = false;
+      btn.textContent = 'Сохранить';
+    }
+  };
+}
+
+/* ================= создание и редактирование занятия ================= */
+export function openLessonForm({ lesson = null, date = todayISO(), onSaved } = {}) {
+  const groups = state.meta?.groups || [];
+  const groupField = field({
+    name: 'group_id', label: 'Группа', type: 'select', required: true,
+    options: groups.filter((g) => g.active || Number(g.id) === Number(lesson?.group_id))
+      .map((g) => ({ value: g.id, label: g.name })),
+    value: lesson?.group_id || groups[0]?.id || ''
+  });
+  const content = `
+    ${groupField}
+    <div class="form-row">
+      ${field({ name: 'date', label: 'Дата', type: 'date', required: true, value: String(lesson?.starts_at || date).slice(0, 10) })}
+      ${field({ name: 'time', label: 'Начало', type: 'time', required: true, value: String(lesson?.starts_at || '18:00').slice(11, 16) || '18:00' })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'duration_min', label: 'Длительность, мин', type: 'number', min: 15, step: 5, value: lesson?.duration_min || 60 })}
+      ${field({ name: 'topic', label: 'Тема', value: lesson?.topic || '' })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'trainer_ids', label: 'Преподаватели', type: 'multiselect', options: trainerOptions(),
+        value: trainerIds(lesson), hint: 'Можно выбрать нескольких преподавателей' })}
+      ${field({ name: 'location_id', label: 'Площадка', type: 'select', options: locationOptions(), value: lesson?.location_id || '' })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'status', label: 'Статус', type: 'select', value: lesson?.status || 'planned', options: [
+        { value: 'planned', label: 'Занятие будет' }, { value: 'done', label: 'Проведено' }, { value: 'cancelled', label: 'Отменено' }
+      ] })}
+      ${field({ name: 'price_single', label: 'Цена разового, ₽', type: 'number', min: 0, value: lesson?.price_single || 0 })}
+    </div>
+    ${field({ name: 'note', label: 'Заметка', type: 'textarea', rows: 2, value: lesson?.note || '' })}
+    ${field({ name: 'notice', label: 'Комментарий для учеников и родителей', type: 'textarea', rows: 2, value: lesson?.notice || '', placeholder: 'Например: занятие перенесено на 19:00, зал тот же' })}`;
+
+  const m = openModal({
+    title: lesson ? 'Изменить занятие' : 'Новое занятие',
+    content,
+    footer: `${lesson ? '<button class="btn btn-danger" data-act="delete" type="button">Удалить</button>' : ''}
+      <button class="btn" data-act="close" type="button">Отмена</button>
+      <button class="btn btn-primary" data-act="save" type="button">Сохранить</button>`
+  });
+  const r = m.root;
+
+  const gSel = r.querySelector('select[name="group_id"]');
+  gSel.onchange = () => {
+    const g = groups.find((x) => Number(x.id) === Number(gSel.value));
+    if (!g) return;
+    const trainers = r.querySelector('select[name="trainer_ids"]');
+    const ids = trainerIds(g);
+    Array.from(trainers.options).forEach((o) => { o.selected = ids.includes(String(o.value)); });
+    r.querySelector('select[name="location_id"]').value = g.location_id || '';
+  };
+
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const delBtn = r.querySelector('[data-act="delete"]');
+  if (delBtn) delBtn.onclick = async () => {
+    if (!(await confirmBox('Удалить занятие? Отметки посещений тоже удалятся.'))) return;
+    try {
+      await api.del(`/api/admin/res/lessons/${lesson.id}`);
+      toast('Занятие удалено', 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (!v.group_id) return toast('Выберите группу', 'bad');
+    const startsAt = `${v.date}T${v.time}`;
+    const selectedTrainers = Array.isArray(v.trainer_ids) ? v.trainer_ids.map(Number).filter(Boolean) : [];
+    const payload = {
+      group_id: Number(v.group_id),
+      trainer_id: selectedTrainers[0] || null,
+      trainer_ids: selectedTrainers,
+      location_id: v.location_id ? Number(v.location_id) : null,
+      starts_at: startsAt,
+      duration_min: Number(v.duration_min) || 60,
+      topic: v.topic || '',
+      status: v.status,
+      price_single: Number(v.price_single) || 0,
+      note: v.note || '',
+      notice: v.notice || ''
+    };
+    const btn = r.querySelector('[data-act="save"]');
+    btn.disabled = true;
+    try {
+      if (lesson) await api.put(`/api/admin/res/lessons/${lesson.id}`, payload);
+      else await api.post('/api/admin/res/lessons', payload);
+      toast('Занятие сохранено', 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      btn.disabled = false;
+    }
+  };
+}
+
+/* Замена преподавателя в конкретном занятии: группа и время не меняются. */
+function openSubstituteForm(lesson, onDone) {
+  const current = trainerIds(lesson);
+  const options = trainerOptions().filter((o) => !current.includes(String(o.value)));
+  if (!options.length) {
+    toast('Нет других преподавателей для замены', 'bad');
+    return;
+  }
+  const m = openModal({
+    title: 'Замена преподавателя',
+    content: `
+      <div class="small muted" style="margin-bottom:12px">
+        ${esc(lesson.group_name || 'Занятие')} · ${esc(fmtDateFull(lesson.starts_at))}, ${esc(fmtTime(lesson.starts_at))}<br>
+        Сейчас: ${esc(trainerNames(lesson) || 'не указан')}
+      </div>
+      ${field({ name: 'trainer_id', label: 'Кто проведёт занятие', type: 'select', required: true,
+        options: [{ value: '', label: '— выберите —' }, ...options],
+        hint: 'Группа, время и ученики не меняются. Новый преподаватель получит уведомление.' })}
+      <div class="notice">Если у преподавателя уже есть занятие в это время, сервер не даст сохранить замену — как и при создании занятия.</div>`,
+    footer: `<button class="btn" data-act="close" type="button">Отмена</button>
+      <button class="btn btn-primary" data-act="save" type="button">Заменить</button>`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (!v.trainer_id) return toast('Выберите преподавателя', 'bad');
+    const btn = r.querySelector('[data-act="save"]');
+    btn.disabled = true;
+    try {
+      const res = await api.post(`/api/admin/lessons/${lesson.id}/substitute`, { trainer_id: Number(v.trainer_id) });
+      toast(`Занятие передано: ${res.trainer_names || 'преподаватель'}`, 'good');
+      m.close();
+      if (onDone) onDone();
+    } catch (e) {
+      toast(e.message, 'bad');
+      btn.disabled = false;
+    }
+  };
+}
+
+/* ================= генерация расписания ================= */
+export function openGenerateModal(onSaved) {
+  const today = todayISO();
+  const later = isoDate(new Date(Date.now() + 30 * 864e5));
+  const m = openModal({
+    title: 'Расписание по шаблону',
+    content: `
+      <p class="muted">Занятия создаются для всех активных групп по регулярным слотам. Уже существующие занятия не дублируются.</p>
+      ${field({ name: 'from', label: 'С даты', type: 'date', value: today, required: true })}
+      ${field({ name: 'to', label: 'По дату', type: 'date', value: later, required: true })}
+      ${field({ name: 'group_id', label: 'Группа', type: 'select', options: [{ value: 0, label: 'Все группы' }, ...groupOptions()] })}`,
+    footer: `<button class="btn" data-act="close" type="button">Отмена</button>
+      <button class="btn btn-primary" data-act="save" type="button">Сгенерировать</button>`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    try {
+      const res = await api.post('/api/admin/lessons/generate', {
+        from: v.from, to: v.to, group_id: Number(v.group_id) || null
+      });
+      toast(`Создано занятий: ${res.created}${res.skipped ? `, пропущено дублей: ${res.skipped}` : ''}`, 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= ученики преподавателя ================= */
+export async function TrainerStudentsPage(root) {
+  const rows = await api.get('/api/trainer/students');
+  root.innerHTML = `
+    <div class="page-head"><div><h1>Мои ученики</h1>
+      <div class="desc">Телефоны для связи и статистика посещений</div></div></div>
+    ${rows.length === 0 ? emptyState('Учеников пока нет') : `
+    <div class="table-wrap"><table>
+      <thead><tr><th>Ученик</th><th>Группы</th><th>Контакты</th><th class="num">Посещений</th><th>Последний раз</th></tr></thead>
+      <tbody>${rows.map((s) => `
+        <tr>
+          <td><b>${esc(s.full_name)}</b>${s.phone ? `<div class="small muted">${esc(s.phone)}</div>` : ''}</td>
+          <td>${esc(s.groups || '—')}</td>
+          <td class="small">${esc(s.parents || '—')}</td>
+          <td class="num">${s.visits}</td>
+          <td class="nowrap">${s.last_visit ? esc(fmtDate(s.last_visit)) : '—'}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`}`;
+}
+
+/* ================= зарплата преподавателя ================= */
+export async function TrainerSalaryPage(root) {
+  const month = new Date().toISOString().slice(0, 7);
+  root.innerHTML = `
+    <div class="page-head"><div><h1>Расчёт зарплаты</h1>
+      <div class="desc">Начисления формируются автоматически по вашей ставке</div></div>
+      <div class="actions">${field({ name: 'month', label: 'Месяц', type: 'month', value: month })}</div>
+    </div>
+    <div id="salary-box"><div class="empty">Загрузка…</div></div>`;
+
+  const input = root.querySelector('input[name="month"]');
+  const load = async () => {
+    const box = root.querySelector('#salary-box');
+    try {
+      const s = await api.get(`/api/trainer/salary?month=${encodeURIComponent(input.value || month)}`);
+      const explain = s.pay_type === 'percent'
+        ? `${s.pay_value}% от платежей учеников ваших групп (${money(s.payments_base)})`
+        : s.pay_type === 'per_lesson'
+          ? `${money(s.pay_value)} × ${s.lessons_done} ${plural(s.lessons_done, ['занятие', 'занятия', 'занятий'])}`
+          : 'Фиксированный оклад за месяц';
+      box.innerHTML = `
+        <div class="grid grid-3">
+          <div class="stat accent"><div class="label">Начислено</div><div class="value">${money(s.accrued)}</div><div class="hint">${esc(s.month)}</div></div>
+          <div class="stat"><div class="label">Выплачено</div><div class="value">${money(s.paid)}</div></div>
+          <div class="stat ${Number(s.balance) > 0 ? 'bad' : 'good'}"><div class="label">Остаток к выплате</div><div class="value">${money(s.balance)}</div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="kv"><span class="k">Тип оплаты</span><span>${esc(explain)}</span></div>
+          <div class="kv"><span class="k">Проведено занятий</span><span>${s.lessons_done}</span></div>
+          <div class="kv"><span class="k">База платежей учеников</span><span>${money(s.payments_base)}</span></div>
+          <p class="small muted" style="margin-top:14px">Выплаты фиксирует владелец школы в разделе «Зарплаты». Если цифры расходятся — напишите ему.</p>
+        </div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    }
+  };
+  input.onchange = load;
+  await load();
+}

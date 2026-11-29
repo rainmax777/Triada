@@ -1,0 +1,543 @@
+import { api } from './api.js';
+import { state, setting } from './store.js';
+import {
+  esc, money, fmtDate, fmtTime, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox, field, formValues,
+  toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS
+} from './ui.js';
+
+const CHILD_KEY = 'triada.child';
+const RSVP_LABELS = { will: 'Буду', no: 'Не буду', late: 'Возможно опоздаю', sick: 'Болею' };
+const DEFAULT_SBP_PAYMENT_URL = 'https://qr.nspk.ru/AS1A000FPGGBTSVS84VRQ60HL0EB9DHJ?type=01&bank=100000000111&crc=5547';
+
+// Ссылка на оплату по СБП задаётся владельцем в «Настройках школы».
+// Если настройка пуста (или её нет в базе), используется стандартная ссылка школы.
+function sbpPaymentUrl() {
+  const raw = String(setting('sbp_payment_url', '') || '').trim();
+  const url = raw || DEFAULT_SBP_PAYMENT_URL;
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
+function persistChild(id) {
+  try { sessionStorage.setItem(CHILD_KEY, String(id)); } catch { /* ignore */ }
+}
+
+function pickChild(children) {
+  let stored = 0;
+  try { stored = Number(sessionStorage.getItem(CHILD_KEY)) || 0; } catch { /* ignore */ }
+  return children.find((c) => Number(c.id) === stored) || children[0];
+}
+
+function childSelector(children, currentId) {
+  if (children.length <= 1) return '';
+  return `<div class="chips" style="margin-bottom:16px">
+    ${children.map((c) => `<button class="chip ${Number(c.id) === Number(currentId) ? 'active' : ''}" data-child="${c.id}" type="button">
+      ${esc(c.full_name)}</button>`).join('')}
+  </div>`;
+}
+
+function bindChildSelector(root, children, currentId, onChange) {
+  root.querySelectorAll('[data-child]').forEach((b) => {
+    b.onclick = () => {
+      persistChild(b.dataset.child);
+      onChange(children.find((c) => Number(c.id) === Number(b.dataset.child)));
+    };
+  });
+}
+
+/* ================= расписание ученика ================= */
+export async function MeSchedulePage(root) {
+  const children = await api.get('/api/me/children');
+  if (!children.length) {
+    root.innerHTML = `<div class="page-head"><h1>Расписание</h1></div>
+      ${emptyState('Нет привязанных учеников. Обратитесь к администратору школы.')}`;
+    return;
+  }
+  let current = pickChild(children);
+  let month = new Date();
+  let selected = todayISO();
+  let lessons = [];
+
+  root.innerHTML = `<div class="page-head">
+      <div><h1>Расписание</h1><div class="desc">Личные занятия: предстоящие и прошедшие</div></div>
+    </div>
+    <div id="child-slot"></div>
+    <div class="card tight"><div id="cal"></div></div>
+    <div id="day"></div>
+    <div id="pay-hint"></div>`;
+
+  const calHost = root.querySelector('#cal');
+  let cal = null;
+
+  async function load() {
+    const from = isoDate(new Date(month.getFullYear(), month.getMonth(), 1 - 7));
+    const to = isoDate(new Date(month.getFullYear(), month.getMonth() + 1, 7));
+    try {
+      lessons = await api.get(`/api/me/lessons?studentId=${current.id}&from=${from}&to=${to}`);
+      if (cal) cal.setLessons(lessons);
+      renderDay();
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+
+  function renderDay() {
+    const list = lessons.filter((l) => String(l.starts_at).slice(0, 10) === selected)
+      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    const box = root.querySelector('#day');
+    box.innerHTML = `
+      <div class="card-head" style="margin-top:18px"><h3>${esc(fmtDate(selected))}</h3>
+        <span class="badge">${list.length} ${plural(list.length, ['занятие', 'занятия', 'занятий'])}</span></div>
+      ${list.length === 0 ? emptyState('В этот день занятий нет') : list.map((l) => `
+        <div class="lesson-row" data-l="${l.id}">
+          <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
+          <div class="lesson-main">
+            <div class="nm">${esc(l.group_name)}</div>
+            <div class="meta">${esc(l.direction_name || '')} · ${esc(l.trainer_names || l.trainer_name || '')}${l.location_name ? ' · ' + esc(l.location_name) : ''}</div>
+          </div>
+          <div class="lesson-side">
+            ${l.status === 'cancelled' ? '<span class="badge bad">Отменено</span>'
+              : new Date(l.starts_at) > new Date()
+                ? (Number(l.paid) ? '<span class="badge good">Оплачено</span>' : '<span class="badge warn">Оплата нужна</span>')
+                : attendanceBadge(l.attendance)}
+            <span class="badge info">Записались: ${Number(l.rsvp_count) || 0}</span>
+            ${l.rsvp_status ? `<span class="badge">${esc(RSVP_LABELS[l.rsvp_status] || l.rsvp_status)}</span>` : ''}
+            ${l.notice ? '<span class="badge warn">Комментарий школы</span>' : ''}
+          </div>
+        </div>`).join('')}`;
+
+    box.querySelectorAll('[data-l]').forEach((el) => {
+      el.onclick = () => {
+        const l = list.find((x) => Number(x.id) === Number(el.dataset.l));
+        if (l) showLesson(l);
+      };
+    });
+  }
+
+  function showLesson(l) {
+    const upcoming = l.status !== 'cancelled' && new Date(l.starts_at) > new Date();
+    const count = Number(l.rsvp_count) || 0;
+    const m = openModal({
+      title: l.group_name,
+      content: `
+        <div class="kv"><span class="k">Дата и время</span><span>${esc(fmtDate(l.starts_at))}, ${esc(fmtTime(l.starts_at))} (${l.duration_min} мин)</span></div>
+        <div class="kv"><span class="k">Направление</span><span>${esc(l.direction_name || '—')}</span></div>
+        <div class="kv"><span class="k">Преподаватели</span><span>${esc(l.trainer_names || l.trainer_name || '—')}</span></div>
+        <div class="kv"><span class="k">Место</span><span>${esc(l.location_name || '—')}${l.location_address ? ' · ' + esc(l.location_address) : ''}</span></div>
+        ${l.topic ? `<div class="kv"><span class="k">Тема</span><span>${esc(l.topic)}</span></div>` : ''}
+        <div class="kv"><span class="k">Статус</span><span>${lessonStatusBadge(l.status)}</span></div>
+        ${l.notice ? `<div class="notice" style="margin:10px 0">${esc(l.notice)}</div>` : ''}
+        <div class="kv"><span class="k">Записались</span><span>${count} ${plural(count, ['человек', 'человека', 'человек'])} · буду: ${Number(l.rsvp_will) || 0}, возможно опоздают: ${Number(l.rsvp_late) || 0}</span></div>
+        <div class="kv"><span class="k">Посещение</span><span>${attendanceBadge(l.attendance)}</span></div>
+        <div class="kv"><span class="k">Занятие оплачено</span><span>${Number(l.paid) ? '<span class="badge good">Да</span>' : '<span class="badge warn">Нет</span>'}</span></div>
+        ${l.attendance_comment ? `<div class="kv"><span class="k">Комментарий преподавателя</span><span>${esc(l.attendance_comment)}</span></div>` : ''}
+        ${upcoming ? `
+          <div class="section-title">Подтверждение посещения</div>
+          <div class="chips" id="rsvp-chips">
+            ${Object.entries(RSVP_LABELS).map(([value, label]) => `<button class="chip ${l.rsvp_status === value ? 'active' : ''}" data-rsvp="${value}" type="button">${esc(label)}</button>`).join('')}
+          </div>
+          ${field({ name: 'rsvp_comment', label: 'Комментарий', type: 'textarea', rows: 2, value: l.rsvp_comment || '', placeholder: 'Например: приду позже или буду с формы' })}
+          <button class="btn btn-primary btn-block" data-act="save-rsvp" type="button">Сохранить подтверждение</button>` : ''}`
+    });
+
+    if (!upcoming) return;
+
+    let chosen = l.rsvp_status || '';
+    const chips = m.root.querySelectorAll('[data-rsvp]');
+    chips.forEach((button) => {
+      button.onclick = () => {
+        chosen = button.dataset.rsvp;
+        chips.forEach((other) => other.classList.toggle('active', other === button));
+      };
+    });
+
+    const save = m.root.querySelector('[data-act="save-rsvp"]');
+    save.onclick = async () => {
+      if (!chosen) return toast('Выберите вариант', 'bad');
+      const comment = m.root.querySelector('textarea[name="rsvp_comment"]').value;
+      save.disabled = true;
+      save.textContent = 'Сохраняем…';
+      try {
+        await api.post(`/api/me/lessons/${l.id}/rsvp`, { studentId: current.id, status: chosen, comment });
+        toast('Подтверждение сохранено', 'good');
+        m.close();
+        await load();
+      } catch (e) {
+        toast(e.message, 'bad');
+        save.disabled = false;
+        save.textContent = 'Сохранить подтверждение';
+      }
+    };
+  }
+
+  function mountChild() {
+    root.querySelector('#child-slot').innerHTML = childSelector(children, current.id);
+    bindChildSelector(root, children, current.id, (child) => {
+      current = child;
+      calHost.innerHTML = '';
+      cal = new Calendar(calHost, {
+        selected,
+        onMonthChange: (m) => { month = m; load(); },
+        onDaySelect: (iso) => { selected = iso; renderDay(); },
+        onLessonClick: (id) => {
+          const l = lessons.find((x) => Number(x.id) === id);
+          if (l) showLesson(l);
+        }
+      });
+      mountChild();
+      load();
+    });
+  }
+
+  cal = new Calendar(calHost, {
+    selected,
+    onMonthChange: (m) => { month = m; load(); },
+    onDaySelect: (iso) => { selected = iso; renderDay(); },
+    onLessonClick: (id) => {
+      const l = lessons.find((x) => Number(x.id) === id);
+      if (l) showLesson(l);
+    }
+  });
+
+  mountChild();
+  await load();
+}
+
+/* Заморозка абонемента: пауза в пределах дней, разрешённых тарифом. */
+function openFreezeDialog(sub, studentId, onDone) {
+  if (!sub) return;
+  const left = Math.max(0, Number(sub.freeze_left) || 0);
+  const m = openModal({
+    title: 'Заморозка абонемента',
+    content: `
+      <div class="small muted" style="margin-bottom:12px">${esc(sub.tariff_name || 'Абонемент')} · остаток ${Number(sub.lessons_total) === 0 ? 'безлимит' : `${sub.lessons_left}/${sub.lessons_total}`} зан.</div>
+      ${field({ name: 'days', label: 'На сколько дней', type: 'number', min: 1, max: left, value: left, required: true })}
+      ${field({ name: 'reason', label: 'Причина', type: 'textarea', rows: 3, placeholder: 'Болезнь, поездка…', required: true })}
+      <div class="form-hint">Остаток занятий и оплата сохранятся. После возобновления дата окончания сдвинется на число дней паузы. По тарифу доступно ${left} дн.</div>`,
+    footer: `<button class="btn" data-act="close" type="button">Отмена</button><button class="btn btn-primary" data-act="save" type="button">Заморозить</button>`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const days = Number(v.days) || 0;
+    const reason = String(v.reason || '').trim();
+    if (days < 1) return toast('Укажите срок заморозки', 'bad');
+    if (left > 0 && days > left) return toast(`По тарифу доступно ${left} дн.`, 'bad');
+    if (reason.length < 3) return toast('Укажите причину заморозки', 'bad');
+    try {
+      await api.post(`/api/me/subscriptions/${sub.id}/freeze`, { studentId, days, reason });
+      toast('Абонемент заморожен', 'good');
+      m.close();
+      onDone();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= абонементы ================= */
+export async function MeSubscriptionsPage(root) {
+  const children = await api.get('/api/me/children');
+  if (!children.length) {
+    root.innerHTML = `${emptyState('Нет привязанных учеников. Обратитесь к администратору школы.')}`;
+    return;
+  }
+  let current = pickChild(children);
+
+  root.innerHTML = `<div class="page-head">
+      <div><h1>Абонементы</h1><div class="desc">Сколько занятий осталось, до какой даты действует, что оплачено</div></div>
+      <div class="actions"><a class="btn btn-primary" href="#/me-payments">Оплатить</a></div>
+    </div>
+    <div id="child-slot"></div>
+    <div id="sub-body"><div class="empty">Загрузка…</div></div>`;
+
+  async function load() {
+    const body = root.querySelector('#sub-body');
+    try {
+      const [subs, groups, invoices, tariffs] = await Promise.all([
+        api.get(`/api/me/subscriptions?studentId=${current.id}`),
+        api.get(`/api/me/groups?studentId=${current.id}`),
+        api.get(`/api/me/invoices?studentId=${current.id}`),
+        api.get(`/api/me/tariffs?studentId=${current.id}`)
+      ]);
+      const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
+      const history = subs.filter((s) => s.status !== 'active' && s.status !== 'frozen');
+      const openInvoices = invoices.filter((i) => i.status === 'open');
+      const debt = active.reduce((sum, s) => sum + Number(s.debt || 0), 0)
+        + openInvoices.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+
+      body.innerHTML = `
+        ${debt > 0 ? `<div class="notice">Задолженность по абонементам и счетам: <b>${money(debt)}</b>
+          <a href="#/me-payments" style="text-decoration:underline;margin-left:6px">Как оплатить</a></div>` : ''}
+
+        <div class="grid grid-2">
+          ${active.length === 0 ? emptyState('Активного абонемента нет. Оплатите новый в разделе «Оплата».') : active.map((s) => {
+            const unlimited = Number(s.lessons_total) === 0;
+            const total = Number(s.lessons_total);
+            const left = Number(s.lessons_left);
+            const pct = unlimited ? 100 : Math.round(((total - left) / Math.max(total, 1)) * 100);
+            return `<div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>${esc(s.tariff_name || 'Абонемент')}</h3>
+                  <div class="small muted">${s.group_name ? esc(s.group_name) + ' · ' : ''}${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))}</div>
+                </div>
+                <div class="more">${subscriptionBadge(s.status)}</div>
+              </div>
+              <div class="kv"><span class="k">Осталось занятий</span><span class="strong">${unlimited ? 'безлимит' : `${left} из ${total}`}</span></div>
+              <div class="progress" style="margin:10px 0 4px"><i style="width:${Math.min(100, Math.max(4, pct))}%"></i></div>
+              <div class="small muted">${Number(s.days_left) >= 0 ? `до окончания ${s.days_left} ${plural(s.days_left, ['день', 'дня', 'дней'])}` : 'срок истёк'}</div>
+              ${s.status === 'frozen' ? `<div class="notice" style="margin-top:10px">Абонемент на паузе${s.frozen_until ? ` до ${esc(fmtDate(s.frozen_until))}` : ''}. Остаток занятий сохранён — после возобновления срок сдвинется на дни паузы.
+                <div style="margin-top:8px"><button class="btn btn-sm" data-resume="${s.id}" type="button">Возобновить</button></div></div>` : ''}
+              ${s.status !== 'frozen' && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                Заморозка: доступно ${Number(s.freeze_left)} из ${s.freeze_days} дн.
+                ${Number(s.can_freeze) ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
+              </div>` : ''}
+              ${(s.freezes || []).length ? `<div class="small muted" style="margin-top:8px">Заморозки: ${(s.freezes || []).map((f) => `${fmtDate(f.starts_on)} — ${f.ends_on ? fmtDate(f.ends_on) : 'сейчас'}${Number(f.days) ? ` (${f.days} дн.)` : ''}`).join('; ')}</div>` : ''}
+              <div class="kv" style="margin-top:8px"><span class="k">Стоимость</span><span>${money(s.price)}</span></div>
+              ${Number(s.discount_percent) > 0 ? `<div class="kv"><span class="k">Скидка</span><span>−${Number(s.discount_percent)}% · ${s.discount_type === 'automatic' ? 'автоматическая' : 'индивидуальная'}</span></div>` : ''}
+              <div class="kv"><span class="k">Оплачено</span><span class="${Number(s.debt) > 0 ? 'strong' : ''}">${money(s.amount_paid)}${Number(s.debt) > 0 ? ` · долг ${money(s.debt)}` : ''}</span></div>
+            </div>`;
+          }).join('')}
+        </div>
+
+        ${groups.length ? `<div class="section-title">Группы и преподаватели</div>
+        <div class="grid grid-2">${groups.map((g) => `
+          <div class="card tight">
+            <div class="strong">${esc(g.name)}</div>
+            <div class="small muted">${esc(g.direction_name || '')} · ${esc(g.trainer_names || g.trainer_name || 'преподаватель не назначен')}</div>
+            <div class="small muted">${esc(g.location_name || '')}${g.location_address ? ' · ' + esc(g.location_address) : ''}</div>
+          </div>`).join('')}</div>` : ''}
+
+        ${tariffs.length ? `<div class="section-title">Доступные тарифы</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Группа</th><th>Тариф</th><th>Тип</th><th class="num">Занятий</th><th>Срок</th><th class="num">Цена</th></tr></thead>
+            <tbody>${tariffs.map((t) => `<tr>
+              <td>${esc(t.group_name)}${t.direction_name ? `<div class="small muted">${esc(t.direction_name)}</div>` : ''}</td>
+              <td><b>${esc(t.tariff_name)}</b>${t.description ? `<div class="small muted">${esc(t.description)}</div>` : ''}</td>
+              <td class="small">${({ single: 'Разовое', lessons: 'По количеству', monthly: 'Безлимит' })[t.kind] || t.kind}</td>
+              <td class="num">${Number(t.lessons_count) === 0 ? '∞' : t.lessons_count}</td>
+              <td class="small">${t.duration_days} дн.</td>
+              <td class="num strong">${money(t.price)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${openInvoices.length ? `<div class="section-title">Счета к оплате</div>
+          <div class="table-wrap"><table style="min-width:0">
+            <thead><tr><th>Назначение</th><th>Оплатить до</th><th class="num">Сумма</th></tr></thead>
+            <tbody>${openInvoices.map((i) => `<tr><td>${esc(i.title)}</td><td>${esc(fmtDate(i.due_on))}</td>
+              <td class="num strong">${money(i.amount)}</td></tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${history.length ? `<div class="section-title">История абонементов</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Период</th><th>Абонемент</th><th class="num">Занятий</th><th class="num">Оплачено</th><th>Статус</th></tr></thead>
+            <tbody>${history.map((s) => `<tr>
+              <td class="nowrap">${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))}</td>
+              <td>${esc(s.tariff_name || '—')}</td>
+              <td class="num">${Number(s.lessons_total) === 0 ? '∞' : `${s.lessons_left}/${s.lessons_total}`}</td>
+              <td class="num">${money(s.amount_paid)}</td>
+              <td>${subscriptionBadge(s.status)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : ''}`;
+
+      body.querySelectorAll('[data-freeze]').forEach((b) => {
+        b.onclick = () => openFreezeDialog(active.find((x) => Number(x.id) === Number(b.dataset.freeze)), current.id, load);
+      });
+      body.querySelectorAll('[data-resume]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Возобновить занятия? Срок абонемента продлится на число дней паузы, остаток занятий не изменится.'))) return;
+          try {
+            const r = await api.post(`/api/me/subscriptions/${b.dataset.resume}/resume`, { studentId: current.id });
+            toast(`Занятия возобновлены: срок продлён на ${r.days} дн. до ${fmtDate(r.ends_on)}`, 'good');
+            load();
+          } catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) {
+      body.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    }
+  }
+
+  function mountChild() {
+    root.querySelector('#child-slot').innerHTML = childSelector(children, current.id);
+    bindChildSelector(root, children, current.id, (c) => { current = c; mountChild(); load(); });
+  }
+
+  mountChild();
+  await load();
+}
+
+/* ================= оплата ================= */
+export async function MePaymentsPage(root) {
+  const children = await api.get('/api/me/children');
+  if (!children.length) {
+    root.innerHTML = emptyState('Нет привязанных учеников. Обратитесь к администратору школы.');
+    return;
+  }
+  let current = pickChild(children);
+  const details = setting('payment_details', '');
+  const sbpUrl = sbpPaymentUrl();
+
+  root.innerHTML = `<div class="page-head">
+      <div><h1>Оплата</h1><div class="desc">Абонементы, счета и история платежей</div></div>
+    </div>
+    <div id="child-slot"></div>
+    <div class="grid grid-2" style="align-items:start">
+      <div id="debt-box"></div>
+      <div class="card">
+        <div class="card-head"><h3>Как оплатить</h3></div>
+        <div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(details || 'Реквизиты уточните у администратора школы.')}</div>
+        <div class="kv" style="margin-top:14px"><span class="k">Телефон школы</span><span>${esc(setting('phone', ''))}</span></div>
+        ${sbpUrl ? `<a class="btn btn-primary btn-block" href="${esc(sbpUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:14px">Оплатить онлайн по СБП</a>` : ''}
+        <div class="small muted" style="margin-top:8px">После оплаты нажмите «Сообщить об оплате», чтобы школа зачла платёж.</div>
+        <button class="btn btn-block" data-act="report" type="button" style="margin-top:10px">Сообщить об оплате</button>
+      </div>
+    </div>
+    <div id="data-box"></div>`;
+
+  async function load() {
+    const debtBox = root.querySelector('#debt-box');
+    const dataBox = root.querySelector('#data-box');
+    try {
+      const [subs, invoices, payments, requests] = await Promise.all([
+        api.get(`/api/me/subscriptions?studentId=${current.id}`),
+        api.get(`/api/me/invoices?studentId=${current.id}`),
+        api.get(`/api/me/payments?studentId=${current.id}`),
+        api.get(`/api/me/payment-requests?studentId=${current.id}`)
+      ]);
+      const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
+      const open = invoices.filter((i) => i.status === 'open');
+      const debt = active.reduce((sum, s) => sum + Number(s.debt || 0), 0)
+        + open.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+
+      debtBox.innerHTML = `<div class="card">
+        <div class="card-head"><h3>К оплате сейчас</h3>${debt > 0 ? '<span class="badge bad more">есть долг</span>' : '<span class="badge good more">всё оплачено</span>'}</div>
+        <div class="stat ${debt > 0 ? 'bad' : 'good'}" style="background:transparent;border:0;padding:0">
+          <div class="value">${money(debt)}</div>
+        </div>
+        ${open.map((i) => `<div class="kv"><span class="k">${esc(i.title)} · до ${esc(fmtDate(i.due_on))}</span><span>${money(i.amount)}</span></div>`).join('')}
+        ${active.filter((s) => Number(s.debt) > 0).map((s) => `
+          <div class="kv"><span class="k">${esc(s.tariff_name)} · остаток по абонементу</span><span>${money(s.debt)}</span></div>`).join('')}
+        ${debt === 0 ? '<div class="small muted">Задолженности нет. Спасибо, что вы с нами!</div>' : ''}
+      </div>`;
+
+      dataBox.innerHTML = `
+        <div class="section-title">История платежей</div>
+        ${payments.length === 0 ? emptyState('Платежей пока нет') : `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Дата</th><th>Назначение</th><th>Способ</th><th class="num">Сумма</th></tr></thead>
+          <tbody>${payments.map((p) => `<tr>
+            <td class="nowrap">${esc(fmtDate(p.paid_on))}</td>
+            <td>${esc(p.purpose || p.tariff_name || '—')}${p.comment ? `<div class="small muted">${esc(p.comment)}</div>` : ''}</td>
+            <td>${methodBadge(p.method)}</td>
+            <td class="num strong">${money(p.amount)}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}
+
+        <div class="section-title">Заявки на оплату</div>
+        ${requests.length === 0 ? emptyState('Заявок нет') : `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Дата</th><th class="num">Сумма</th><th>Способ</th><th>Статус</th><th>Комментарий</th></tr></thead>
+          <tbody>${requests.map((r) => `<tr>
+            <td class="nowrap">${esc(fmtDate(r.created_at))}</td>
+            <td class="num">${money(r.amount)}</td>
+            <td>${methodBadge(r.method)}</td>
+            <td>${r.status === 'confirmed' ? '<span class="badge good">Подтверждена</span>'
+              : r.status === 'rejected' ? '<span class="badge bad">Отклонена</span>'
+              : '<span class="badge warn">Ждёт подтверждения</span>'}</td>
+            <td class="small muted">${esc(r.comment || '')}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}`;
+    } catch (e) {
+      debtBox.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    }
+  }
+
+  async function openReport() {
+    const [groups, tariffs] = await Promise.all([
+      api.get(`/api/me/groups?studentId=${current.id}`),
+      api.get(`/api/me/tariffs?studentId=${current.id}`)
+    ]);
+    const canPay = (state.meta?.tariffs || []).some((t) => t.active && (t.kind === 'lessons' || t.kind === 'monthly'));
+    const m = openModal({
+      title: 'Выбрать абонемент и сообщить об оплате',
+      content: `
+        <p class="small muted">Выберите абонемент и группу. Если по группе уже действует абонемент, новый начнётся после его окончания.</p>
+        ${!canPay || groups.length === 0
+          ? '<div class="notice bad">Нет доступных тарифов или групп. Обратитесь к администратору школы.</div>'
+          : `${field({ name: 'group_id', label: 'Группа', type: 'select', required: true,
+              options: [{ value: '', label: '— выберите группу —' }, ...groups.map((g) => ({ value: g.id, label: g.name }))] })}
+            ${field({ name: 'tariff_id', label: 'Абонемент', type: 'select', required: true,
+              options: [{ value: '', label: '— сначала выберите группу —' }] })}
+            <div id="offer-box" class="notice" style="margin-bottom:14px">Выберите группу и абонемент, чтобы увидеть цену.</div>
+            ${field({ name: 'method', label: 'Способ оплаты', type: 'select', options: [
+              { value: 'transfer', label: 'Перевод (СБП / карта)' }, { value: 'cash', label: 'Наличные в зале' }
+            ] })}
+            ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2, placeholder: 'Например: перевёл 4800, плательщик Агеева О.' })}
+            <div class="notice" style="margin-top:6px">Реквизиты: ${esc(setting('payment_details', 'уточните у администратора'))}</div>`}`,
+      footer: `<button class="btn" data-act="close" type="button">Отмена</button>
+        ${groups.length ? '<button class="btn btn-primary" data-act="send" type="button">Отправить заявку</button>' : ''}`
+    });
+    const r = m.root;
+    r.querySelector('[data-act="close"]').onclick = () => m.close();
+    const planSel = r.querySelector('select[name="tariff_id"]');
+    const groupSel = r.querySelector('select[name="group_id"]');
+    const offerBox = r.querySelector('#offer-box');
+    let offer = null;
+
+    async function loadOffer() {
+      offer = null;
+      if (!planSel?.value || !groupSel?.value) {
+        if (offerBox) offerBox.textContent = 'Выберите абонемент и группу, чтобы увидеть цену.';
+        return;
+      }
+      try {
+        offer = await api.get(`/api/me/subscription-offer?studentId=${current.id}&tariffId=${planSel.value}&groupId=${groupSel.value}`);
+        offerBox.innerHTML = `<b>${esc(offer.tariff_name)}</b> · ${esc(offer.group_name)}<br>
+          К оплате: <b>${money(offer.price)}</b>${Number(offer.discount_percent) > 0 ? ` · скидка −${offer.discount_percent}%` : ''}<br>
+          Начало: ${esc(fmtDate(offer.starts_on))}${Number(offer.renewal) ? ` · продление после ${esc(fmtDate(offer.current_ends_on))}` : ''}`;
+      } catch (e) {
+        offer = null;
+        offerBox.innerHTML = `<span class="bad" style="color:#ff9c9c">${esc(e.message)}</span>`;
+      }
+    }
+    function rebuildPlans() {
+      if (!planSel || !groupSel) return;
+      const gid = Number(groupSel.value) || 0;
+      const list = tariffs.filter((t) => Number(t.group_id) === gid
+        && (t.kind === 'lessons' || t.kind === 'monthly'));
+      planSel.innerHTML = `<option value="">— выберите абонемент —</option>` + list.map((t) =>
+        `<option value="${t.tariff_id}">${esc(t.tariff_name)} · ${money(t.price)}</option>`).join('');
+      if (list.length === 1) planSel.value = String(list[0].tariff_id);
+    }
+    if (planSel && groupSel) {
+      rebuildPlans();
+      groupSel.onchange = () => { rebuildPlans(); loadOffer(); };
+      planSel.onchange = loadOffer;
+    }
+
+    const send = r.querySelector('[data-act="send"]');
+    if (send) send.onclick = async () => {
+      const v = formValues(r);
+      if (!v.tariff_id || !v.group_id) return toast('Выберите абонемент и группу', 'bad');
+      try {
+        await api.post('/api/me/payment-requests', {
+          studentId: current.id,
+          tariffId: Number(v.tariff_id),
+          groupId: Number(v.group_id),
+          method: v.method,
+          comment: v.comment || ''
+        });
+        toast('Заявка отправлена. Администратор подтвердит оплату.', 'good');
+        m.close();
+        load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  }
+
+  function mountChild() {
+    root.querySelector('#child-slot').innerHTML = childSelector(children, current.id);
+    bindChildSelector(root, children, current.id, (c) => { current = c; mountChild(); load(); });
+  }
+
+  root.querySelector('[data-act="report"]').onclick = openReport;
+  mountChild();
+  await load();
+}

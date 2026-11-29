@@ -1,0 +1,1801 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using Triada.Api;
+using Triada.Auth;
+using Triada.Data;
+
+// Тесты работают только на временных базах: production-данные не читаются и не изменяются.
+Environment.SetEnvironmentVariable("TRIADA_SEED", "none");
+Environment.SetEnvironmentVariable("TRIADA_BACKUP_EXTERNAL_DIR", null);
+Environment.SetEnvironmentVariable("TRIADA_BACKUP_KEY", null);
+
+var tests = new (string Name, Action Body)[]
+{
+    ("Скидки: итоговая цена и допустимые проценты", DiscountMath),
+    ("Абонемент: цена со скидкой, сроки и остаток занятий", SubscriptionPriceAndTerm),
+    ("Абонемент: оплата при оформлении и закрытие счёта", SubscriptionPaymentAndInvoice),
+    ("Оплаты: несколько платежей, переплата и защита от нулевой суммы", PaymentsRecalculation),
+    ("Продление: новый абонемент начинается после действующего", RenewalAfterActive),
+    ("Продление: без действующего абонемента начинается сегодня", RenewalWithoutActive),
+    ("Продление: ученик не записан в группу — отказ", RenewalRequiresEnrollment),
+    ("Продление: берётся самый поздний действующий абонемент", RenewalUsesLatestEnd),
+    ("Посещение без абонемента: списывается цена разового занятия", UnpaidVisitPrice),
+    ("Тарифы: привязка к группе ограничивает оплату", GroupTariffBinding),
+    ("Тарифы: автопривязка по направлению и длительности занятия", AutoTariffBinding),
+    ("Заморозка: срок сдвигается, остаток занятий сохраняется", FreezeShiftsEndAndKeepsLessons),
+    ("Заморозка: лимит дней по тарифу и история", FreezeLimitByTariff),
+    ("Пароли: массовый сброс, генерация и доступ по площадкам", BulkStudentPasswords),
+    ("Временный пароль: обязательная смена при входе", TemporaryPasswordMustChange),
+    ("Мониторинг: онлайн по окну 5 минут", OpsUsersOnlineWindow),
+    ("Мониторинг: берётся самая свежая живая сессия", OpsUsersPicksFreshSession),
+    ("Мониторинг: адрес показывается как IPv4", OpsUsersIpv4),
+    ("Мониторинг: активность видна после выхода", OpsUsersActivityAfterLogout),
+    ("Сессии: просроченные и лишние входы удаляются", SessionsCleanupKeepsHistory),
+    ("Сессии: повторные входы не копятся", RepeatedLoginsDoNotPileUp),
+    ("Копия базы: создание, проверка и восстановление", BackupCreateAndRestore),
+    ("Копия базы: внешняя зашифрованная копия расшифровывается", BackupExternalEncryption),
+    ("Шифрование: повреждённая копия не совпадает с исходной", CorruptedCipherRejected),
+    ("Обновления: проверка структуры ZIP-пакета", UpdatePackageValidation),
+    ("Обновления: импорт и распаковка пакета", UpdateImportAndExtract),
+    ("Обновления: бэкап кода и базы и задание на откат", UpdateBackupAndJobFlow),
+    ("Обновления: проверка свободного места перед копией и распаковкой", UpdateSpaceChecks),
+    ("Обновления: версия в result.json не подменяет предыдущую запись", UpdateResultVersionRepair),
+    ("Обновления: сбой копирования возвращает прежнюю сборку", UpdateInterruptedCopyRestoresBackup),
+    ("Обновления: менеджер ставится через .pending после остановки", UpdateManagerPendingOnExit),
+    ("Обновления: зависшее задание снимается только на своей версии", UpdateStaleJobCancel),
+    ("Права разработчика: обслуживание разрешено, школьные данные — нет", DeveloperWriteAllowlist),
+    ("Журнал обслуживания: записи переживают замену базы", MaintenanceAuditSurvivesDatabaseReplace),
+    ("Мониторинг: время работы ПК, загрузка ЦП и память машины", MachineStatsSnapshot),
+    ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
+    ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
+    ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
+};
+
+var passed = 0;
+var failed = 0;
+var failures = new List<string>();
+
+Console.WriteLine("Triada · автотесты денег, абонементов и восстановления");
+Console.WriteLine(new string('-', 64));
+
+foreach (var (name, body) in tests)
+{
+    try
+    {
+        body();
+        passed++;
+        Console.WriteLine($"  PASS  {name}");
+    }
+    catch (Exception ex)
+    {
+        failed++;
+        failures.Add(name);
+        Console.WriteLine($"  FAIL  {name}");
+        Console.WriteLine($"        {ex.Message}");
+    }
+}
+
+Console.WriteLine(new string('-', 64));
+Console.WriteLine($"Итог: {passed} из {tests.Length} проверок пройдено, ошибок: {failed}");
+if (failed > 0)
+{
+    Console.WriteLine("Провалены: " + string.Join("; ", failures));
+    return 1;
+}
+return 0;
+
+// ======================= тесты =======================
+
+static void DiscountMath()
+{
+    Check.Near(4180, Discounts.FinalPrice(4400, 5), "4400 ₽ со скидкой 5%");
+    Check.Near(3960, Discounts.FinalPrice(4400, 10), "4400 ₽ со скидкой 10%");
+    Check.Near(0, Discounts.FinalPrice(0, 50), "нулевая база");
+    Check.Near(949.99, Discounts.FinalPrice(999.99, 5), "округление до копеек");
+
+    Check.True(Discounts.IsValidIndividual(0), "0% — допустимая ручная скидка");
+    Check.True(Discounts.IsValidIndividual(5), "5% допустима");
+    Check.True(Discounts.IsValidIndividual(100), "100% допустима");
+    Check.True(!Discounts.IsValidIndividual(3), "3% недопустима");
+    Check.True(!Discounts.IsValidIndividual(7), "7% недопустима (шаг 5)");
+    Check.True(!Discounts.IsValidIndividual(101), "101% недопустима");
+}
+
+static void SubscriptionPriceAndTerm()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Скидочный");
+    var tariff = AddTariff(c, "8 занятий", 4400, 8, 30);
+
+    var id = FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "starts_on": "2026-01-10", "discount_percent": 10 }
+        """));
+    var s = Row(c, id);
+
+    Check.Same(4400d, s["base_price"], "базовая цена");
+    Check.Same(3960d, s["price"], "цена со скидкой");
+    Check.Same(10d, s["discount_percent"], "процент скидки");
+    Check.Same("individual", s["discount_type"], "тип скидки");
+    Check.Same(8L, s["lessons_total"], "занятий в абонементе");
+    Check.Same(8L, s["lessons_left"], "остаток занятий");
+    Check.Same("2026-01-10", s["starts_on"], "дата начала");
+    Check.Same("2026-02-09", s["ends_on"], "дата окончания (30 дней)");
+    Check.Same(0d, s["amount_paid"], "оплачено");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM payments WHERE subscription_id=@id", ("@id", id)),
+        "платёж не создаётся без оплаты");
+}
+
+static void SubscriptionPaymentAndInvoice()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Счёт");
+    var tariff = AddTariff(c, "10 занятий", 5000, 10, 30);
+
+    var id = FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "starts_on": "2026-01-10", "amount_paid": 3000, "create_invoice": true }
+        """));
+    var s = Row(c, id);
+    Check.Same(3000d, s["amount_paid"], "частичная оплата в абонементе");
+
+    var payment = c.Row("SELECT * FROM payments WHERE subscription_id=@id", ("@id", id));
+    Check.True(payment is not null, "платёж при оформлении создан");
+    Check.Same(3000d, payment!["amount"], "сумма платежа");
+
+    var invoice = c.Row("SELECT * FROM invoices WHERE subscription_id=@id", ("@id", id));
+    Check.True(invoice is not null, "счёт на остаток создан");
+    Check.Same(2000d, invoice!["amount"], "остаток по счёту");
+    Check.Same("open", invoice["status"], "счёт открыт");
+
+    var second = FinanceApi.CreatePayment(c, owner, student, 2000, "card", "2026-01-11", id,
+        Convert.ToInt64(invoice["id"]), "Доплата", "");
+    Check.True(second > 0, "доплата проведена");
+    Check.Same(5000d, Row(c, id)["amount_paid"], "абонемент оплачен полностью");
+    Check.Same("paid", c.Row("SELECT status FROM invoices WHERE id=@id", ("@id", invoice["id"]))!["status"],
+        "счёт закрыт после доплаты");
+}
+
+static void PaymentsRecalculation()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Оплаты");
+    var tariff = AddTariff(c, "5 занятий", 5000, 5, 30);
+    var id = FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "starts_on": "2026-01-10" }
+        """));
+
+    FinanceApi.CreatePayment(c, owner, student, 1500, "cash", "2026-01-10", id, null, "Часть 1", "");
+    FinanceApi.CreatePayment(c, owner, student, 3500, "transfer", "2026-01-12", id, null, "Часть 2", "");
+    Check.Same(5000d, Row(c, id)["amount_paid"], "сумма двух платежей");
+    Check.Same(2L, c.Long("SELECT COUNT(*) FROM payments WHERE subscription_id=@id", ("@id", id)), "два платежа");
+
+    FinanceApi.CreatePayment(c, owner, student, 250, "cash", "2026-01-13", id, null, "Переплата", "");
+    Check.Same(5250d, Row(c, id)["amount_paid"], "переплата сохраняется");
+
+    Check.Throws<ApiException>(() =>
+        FinanceApi.CreatePayment(c, owner, student, 0, "cash", "2026-01-14", id, null, "Ноль", ""),
+        "нулевой платёж отклоняется");
+    Check.Throws<ApiException>(() =>
+        FinanceApi.CreatePayment(c, owner, student, -100, "cash", "2026-01-14", id, null, "Минус", ""),
+        "отрицательный платёж отклоняется");
+}
+
+static void RenewalAfterActive()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Продление");
+    var group = AddGroup(c, "Breaking · продление");
+    Enroll(c, student, group);
+    var tariff = AddTariff(c, "30 дней", 4400, 8, 30);
+    var today = DateTime.Today;
+    var currentEnd = today.AddDays(10);
+    AddSubscription(c, student, tariff, group, today.AddDays(-20), currentEnd, 4400, 4400, "active");
+
+    var id = FinanceApi.CreateRenewalSubscription(c, owner, student, tariff, group, 4400, today.ToString("yyyy-MM-dd"));
+    var s = Row(c, id);
+
+    Check.Same(currentEnd.AddDays(1).ToString("yyyy-MM-dd"), s["starts_on"], "начало на следующий день");
+    Check.Same(currentEnd.AddDays(31).ToString("yyyy-MM-dd"), s["ends_on"], "окончание через 30 дней");
+    Check.Same("Продление по заявке ученика", s["comment"], "комментарий продления");
+    Check.Same("active", s["status"], "статус нового абонемента");
+    Check.Same(4400d, s["amount_paid"], "сумма к оплате зафиксирована");
+
+    FinanceApi.CreatePayment(c, owner, student, 4400, "transfer", today.ToString("yyyy-MM-dd"), id, null,
+        "Продление", "");
+    Check.Same(4400d, Row(c, id)["amount_paid"], "оплата продления не удваивается");
+}
+
+static void RenewalWithoutActive()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Без Абонемента");
+    var group = AddGroup(c, "High heels");
+    Enroll(c, student, group);
+    var tariff = AddTariff(c, "30 дней", 3900, 8, 30);
+    var today = DateTime.Today;
+
+    var id = FinanceApi.CreateRenewalSubscription(c, owner, student, tariff, group, 3900, today.ToString("yyyy-MM-dd"));
+    var s = Row(c, id);
+    Check.Same(today.ToString("yyyy-MM-dd"), s["starts_on"], "начало сегодня");
+    Check.Same(today.AddDays(30).ToString("yyyy-MM-dd"), s["ends_on"], "окончание через 30 дней");
+    Check.Same("Оформлен по заявке ученика", s["comment"], "комментарий нового абонемента");
+}
+
+static void RenewalRequiresEnrollment()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Вне Группы");
+    var group = AddGroup(c, "Drumming");
+    var tariff = AddTariff(c, "30 дней", 4400, 8, 30);
+
+    var ex = Check.Throws<ApiException>(() =>
+        FinanceApi.CreateRenewalSubscription(c, owner, student, tariff, group, 4400, Db.Today()),
+        "продление без записи в группу отклоняется");
+    Check.Same(403, ex.Status, "код ошибки 403");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM subscriptions WHERE student_id=@s", ("@s", student)),
+        "абонемент не создан");
+}
+
+static void RenewalUsesLatestEnd()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Два Абонемента");
+    var group = AddGroup(c, "Digital graffiti");
+    Enroll(c, student, group);
+    var tariff = AddTariff(c, "30 дней", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, group, today.AddDays(-10), today.AddDays(5), 4400, 4400, "active");
+    AddSubscription(c, student, tariff, group, today.AddDays(-5), today.AddDays(20), 4400, 4400, "active");
+
+    var id = FinanceApi.CreateRenewalSubscription(c, owner, student, tariff, group, 4400, Db.Today());
+    Check.Same(today.AddDays(21).ToString("yyyy-MM-dd"), Row(c, id)["starts_on"],
+        "начало после самого позднего окончания");
+}
+
+static void FreezeShiftsEndAndKeepsLessons()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Заморозка");
+    var tariff = AddTariff(c, "8 занятий · заморозка", 4400, 8, 30);
+    c.Exec("UPDATE tariffs SET freeze_days=14 WHERE id=@id", ("@id", tariff));
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today.AddDays(-20), today.AddDays(10), 4400, 4400, "active");
+    var id = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+
+    var freezeId = Freezes.Start(c, id, 5, "Болезнь", owner, today.AddDays(-5));
+    var frozen = Row(c, id);
+    Check.Same("frozen", frozen["status"], "статус заморожен");
+    Check.Same(today.AddDays(10).ToString("yyyy-MM-dd"), frozen["ends_on"],
+        "во время паузы срок не меняется");
+    Check.Same(today.AddDays(-5).ToString("yyyy-MM-dd"), frozen["frozen_from"], "начало паузы");
+    Check.Same(today.ToString("yyyy-MM-dd"), frozen["frozen_until"], "плановое возобновление");
+    Check.Same(4L, frozen["lessons_left"], "остаток занятий сохранён");
+    Check.Same(5, Freezes.UsedDays(c, id), "использовано 5 дней паузы");
+    Check.Same(14, Freezes.TariffLimit(c, id), "лимит тарифа читается");
+
+    var (days, endsOn) = Freezes.Resume(c, id, owner);
+    Check.Same(5, days, "фактических дней заморозки");
+    Check.Same(today.AddDays(15).ToString("yyyy-MM-dd"), endsOn, "срок продлён на дни паузы");
+    var resumed = Row(c, id);
+    Check.Same("active", resumed["status"], "статус снова активен");
+    Check.Same(today.AddDays(15).ToString("yyyy-MM-dd"), resumed["ends_on"], "дата окончания сохранена");
+    Check.Same(4L, resumed["lessons_left"], "остаток занятий не изменился");
+    Check.Same("", (string)resumed["frozen_from"]!, "начало паузы очищено");
+
+    var hist = c.Row("SELECT * FROM subscription_freezes WHERE id=@id", ("@id", freezeId))!;
+    Check.Same(5L, hist["days"], "в историю записаны зачтённые дни");
+    Check.Same(5L, hist["planned_days"], "в истории сохранён план");
+    Check.Same(today.ToString("yyyy-MM-dd"), hist["ends_on"], "в истории дата возобновления");
+    Check.Same("Болезнь", hist["reason"], "причина заморозки сохранена");
+    Check.True(Convert.ToInt64(hist["created_by"]) == owner, "автор заморозки");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM audit_log WHERE action='subscription_freeze'"), "заморозка в аудите");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM audit_log WHERE action='subscription_resume'"), "возобновление в аудите");
+}
+
+static void FreezeLimitByTariff()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Лимит");
+    var tariff = AddTariff(c, "8 занятий · лимит 3", 4400, 8, 30);
+    c.Exec("UPDATE tariffs SET freeze_days=3 WHERE id=@id", ("@id", tariff));
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today.AddDays(-10), today.AddDays(20), 4400, 4400, "active");
+    var id = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+
+    Check.Throws<ApiException>(() => Freezes.Start(c, id, 5, "Поездка", owner), "больше лимита тарифа нельзя");
+
+    Freezes.Start(c, id, 3, "Поездка", owner, today.AddDays(-5));
+    var (days, endsOn) = Freezes.Resume(c, id, owner);
+    Check.Same(3, days, "засчитан лимит, а не фактические 5 дней");
+    Check.Same(today.AddDays(23).ToString("yyyy-MM-dd"), endsOn, "срок продлён в пределах лимита");
+    Check.Same(3L, c.Long("SELECT planned_days FROM subscription_freezes WHERE subscription_id=@id", ("@id", id)),
+        "в истории сохранён заявленный план");
+
+    Check.Throws<ApiException>(() => Freezes.Start(c, id, 1, "Ещё", owner), "лимит исчерпан");
+
+    var noFreezeTariff = AddTariff(c, "Без заморозки", 4400, 8, 30);
+    AddSubscription(c, student, noFreezeTariff, null, today, today.AddDays(30), 4400, 4400, "active");
+    var second = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+    Check.Throws<ApiException>(() => Freezes.Start(c, second, 1, "Болезнь", owner),
+        "тариф без заморозки не допускает паузу");
+}
+
+static void BulkStudentPasswords()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = new CurrentUser(Owner(c), "owner", "Владелец", "owner", "", "");
+    var first = AddStudent(c, "Ученик Первый");
+    var second = AddStudent(c, "Ученик Второй");
+    c.Exec("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES('bulk1',@u,@n,@e)",
+        ("@u", first), ("@n", Db.Now()),
+        ("@e", DateTime.Now.AddDays(1).ToString("yyyy-MM-dd HH:mm:ss")));
+
+    var common = StudentPasswords.Reset(c, owner, false, "student2026");
+    Check.Same(2, common.Count, "общий пароль задан всем ученикам");
+    Check.True(common.All(x => x.Password == "student2026"), "в выгрузке общий пароль");
+    Check.True(PasswordMatches(c, first, "student2026") && PasswordMatches(c, second, "student2026"),
+        "пароли сохранены хешем и проверяются");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", first)),
+        "сеансы учеников завершены");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM audit_log WHERE action='password_reset'"),
+        "массовый сброс записан в журнал");
+
+    var generated = StudentPasswords.Reset(c, owner, true);
+    Check.Same(2, generated.Count, "сгенерированы пароли всем ученикам");
+    Check.True(generated.All(x => x.Password.Length == StudentPasswords.GeneratedLength),
+        "длина сгенерированного пароля");
+    Check.Same(2, generated.Select(x => x.Password).Distinct().Count(), "пароли разные");
+    foreach (var s in generated)
+        Check.True(PasswordMatches(c, s.Id, s.Password), "пароль сохранён: " + s.Login);
+    Check.True(!PasswordMatches(c, generated[0].Id, generated[1].Password), "чужой пароль не подходит");
+    Check.True(!PasswordMatches(c, first, "student2026"), "прежний общий пароль больше не действует");
+
+    // администратор с ограничением по площадке сбрасывает пароли только своим ученикам
+    var locA = c.Insert("locations", new Dictionary<string, object?> { ["name"] = "Площадка A" });
+    var locB = c.Insert("locations", new Dictionary<string, object?> { ["name"] = "Площадка B" });
+    c.Exec("UPDATE students SET location_id=@l WHERE user_id=@u", ("@l", locA), ("@u", first));
+    c.Exec("UPDATE students SET location_id=@l WHERE user_id=@u", ("@l", locB), ("@u", second));
+    var adminId = c.Insert("users", new Dictionary<string, object?>
+    {
+        ["role"] = "admin", ["full_name"] = "Админ Площадки", ["login"] = "scope_admin",
+        ["password_hash"] = "x", ["password_salt"] = "y", ["active"] = 1, ["created_at"] = Db.Now()
+    });
+    c.Exec("INSERT INTO admin_locations(user_id,location_id) VALUES(@u,@l)",
+        ("@u", adminId), ("@l", locA));
+    var admin = new CurrentUser(adminId, "admin", "Админ Площадки", "scope_admin", "", "");
+    var scoped = StudentPasswords.Reset(c, admin, false, "other2026");
+    Check.Same(1, scoped.Count, "администратор видит только свой круг");
+    Check.Same(first, scoped[0].Id, "сброшен пароль ученика своей площадки");
+    Check.True(PasswordMatches(c, first, "other2026"), "новый пароль действует");
+    Check.True(!PasswordMatches(c, second, "other2026"), "чужой ученик не тронут");
+
+    Check.True(StudentPasswords.IsValidCommon("student2026"), "обычный пароль допустим");
+    Check.True(!StudentPasswords.IsValidCommon("12345"), "короткий пароль недопустим");
+    Check.True(!StudentPasswords.IsValidCommon("   "), "пробелы недопустимы");
+    Check.True(!StudentPasswords.IsValidCommon(new string('a', 101)), "слишком длинный пароль недопустим");
+}
+
+static void TemporaryPasswordMustChange()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = new CurrentUser(Owner(c), "owner", "Владелец", "owner", "", "");
+    var student = AddStudent(c, "Ученик Временный");
+    var login = (string)c.Row("SELECT login FROM users WHERE id=@id", ("@id", student))!["login"]!;
+
+    StudentPasswords.Reset(c, owner, false, "student2026");
+    Check.Same(1L, c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", student)),
+        "выданный школой пароль помечен временным");
+
+    var auth = new AuthService(t.Db);
+    var first = auth.Login(login, "student2026", "tests", "127.0.0.1");
+    Check.True(first.Ok, "вход с временным паролем");
+    Check.True(first.User!.MustChangePassword, "вход сообщает о необходимости смены");
+    var user = first.User!;
+
+    Check.Same("Текущий пароль неверный", AuthApi.ChangeOwnPassword(c, user, "wrong", "newpass123"),
+        "неверный текущий пароль не даёт сменить");
+    Check.Same("Новый пароль должен отличаться от текущего",
+        AuthApi.ChangeOwnPassword(c, user, "student2026", "student2026"),
+        "нельзя оставить временный пароль");
+    Check.Same(null, AuthApi.ChangeOwnPassword(c, user, "student2026", "newpass123"), "пароль сменён");
+    Check.Same(0L, c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", student)),
+        "признак временного пароля снят");
+
+    Check.True(!auth.Login(login, "student2026", "tests", "127.0.0.1").Ok, "старый пароль больше не подходит");
+    var again = auth.Login(login, "newpass123", "tests", "127.0.0.1");
+    Check.True(again.Ok && !again.User!.MustChangePassword, "новый пароль действует без принудительной смены");
+
+    // сгенерированный пароль тоже временный
+    StudentPasswords.Reset(c, owner, true);
+    Check.Same(1L, c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", student)),
+        "сгенерированный пароль тоже временный");
+
+    // принудительную смену при входе можно выключить настройкой школы
+    StudentPasswords.Reset(c, owner, false, "student2026");
+    c.Exec("INSERT INTO settings(key,value) VALUES('force_password_change','0') ON CONFLICT(key) DO UPDATE SET value='0'");
+    var optional = auth.Login(login, "student2026", "tests", "127.0.0.1");
+    Check.True(optional.Ok && !optional.User!.MustChangePassword,
+        "смена при входе не требуется, если настройка выключена");
+    Check.Same(1L, c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", student)),
+        "признак временного пароля остаётся в базе для будущих проверок");
+
+    c.Exec("UPDATE settings SET value='1' WHERE key='force_password_change'");
+    var required = auth.Login(login, "student2026", "tests", "127.0.0.1");
+    Check.True(required.Ok && required.User!.MustChangePassword,
+        "после включения настройки снова требуется смена");
+}
+
+// ======================= /api/ops/users =======================
+
+static void OpsUsersOnlineWindow()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var now = DateTime.Now;
+    var fresh = AddUser(c, "student", "Ученик Свежий");
+    var stale = AddUser(c, "student", "Ученик Давний");
+    var never = AddUser(c, "student", "Ученик Без Входа");
+    var disabled = AddUser(c, "student", "Ученик Отключённый", active: false);
+
+    c.Exec("UPDATE users SET last_seen_at=@t, last_ip='10.0.0.1' WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-1))), ("@id", fresh));
+    c.Exec("UPDATE users SET last_seen_at=@t WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-6))), ("@id", stale));
+    c.Exec("UPDATE users SET last_seen_at=@t WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-30))), ("@id", disabled));
+
+    var items = OpsApi.UsersActivity(c);
+    Check.Same(5, OpsApi.OnlineWindowMinutes, "окно онлайна — 5 минут");
+    Check.True(items.Single(x => x.UserId == fresh).Online, "активность минуту назад — онлайн");
+    Check.Same("10.0.0.1", items.Single(x => x.UserId == fresh).Ip, "адрес сохранённой активности");
+    Check.True(!items.Single(x => x.UserId == stale).Online, "активность 6 минут назад — уже не в сети");
+    Check.True(!items.Single(x => x.UserId == never).Online, "без входов — не в сети");
+    Check.Same("", items.Single(x => x.UserId == never).LastSeenAt, "у не заходившего время пустое");
+    Check.True(items.All(x => x.UserId != disabled), "отключённые пользователи в список не попадают");
+    Check.True(items[0].Online, "онлайн-пользователи идут первыми");
+
+    // и то же в самом ответе эндпоинта
+    using var doc = JsonDocument.Parse(JsonSerializer.Serialize(OpsApi.UsersOverview(c)));
+    var root = doc.RootElement;
+    Check.Same(5, root.GetProperty("window_minutes").GetInt32(), "окно в ответе");
+    Check.Same(1, root.GetProperty("online").GetInt32(), "онлайн в ответе");
+    Check.Same(items.Count, root.GetProperty("total").GetInt32(), "всего в ответе");
+    var first = root.GetProperty("items")[0];
+    Check.Same(fresh, first.GetProperty("user_id").GetInt64(), "первый в ответе — онлайн");
+    Check.True(first.GetProperty("online").GetBoolean(), "признак онлайна в ответе");
+    Check.Same("10.0.0.1", first.GetProperty("ip").GetString(), "адрес в ответе");
+}
+
+static void OpsUsersPicksFreshSession()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var now = DateTime.Now;
+    var user = AddUser(c, "trainer", "Тренер С Двумя Сессиями");
+    // сохранённая активность старше сессий — должна уступить живой сессии
+    c.Exec("UPDATE users SET last_seen_at=@t, last_ip='10.9.9.9' WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-4))), ("@id", user));
+
+    AddSession(c, user, "192.168.1.50", now.AddMinutes(-1), now.AddDays(1), "Chrome/Windows");
+    AddSession(c, user, "192.168.1.9", now.AddMinutes(-2), now.AddDays(1), "Safari/iPhone");
+    // просроченная сессия свежее всех, но живой не считается
+    AddSession(c, user, "203.0.113.5", now, now.AddDays(-1), "Старый браузер");
+
+    var item = OpsApi.UsersActivity(c).Single(x => x.UserId == user);
+    Check.Same("192.168.1.50", item.Ip, "адрес взят из самой свежей живой сессии");
+    Check.Same("Chrome/Windows", item.UserAgent, "устройство из самой свежей живой сессии");
+    Check.Same(2L, item.Sessions, "считаются только живые сессии");
+    Check.Same(Stamp(now.AddMinutes(-1)), item.LastSeenAt, "время активности — из живой сессии");
+    Check.True(item.Online, "свежая сессия делает пользователя онлайн");
+}
+
+static void OpsUsersIpv4()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var mapped = AddUser(c, "student", "Ученик IPv4-обёртка");
+    var loopback = AddUser(c, "student", "Ученик Локальный");
+    var v6 = AddUser(c, "student", "Ученик IPv6");
+    var empty = AddUser(c, "student", "Ученик Без Адреса");
+
+    c.Exec("UPDATE users SET last_ip='::ffff:192.168.1.77' WHERE id=@id", ("@id", mapped));
+    c.Exec("UPDATE users SET last_ip='::1' WHERE id=@id", ("@id", loopback));
+    c.Exec("UPDATE users SET last_ip='2001:db8::1' WHERE id=@id", ("@id", v6));
+
+    var items = OpsApi.UsersActivity(c);
+    Check.Same("192.168.1.77", items.Single(x => x.UserId == mapped).Ip,
+        "IPv4 в IPv6-обёртке показывается как IPv4");
+    Check.Same("127.0.0.1", items.Single(x => x.UserId == loopback).Ip,
+        "IPv6-петля показывается как 127.0.0.1");
+    Check.Same("2001:db8::1", items.Single(x => x.UserId == v6).Ip, "обычный IPv6 не меняется");
+    Check.Same("", items.Single(x => x.UserId == empty).Ip, "без адреса — пусто");
+
+    // адрес из сессии тоже приводится к IPv4
+    var live = AddUser(c, "student", "Ученик С Сессией");
+    AddSession(c, live, "::ffff:10.1.2.3", DateTime.Now.AddMinutes(-1));
+    Check.Same("10.1.2.3", OpsApi.UsersActivity(c).Single(x => x.UserId == live).Ip,
+        "адрес из сессии приводится к IPv4");
+}
+
+static void OpsUsersActivityAfterLogout()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var now = DateTime.Now;
+    var recent = AddUser(c, "student", "Ученик Вышел Недавно");
+    var old = AddUser(c, "student", "Ученик Вышел Давно");
+
+    // сессии удалены при выходе — остаются только отметки в users
+    c.Exec("UPDATE users SET last_seen_at=@t, last_ip='192.168.0.25' WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-2))), ("@id", recent));
+    c.Exec("UPDATE users SET last_seen_at=@t, last_ip='192.168.0.30' WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-40))), ("@id", old));
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id IN (@a,@b)",
+        ("@a", recent), ("@b", old)), "живых сессий нет — пользователи вышли");
+
+    var items = OpsApi.UsersActivity(c);
+    var r = items.Single(x => x.UserId == recent);
+    Check.True(r.Online, "вышел 2 минуты назад — ещё в пределах окна онлайна");
+    Check.Same(Stamp(now.AddMinutes(-2)), r.LastSeenAt, "время последней активности сохранено");
+    Check.Same("192.168.0.25", r.Ip, "адрес последней активности сохранён");
+    Check.Same(0L, r.Sessions, "после выхода сессий нет");
+
+    var o = items.Single(x => x.UserId == old);
+    Check.True(!o.Online, "вышел 40 минут назад — не в сети");
+    Check.Same(Stamp(now.AddMinutes(-40)), o.LastSeenAt, "время давнего выхода сохранено");
+    Check.Same("192.168.0.30", o.Ip, "адрес давнего выхода сохранён");
+}
+
+// ======================= уборка сессий =======================
+
+static void SessionsCleanupKeepsHistory()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var now = DateTime.Now;
+    var user = AddUser(c, "trainer", "Тренер Много Входов");
+    c.Exec("UPDATE users SET last_seen_at=@t, last_ip='192.168.3.44' WHERE id=@id",
+        ("@t", Stamp(now.AddMinutes(-3))), ("@id", user));
+
+    var tokens = new List<string>();
+    for (var i = 0; i < 12; i++)
+        tokens.Add(AddSession(c, user, $"10.0.0.{i + 1}", now.AddMinutes(-i), now.AddDays(1)));
+    var expired = AddSession(c, user, "203.0.113.9", now, now.AddDays(-2));
+
+    var other = AddUser(c, "student", "Другой Пользователь");
+    var otherToken = AddSession(c, other, "10.9.0.1", now.AddMinutes(-1));
+
+    Check.Same(1, Sessions.PruneExpired(c), "удалена только просроченная сессия");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", expired)),
+        "просроченной сессии больше нет");
+    Check.Same(12L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", user)),
+        "живые сессии до уборки на месте");
+
+    Check.Same(2, Sessions.TrimPerUser(c, user), "сверх лимита удалены два самых старых входа");
+    Check.Same(10L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", user)),
+        "у пользователя остаётся 10 сессий");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", tokens[0])),
+        "самый свежий вход сохранён");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", tokens[9])),
+        "десятый вход сохранён");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", tokens[10])),
+        "одиннадцатый вход удалён");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", tokens[11])),
+        "самый старый вход удалён");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", otherToken)),
+        "сессии других пользователей не тронуты");
+
+    // история последней активности и адреса живёт в users и не должна пострадать
+    Check.Same(Stamp(now.AddMinutes(-3)),
+        c.Scalar("SELECT last_seen_at FROM users WHERE id=@id", ("@id", user)), "время активности сохранено");
+    Check.Same("192.168.3.44", c.Scalar("SELECT last_ip FROM users WHERE id=@id", ("@id", user)),
+        "IP сохранён");
+    var item = OpsApi.UsersActivity(c).Single(x => x.UserId == user);
+    Check.Same(10L, item.Sessions, "в мониторинге 10 сессий");
+    Check.Same("10.0.0.1", item.Ip, "адрес берётся из самой свежей оставшейся сессии");
+
+    Sessions.CleanupAll(c);
+    Check.Same(10L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", user)),
+        "повторная уборка ничего лишнего не удаляет");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", otherToken)),
+        "повторная уборка чужие сессии не трогает");
+}
+
+static void RepeatedLoginsDoNotPileUp()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var user = AddUser(c, "student", "Ученик Частый Вход");
+    var login = Convert.ToString(c.Scalar("SELECT login FROM users WHERE id=@id", ("@id", user)))!;
+    var (hash, salt) = AuthService.HashPassword("test-pass-123");
+    c.Exec("UPDATE users SET password_hash=@h, password_salt=@s WHERE id=@id",
+        ("@h", hash), ("@s", salt), ("@id", user));
+
+    var auth = new AuthService(t.Db);
+    var tokens = new List<string>();
+    for (var i = 0; i < 12; i++)
+    {
+        var res = auth.Login(login, "test-pass-123", "tests/unit", "::ffff:10.0.0.7");
+        Check.True(res.Ok && res.Token is not null, "вход " + (i + 1));
+        tokens.Add(res.Token!);
+    }
+
+    Check.Same(12, tokens.Distinct().Count(), "каждый вход выдаёт свой токен");
+    Check.Same(10L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", user)),
+        "больше 10 живых входов не хранится");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", tokens[^1])),
+        "последний вход остаётся действующим");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM users WHERE id=@id AND last_seen_at<>''", ("@id", user)),
+        "последняя активность записана");
+    Check.Same("::ffff:10.0.0.7", c.Scalar("SELECT last_ip FROM users WHERE id=@id", ("@id", user)),
+        "адрес последнего входа записан");
+
+    // выход удаляет только текущий токен, история активности остаётся
+    auth.Logout(tokens[^1]);
+    Check.Same(9L, c.Long("SELECT COUNT(*) FROM sessions WHERE user_id=@u", ("@u", user)),
+        "выход убирает одну сессию");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM users WHERE id=@id AND last_seen_at<>'' AND last_ip<>''",
+        ("@id", user)), "после выхода активность и адрес сохранены");
+    var item = OpsApi.UsersActivity(c).Single(x => x.UserId == user);
+    Check.Same(9L, item.Sessions, "в мониторинге 9 сессий после выхода");
+    Check.Same("10.0.0.7", item.Ip, "адрес показывается как IPv4");
+    Check.True(item.Online && item.LastSeenAt.Length > 0, "недавний вход виден в мониторинге");
+}
+
+static bool PasswordMatches(SqliteConnection c, long userId, string password)
+{
+    var row = c.Row("SELECT password_hash, password_salt FROM users WHERE id=@id", ("@id", userId));
+    return row is not null &&
+           AuthService.Verify(password, (string)row["password_hash"]!, (string)row["password_salt"]!);
+}
+
+static void UnpaidVisitPrice()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var direction = c.Insert("directions", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking", ["color"] = "#FF4B2B", ["active"] = 1
+    });
+    var group = c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking · разовые", ["direction_id"] = direction, ["capacity"] = 15, ["active"] = 1
+    });
+    c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = "Разовое · Breaking", ["direction_id"] = direction, ["kind"] = "single",
+        ["price"] = 900, ["lessons_count"] = 1, ["duration_days"] = 1, ["active"] = 1
+    });
+    c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = "Разовое общее", ["kind"] = "single",
+        ["price"] = 700, ["lessons_count"] = 1, ["duration_days"] = 1, ["active"] = 1
+    });
+    var startsAt = DateTime.Today.ToString("yyyy-MM-dd") + "T18:00";
+    var lesson = c.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["starts_at"] = startsAt, ["duration_min"] = 60,
+        ["status"] = "planned", ["created_at"] = Db.Now()
+    });
+
+    var student = AddStudent(c, "Ученик Без Абонемента");
+    Enroll(c, student, group);
+    var res = AttendanceService.Mark(c, lesson, student, "present", owner);
+    Check.Same(1L, Convert.ToInt64(res["unpaid_warning"]), "посещение без абонемента помечено неоплаченным");
+    Check.Same(0L, Convert.ToInt64(res["charged"]), "с абонемента ничего не списано");
+    Check.Near(900, Convert.ToDouble(res["unpaid_amount"]), "цена разового по направлению группы");
+
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM invoices WHERE lesson_id=@l AND student_id=@s AND status='open'",
+        ("@l", lesson), ("@s", student)), "разовое посещение стало открытым счётом");
+
+    var debt = DashboardApi.Debtors(c).FirstOrDefault(r => Convert.ToInt64(r["id"]) == student);
+    Check.True(debt is not null, "ученик попал в должники");
+    Check.Near(900, Convert.ToDouble(debt!["unpaid_lessons_amount"]), "сумма разового посещения в долге");
+    Check.Near(900, Convert.ToDouble(debt!["total_debt"]), "долг равен цене разового занятия");
+    Check.Near(900, Convert.ToDouble(DashboardApi.StudentSummary(c, student)["debt"]), "долг в карточке ученика");
+
+    // цена, указанная в занятии, важнее тарифов — счёт обновляется при повторной отметке
+    c.Exec("UPDATE lessons SET price_single=1200 WHERE id=@id", ("@id", lesson));
+    AttendanceService.Mark(c, lesson, student, "present", owner);
+    var withPrice = DashboardApi.Debtors(c).First(r => Convert.ToInt64(r["id"]) == student);
+    Check.Near(1200, Convert.ToDouble(withPrice["total_debt"]), "цена занятия важнее тарифа");
+
+    // оплата без выбора счёта закрывает разовое посещение
+    FinanceApi.CreatePayment(c, owner, student, 1200, "cash", Db.Today(), null, null, "", "");
+    Check.Same("paid", c.Scalar("SELECT status FROM invoices WHERE lesson_id=@l AND student_id=@s",
+        ("@l", lesson), ("@s", student)), "счёт за разовое закрыт оплатой");
+    Check.True(DashboardApi.Debtors(c).All(r => Convert.ToInt64(r["id"]) != student),
+        "после оплаты ученик вышел из должников");
+    Check.Near(0, Convert.ToDouble(DashboardApi.StudentSummary(c, student)["debt"]), "долг в карточке закрыт");
+
+    // с действующим абонементом разовое не начисляется
+    var student2 = AddStudent(c, "Ученик С Абонементом");
+    Enroll(c, student2, group);
+    var tariff = AddTariff(c, "8 занятий", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student2, tariff, group, today.AddDays(-1), today.AddDays(29), 4400, 4400, "active");
+    var res2 = AttendanceService.Mark(c, lesson, student2, "present", owner);
+    Check.Same(1L, Convert.ToInt64(res2["charged"]), "с абонемента списывается занятие");
+    Check.Near(0, Convert.ToDouble(res2["unpaid_amount"]), "разовое не начисляется при абонементе");
+    Check.Same(3L, c.Long("SELECT lessons_left FROM subscriptions WHERE student_id=@s", ("@s", student2)),
+        "остаток занятий уменьшился");
+    Check.True(DashboardApi.Debtors(c).All(r => Convert.ToInt64(r["id"]) != student2),
+        "ученик с абонементом в должники не попадает");
+
+    // оплата без привязки закрывает и недоплату по абонементу
+    var student3 = AddStudent(c, "Ученик С Долгом За Абонемент");
+    Enroll(c, student3, group);
+    AddSubscription(c, student3, tariff, group, today.AddDays(-1), today.AddDays(29), 4400, 0, "active");
+    var debt3 = DashboardApi.Debtors(c).First(r => Convert.ToInt64(r["id"]) == student3);
+    Check.Near(4400, Convert.ToDouble(debt3["total_debt"]), "долг по абонементу");
+    FinanceApi.CreatePayment(c, owner, student3, 1000, "cash", Db.Today(), null, null, "", "");
+    Check.Near(1000, c.Num("SELECT amount_paid FROM subscriptions WHERE student_id=@s", ("@s", student3)),
+        "часть оплаты ушла в абонемент");
+    FinanceApi.CreatePayment(c, owner, student3, 3400, "cash", Db.Today(), null, null, "", "");
+    Check.Near(0, Convert.ToDouble(DashboardApi.StudentSummary(c, student3)["debt"]), "абонемент оплачен полностью");
+    Check.True(DashboardApi.Debtors(c).All(r => Convert.ToInt64(r["id"]) != student3),
+        "после оплаты абонемента ученик вышел из должников");
+}
+
+static void GroupTariffBinding()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var direction = c.Insert("directions", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking", ["color"] = "#FF4B2B", ["active"] = 1
+    });
+    var group = c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking · группа", ["direction_id"] = direction, ["capacity"] = 15, ["active"] = 1
+    });
+    var boundSingle = c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = "Разовое группы", ["kind"] = "single", ["price"] = 1100,
+        ["lessons_count"] = 1, ["duration_days"] = 1, ["active"] = 1
+    });
+    var otherSingle = c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = "Разовое другой группы", ["kind"] = "single", ["price"] = 800,
+        ["lessons_count"] = 1, ["duration_days"] = 1, ["active"] = 1
+    });
+    c.Exec("INSERT INTO group_tariffs(group_id,tariff_id) VALUES(@g,@t)", ("@g", group), ("@t", boundSingle));
+
+    Check.True(Pricing.TariffAvailableForGroup(c, group, boundSingle), "привязанный тариф доступен группе");
+    Check.True(!Pricing.TariffAvailableForGroup(c, group, otherSingle), "непривязанный тариф недоступен группе");
+
+    var lesson = c.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["starts_at"] = DateTime.Today.ToString("yyyy-MM-dd") + "T19:00",
+        ["duration_min"] = 60, ["status"] = "planned", ["created_at"] = Db.Now()
+    });
+    var student = AddStudent(c, "Ученик По Тарифу Группы");
+    Enroll(c, student, group);
+    var res = AttendanceService.Mark(c, lesson, student, "present", owner);
+    Check.Near(1100, Convert.ToDouble(res["unpaid_amount"]), "цена разового берётся из тарифа группы");
+
+    var lessonsTariff = AddTariff(c, "Абонемент группы", 4000, 8, 30);
+    c.Exec("INSERT INTO group_tariffs(group_id,tariff_id) VALUES(@g,@t)", ("@g", group), ("@t", lessonsTariff));
+    var otherLessons = AddTariff(c, "Абонемент другого направления", 5000, 8, 30);
+
+    Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student,
+            Body($$"""{ "tariff_id": {{otherLessons}}, "group_id": {{group}} }""")),
+        "абонемент по непривязанному тарифу не оформляется");
+    var id = FinanceApi.CreateSubscription(c, owner, student,
+        Body($$"""{ "tariff_id": {{lessonsTariff}}, "group_id": {{group}} }"""));
+    Check.Near(4000, c.Num("SELECT price FROM subscriptions WHERE id=@id", ("@id", id)),
+        "абонемент по тарифу группы оформляется");
+
+    // группа без явных привязок по-прежнему использует тарифы направления
+    var freeGroup = AddGroup(c, "Без привязок");
+    Check.True(Pricing.TariffAvailableForGroup(c, freeGroup, otherSingle),
+        "без привязок действуют общие тарифы");
+}
+
+static void AutoTariffBinding()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var breaking = c.Insert("directions", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking", ["color"] = "#FF4B2B", ["active"] = 1
+    });
+    var drumming = c.Insert("directions", new Dictionary<string, object?>
+    {
+        ["name"] = "Drumming", ["color"] = "#2B7BFF", ["active"] = 1
+    });
+
+    long GroupWithSlot(long direction, int minutes)
+    {
+        var g = c.Insert("groups", new Dictionary<string, object?>
+        {
+            ["name"] = $"Группа {direction} · {minutes}", ["direction_id"] = direction,
+            ["capacity"] = 15, ["active"] = 1
+        });
+        c.Insert("schedule_slots", new Dictionary<string, object?>
+        {
+            ["group_id"] = g, ["weekday"] = 1, ["start_time"] = "19:00",
+            ["duration_min"] = minutes, ["active"] = 1
+        });
+        return g;
+    }
+
+    var g60 = GroupWithSlot(breaking, 60);
+    var g90 = GroupWithSlot(breaking, 90);
+    var other60 = GroupWithSlot(drumming, 60);
+
+    long Tariff(long? direction, int minutes, string name) => c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = name, ["kind"] = "lessons", ["direction_id"] = direction,
+        ["duration_min"] = minutes, ["auto_groups"] = 1, ["price"] = 4000,
+        ["lessons_count"] = 8, ["duration_days"] = 30, ["active"] = 1
+    });
+
+    var breaking60 = Tariff(breaking, 60, "Breaking 1 ч");
+    var breaking90 = Tariff(breaking, 90, "Breaking 1,5 ч");
+    var general60 = Tariff(null, 60, "Общий 1 ч");
+
+    Pricing.SyncAutoBindings(c);
+
+    Check.True(Pricing.TariffAvailableForGroup(c, g60, breaking60), "1 ч тариф привязан к группе 1 ч");
+    Check.True(!Pricing.TariffAvailableForGroup(c, g60, breaking90), "1,5 ч тариф не привязан к группе 1 ч");
+    Check.True(Pricing.TariffAvailableForGroup(c, g90, breaking90), "1,5 ч тариф привязан к группе 1,5 ч");
+    Check.True(!Pricing.TariffAvailableForGroup(c, g90, breaking60), "1 ч тариф не привязан к группе 1,5 ч");
+    Check.True(Pricing.TariffAvailableForGroup(c, g60, general60), "общий тариф привязан по длительности");
+    Check.True(!Pricing.TariffAvailableForGroup(c, other60, breaking60), "другое направление не получает тариф");
+
+    // длительность занятия изменилась — состав групп пересобирается
+    c.Exec("UPDATE schedule_slots SET duration_min=90 WHERE group_id=@g", ("@g", g60));
+    Pricing.SyncAutoBindings(c, g60);
+    Check.True(!Pricing.TariffAvailableForGroup(c, g60, breaking60), "после смены длительности 1 ч тариф снят");
+    Check.True(Pricing.TariffAvailableForGroup(c, g60, breaking90), "после смены длительности добавлен 1,5 ч тариф");
+
+    // ручной режим: выбранная группа сохраняется, автоподбор её не трогает
+    c.Exec("UPDATE tariffs SET auto_groups=0 WHERE id=@t", ("@t", breaking60));
+    c.Exec("INSERT INTO group_tariffs(group_id,tariff_id,auto) VALUES(@g,@t,0)", ("@g", g90), ("@t", breaking60));
+    Pricing.SyncAutoBindings(c);
+    Check.True(Pricing.TariffAvailableForGroup(c, g90, breaking60), "ручная привязка сохраняется");
+    Check.True(c.Long("SELECT COUNT(*) FROM group_tariffs WHERE tariff_id=@t AND auto=1", ("@t", breaking60)) == 0,
+        "ручной тариф не получает автопривязок");
+}
+
+static void BackupCreateAndRestore()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    var student = AddStudent(c, "Ученик Копии");
+    AddTariff(c, "Разовая", 800, 1, 1);
+
+    Check.True(BackupStore.Create(t.Db, NullLogger.Instance), "копия создана и проверена");
+    var status = BackupStore.ReadStatus(t.Db);
+    Check.True(status.LastVerified, "копия отмечена проверенной");
+    Check.True(status.LastFileName.StartsWith("triada-"), "имя копии");
+    var backupPath = Path.Combine(BackupStore.DirectoryFor(t.Db), status.LastFileName);
+    Check.True(File.Exists(backupPath), "файл копии существует");
+    Check.True(new FileInfo(backupPath).Length > 0, "файл копии не пуст");
+    Check.True(BackupStore.List(t.Db).Any(f => f.FileName == status.LastFileName), "копия видна в списке");
+
+    var restorePath = Path.Combine(t.Dir, "restore-check.db");
+    Check.True(BackupStore.CopyDatabase(t.Db.FilePath, restorePath, out var error), "копия разворачивается: " + error);
+    using (var restored = new SqliteConnection(new SqliteConnectionStringBuilder
+           {
+               DataSource = restorePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+           }.ToString()))
+    {
+        restored.Open();
+        using var integrity = new SqliteCommand("PRAGMA integrity_check", restored);
+        Check.Same("ok", Convert.ToString(integrity.ExecuteScalar()), "integrity_check восстановленной копии");
+        using var users = new SqliteCommand("SELECT COUNT(*) FROM users", restored);
+        Check.Same(c.Long("SELECT COUNT(*) FROM users"), Convert.ToInt64(users.ExecuteScalar()),
+            "число пользователей совпадает");
+        using var ownerCheck = new SqliteCommand("SELECT COUNT(*) FROM users WHERE id=" + owner, restored);
+        Check.Same(1L, Convert.ToInt64(ownerCheck.ExecuteScalar()), "владелец есть в копии");
+    }
+
+    var before = c.Long("SELECT COUNT(*) FROM users");
+    Check.True(BackupStore.CopyDatabase(backupPath, Path.Combine(t.Dir, "second-check.db"), out _),
+        "повторное восстановление из готовой копии");
+    Check.Same(before, c.Long("SELECT COUNT(*) FROM users"), "текущая база не изменилась");
+}
+
+static void BackupExternalEncryption()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    Owner(c);
+    AddStudent(c, "Ученик Внешней Копии");
+
+    var external = Path.Combine(t.Dir, "external");
+    Directory.CreateDirectory(external);
+    const string key = "unit-test-key-123456789";
+    var oldDir = Environment.GetEnvironmentVariable("TRIADA_BACKUP_EXTERNAL_DIR");
+    var oldKey = Environment.GetEnvironmentVariable("TRIADA_BACKUP_KEY");
+    try
+    {
+        Environment.SetEnvironmentVariable("TRIADA_BACKUP_EXTERNAL_DIR", external);
+        Environment.SetEnvironmentVariable("TRIADA_BACKUP_KEY", key);
+
+        Check.True(BackupStore.Create(t.Db, NullLogger.Instance), "локальная копия создана");
+        var status = BackupStore.ReadStatus(t.Db);
+        Check.True(status.ExternalEncrypted, "внешняя копия зашифрована");
+        Check.True(status.ExternalFile.EndsWith(".enc"), "расширение внешней копии .enc");
+        Check.True(status.ExternalError.Length == 0, "ошибок внешнего копирования нет: " + status.ExternalError);
+
+        var encryptedPath = Path.Combine(external, status.ExternalFile);
+        Check.True(File.Exists(encryptedPath), "зашифрованный файл существует");
+        var decryptedPath = Path.Combine(t.Dir, "external-decrypted.db");
+        Check.True(BackupCipher.Decrypt(encryptedPath, decryptedPath, key, out var decryptError),
+            "копия расшифровывается: " + decryptError);
+        Check.Same(BackupCipher.Sha256(Path.Combine(BackupStore.DirectoryFor(t.Db), status.LastFileName)),
+            BackupCipher.Sha256(decryptedPath), "расшифрованная копия совпадает с локальной");
+
+        var wrongPath = Path.Combine(t.Dir, "wrong-key.db");
+        var wrongOk = BackupCipher.Decrypt(encryptedPath, wrongPath, "definitely-wrong-key", out _);
+        Check.True(!wrongOk || !File.Exists(wrongPath) ||
+                   BackupCipher.Sha256(wrongPath) != BackupCipher.Sha256(decryptedPath),
+            "с чужим ключом данные не совпадают");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("TRIADA_BACKUP_EXTERNAL_DIR", oldDir);
+        Environment.SetEnvironmentVariable("TRIADA_BACKUP_KEY", oldKey);
+    }
+}
+
+static void CorruptedCipherRejected()
+{
+    using var t = new TestDb();
+    var source = Path.Combine(t.Dir, "plain.txt");
+    File.WriteAllText(source, new string('A', 4096) + "конец файла", Encoding.UTF8);
+    var encrypted = Path.Combine(t.Dir, "plain.enc");
+    var decrypted = Path.Combine(t.Dir, "plain.out");
+    const string key = "corruption-test-key";
+
+    Check.True(BackupCipher.Encrypt(source, encrypted, key, out var encryptError),
+        "файл зашифрован: " + encryptError);
+
+    var bytes = File.ReadAllBytes(encrypted);
+    bytes[^1] ^= 0xFF;
+    File.WriteAllBytes(encrypted, bytes);
+    var ok = BackupCipher.Decrypt(encrypted, decrypted, key, out _);
+    Check.True(!ok || BackupCipher.Sha256(decrypted) != BackupCipher.Sha256(source),
+        "повреждённая копия не выдаётся за исходную");
+}
+
+// ======================= обновления =======================
+
+static string[] PackageFiles() => new[]
+{
+    "Triada.dll", "Triada.exe", "coreclr.dll", "appsettings.json",
+    "wwwroot/index.html", "wwwroot/js/app.js"
+};
+
+static void UpdatePackageValidation()
+{
+    var dir = TempDir("update-validate");
+    try
+    {
+        var good = Path.Combine(dir, "good.zip");
+        MakeUpdatePackage(good, "build", PackageFiles(), "1.2.3");
+        var check = UpdateStore.Validate(good);
+        Check.True(check.Ok, "пакет принимается: " + check.Error);
+        Check.Same("1.2.3", check.Version, "версия из build.json");
+        Check.True(check.Files.Any(f => f.EndsWith("wwwroot/js/app.js")), "состав пакета прочитан");
+
+        var flat = Path.Combine(dir, "flat.zip");
+        MakeUpdatePackage(flat, "", PackageFiles());
+        Check.True(UpdateStore.Validate(flat).Ok, "пакет без корневой папки тоже принимается");
+
+        var incomplete = Path.Combine(dir, "incomplete.zip");
+        MakeUpdatePackage(incomplete, "", new[] { "Triada.dll", "Triada.exe", "wwwroot/index.html" });
+        var incompleteCheck = UpdateStore.Validate(incomplete);
+        Check.True(!incompleteCheck.Ok, "неполный пакет отклоняется");
+        Check.True(incompleteCheck.Error.Contains("coreclr.dll"),
+            "сообщение указывает на отсутствующий файл: " + incompleteCheck.Error);
+
+        var wrong = Path.Combine(dir, "wrong.zip");
+        MakeUpdatePackage(wrong, "", new[] { "readme.txt", "wwwroot/index.html" });
+        var wrongCheck = UpdateStore.Validate(wrong);
+        Check.True(!wrongCheck.Ok && wrongCheck.Error.Contains("Triada.dll"),
+            "пакет без сборки отклоняется: " + wrongCheck.Error);
+
+        var unsafePath = Path.Combine(dir, "unsafe.zip");
+        MakeUpdatePackage(unsafePath, "", PackageFiles());
+        using (var zip = ZipFile.Open(unsafePath, ZipArchiveMode.Update))
+        {
+            var entry = zip.CreateEntry("../escape.txt");
+            using var writer = new StreamWriter(entry.Open());
+            writer.Write("bad");
+        }
+        var unsafeCheck = UpdateStore.Validate(unsafePath);
+        Check.True(!unsafeCheck.Ok, "путь за пределы папки отклоняется");
+
+        // Windows PowerShell Compress-Archive может сохранять пути с обратными слэшами
+        var windowsZip = Path.Combine(dir, "windows.zip");
+        using (var zip = ZipFile.Open(windowsZip, ZipArchiveMode.Create))
+        {
+            foreach (var file in PackageFiles().Append("build.json"))
+            {
+                var entry = zip.CreateEntry("pkg\\" + file.Replace('/', '\\'));
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write(file == "build.json" ? "{\"version\":\"2.0.0\"}" : "test");
+            }
+        }
+        var windowsCheck = UpdateStore.Validate(windowsZip);
+        Check.True(windowsCheck.Ok, "архив с обратными слэшами принимается: " + windowsCheck.Error);
+        Check.Same("2.0.0", windowsCheck.Version, "версия читается из архива с обратными слэшами");
+
+        var notZip = Path.Combine(dir, "not.zip");
+        File.WriteAllText(notZip, "это не архив");
+        Check.True(!UpdateStore.Validate(notZip).Ok, "не ZIP отклоняется");
+        Check.True(!UpdateStore.Validate(Path.Combine(dir, "missing.zip")).Ok, "отсутствующий файл отклоняется");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void UpdateImportAndExtract()
+{
+    using var t = new TestDb();
+    var dir = TempDir("update-import");
+    try
+    {
+        var zipPath = Path.Combine(dir, "build.zip");
+        MakeUpdatePackage(zipPath, "Triada-1.2",
+            PackageFiles().Concat(new[] { "data/triada.db", "owner-password.txt" }).ToArray(), "1.2.4");
+
+        using var stream = File.OpenRead(zipPath);
+        var (item, error) = UpdateStore.Import(stream, "build.zip", t.Dir);
+        Check.True(item is not null, "пакет принят: " + error);
+        Check.Same("1.2.4", item!.Version, "версия сохранена в описании пакета");
+        Check.True(item.PackageBytes > 0, "размер пакета записан");
+        Check.Same(64, item.PackageSha256.Length, "SHA256 пакета записан");
+
+        var pkg = Path.Combine(UpdateStore.StampDir(t.Dir, item.Stamp), "pkg");
+        Check.True(File.Exists(Path.Combine(pkg, "Triada.dll")), "Triada.dll распакован без корневой папки");
+        Check.True(File.Exists(Path.Combine(pkg, "wwwroot", "js", "app.js")), "вложенные папки распакованы");
+        Check.True(!File.Exists(Path.Combine(pkg, "data", "triada.db")), "база из пакета не распаковывается");
+        Check.True(File.Exists(Path.Combine(pkg, "owner-password.txt")),
+            "прочие файлы пакета сохраняются");
+        Check.True(UpdateStore.ValidateStaged(pkg).ok, "распакованная сборка проходит проверку");
+
+        var broken = Path.Combine(dir, "broken.zip");
+        File.WriteAllText(broken, "не архив");
+        using var brokenStream = File.OpenRead(broken);
+        var (badItem, badError) = UpdateStore.Import(brokenStream, "broken.zip", t.Dir);
+        Check.True(badItem is null && badError.Length > 0, "битый архив не принимается");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void UpdateBackupAndJobFlow()
+{
+    using var t = new TestDb();
+    var appDir = Path.Combine(t.Dir, "app");
+    Directory.CreateDirectory(Path.Combine(appDir, "wwwroot", "js"));
+    Directory.CreateDirectory(Path.Combine(appDir, "data"));
+    File.WriteAllText(Path.Combine(appDir, "Triada.dll"), "старая сборка");
+    File.WriteAllText(Path.Combine(appDir, "Triada.exe"), "exe");
+    File.WriteAllText(Path.Combine(appDir, "coreclr.dll"), "runtime");
+    File.WriteAllText(Path.Combine(appDir, "wwwroot", "index.html"), "<html></html>");
+    File.WriteAllText(Path.Combine(appDir, "wwwroot", "js", "app.js"), "js");
+    File.WriteAllText(Path.Combine(appDir, "server.log"), "log");
+    File.WriteAllText(Path.Combine(appDir, "data", "secret.txt"), "рабочие данные");
+
+    var stamp = UpdateStore.NewStamp();
+    var pkg = Path.Combine(UpdateStore.StampDir(t.Dir, stamp), "pkg");
+    Directory.CreateDirectory(Path.Combine(pkg, "wwwroot"));
+    File.WriteAllText(Path.Combine(pkg, "Triada.dll"), "новая сборка");
+    File.WriteAllText(Path.Combine(pkg, "Triada.exe"), "exe");
+    File.WriteAllText(Path.Combine(pkg, "coreclr.dll"), "runtime");
+    File.WriteAllText(Path.Combine(pkg, "wwwroot", "index.html"), "<html>new</html>");
+    Directory.CreateDirectory(Path.Combine(pkg, "wwwroot", "js"));
+    File.WriteAllText(Path.Combine(pkg, "wwwroot", "js", "app.js"), "new js");
+
+    Check.True(!UpdateStore.PrepareInstall(t.Dir, appDir, "../evil", "owner").ok, "недопустимый номер отклоняется");
+    var install = UpdateStore.PrepareInstall(t.Dir, appDir, stamp, "owner");
+    Check.True(install.ok, "задание на установку создано вместе с копией: " + install.error);
+    Check.Same("install", UpdateStore.ReadJob(t.Dir)?.Kind, "вид задания");
+    Check.True(!UpdateStore.PrepareInstall(t.Dir, appDir, stamp, "owner").ok,
+        "второе задание не ставится поверх текущего");
+    var backupDir = Path.Combine(UpdateStore.StampDir(t.Dir, stamp), "backup");
+    Check.True(File.Exists(Path.Combine(backupDir, "app", "Triada.dll")), "сборка сохранена в копию");
+    Check.True(File.Exists(Path.Combine(backupDir, "app", "wwwroot", "js", "app.js")), "вложенные файлы сохранены");
+    Check.True(!File.Exists(Path.Combine(backupDir, "app", "data", "secret.txt")), "рабочие данные в копию кода не попадают");
+    Check.True(File.Exists(Path.Combine(backupDir, "db", "triada.db")), "база сохранена в копию");
+
+    UpdateStore.ClearJob(t.Dir);
+    var rollback = UpdateStore.RequestRollback(t.Dir, stamp, "owner");
+    Check.True(rollback.ok, "откат по копии доступен: " + rollback.error);
+    Check.Same("rollback", UpdateStore.ReadJob(t.Dir)?.Kind, "вид задания на откат");
+    UpdateStore.ClearJob(t.Dir);
+    Check.True(!UpdateStore.RequestRollback(t.Dir, "update-19990101-000000", "owner").ok, "без копии откат невозможен");
+
+    var item = UpdateStore.List(t.Dir).FirstOrDefault(i => i.Stamp == stamp);
+    Check.True(item is not null, "обновление видно в списке");
+    Check.True(item!.HasPackage && item.HasBackup, "пакет и копия отмечены");
+    Check.True(item.BackupBytes > 0, "размер копии посчитан");
+    Check.Same("ready", item.State, "состояние: готово к установке");
+
+    UpdateStore.WriteResult(t.Dir, stamp, new UpdateResult
+    {
+        Kind = "install", Stamp = stamp, Ok = false, RolledBack = true,
+        Error = "не запустилась", FinishedAt = Db.Now()
+    });
+    Check.Same("auto_rolled_back", UpdateStore.ReadInfo(t.Dir, stamp)!.State, "автоматический откат виден в списке");
+
+    var logBefore = UpdateStore.ReadLog(t.Dir, stamp);
+    UpdateStore.AppendLog(t.Dir, stamp, "строка журнала");
+    Check.True(UpdateStore.ReadLog(t.Dir, stamp).Contains("строка журнала"), "журнал установки пополняется");
+    Check.True(logBefore.Contains("запрошено"), "создание задания пишется в журнал");
+}
+
+static void UpdateStaleJobCancel()
+{
+    using var t = new TestDb();
+    var appDir = Path.Combine(t.Dir, "app");
+    WriteFiles(appDir, PackageFiles().Select(f => (f, "старое")).ToArray());
+    File.WriteAllText(Path.Combine(appDir, "build.json"), "{\"version\":\"1.1.0\"}");
+
+    var stamp = UpdateStore.NewStamp();
+    var pkg = Path.Combine(UpdateStore.StampDir(t.Dir, stamp), "pkg");
+    WriteFiles(pkg, PackageFiles().Select(f => (f, "новое")).ToArray());
+    File.WriteAllText(Path.Combine(pkg, "build.json"), "{\"version\":\"1.2.3\"}");
+
+    var install = UpdateStore.PrepareInstall(t.Dir, appDir, stamp, "owner");
+    Check.True(install.ok, "задание на установку создано: " + install.error);
+
+    var fresh = UpdateStore.ReadJobState(t.Dir, appDir);
+    Check.True(fresh is not null, "состояние задания читается");
+    Check.Same("1.2.3", fresh!.TargetVersion, "версия задания — из пакета");
+    Check.Same("1.1.0", fresh.RunningVersion, "версия сервера — из сборки приложения");
+    Check.True(!fresh.CanCancel, "свежее задание снять нельзя");
+    Check.True(fresh.CancelReason.Contains("меньше минуты"), "причина объясняет свежесть: " + fresh.CancelReason);
+    Check.True(!UpdateStore.CancelJob(t.Dir, appDir, stamp, "owner").ok, "свежее задание не снимается");
+
+    // служба не выполнила задание, но сервер ещё работает на старой версии
+    var jobPath = UpdateStore.JobPath(t.Dir);
+    var job = UpdateStore.ReadJob(t.Dir)!;
+    job.RequestedAt = DateTime.Now.AddMinutes(-15).ToString("yyyy-MM-dd HH:mm:ss");
+    File.WriteAllText(jobPath, JsonSerializer.Serialize(job, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+    var stale = UpdateStore.ReadJobState(t.Dir, appDir)!;
+    Check.True(stale.AgeMinutes >= 10, "возраст задания посчитан: " + stale.AgeMinutes);
+    Check.True(!stale.CanCancel && stale.CancelReason.Contains("1.2.3"),
+        "задание не снимается, пока сервер на другой версии: " + stale.CancelReason);
+    Check.True(!UpdateStore.CancelJob(t.Dir, appDir, stamp, "owner").ok, "отмена на другой версии не проходит");
+    Check.True(File.Exists(jobPath), "файл задания остался");
+
+    // сервер уже работает на версии задания — менять файлы больше нечего
+    File.WriteAllText(Path.Combine(appDir, "build.json"), "{\"version\":\"1.2.3\"}");
+    var ready = UpdateStore.ReadJobState(t.Dir, appDir)!;
+    Check.True(ready.CanCancel, "на своей версии задание можно снять: " + ready.CancelReason);
+    Check.True(!UpdateStore.CancelJob(t.Dir, appDir, "update-19990101-000000", "owner").ok,
+        "чужой номер задания не принимается");
+
+    var cancel = UpdateStore.CancelJob(t.Dir, appDir, stamp, "owner");
+    Check.True(cancel.ok, "зависшее задание снято: " + cancel.error);
+    Check.True(!File.Exists(jobPath), "файл задания удалён");
+    Check.True(Directory.Exists(pkg), "пакет остался на месте");
+    Check.True(File.Exists(Path.Combine(UpdateStore.StampDir(t.Dir, stamp), "backup", "app", "Triada.dll")),
+        "резервная копия осталась на месте");
+    Check.True(UpdateStore.ReadLog(t.Dir, stamp).Contains("снято"), "снятие записано в журнал");
+    Check.True(UpdateStore.ReadJobState(t.Dir, appDir) is null, "после снятия задания нет");
+
+    // повторное снятие ничего не ломает
+    Check.True(UpdateStore.CancelJob(t.Dir, appDir, stamp, "owner").ok, "повторное снятие безвредно");
+}
+
+static void UpdateSpaceChecks()
+{
+    var dir = TempDir("update-space");
+    try
+    {
+        var enough = UpdateStore.EnsureSpace(500L * 1024 * 1024, 10L * 1024 * 1024, "для копии");
+        Check.True(enough.ok, "при достаточном месте проверка проходит");
+
+        var shortage = UpdateStore.EnsureSpace(120L * 1024 * 1024, 700L * 1024 * 1024,
+            "для резервной копии и распаковки");
+        Check.True(!shortage.ok, "при нехватке места установка отклоняется");
+        Check.True(shortage.error.Contains("Недостаточно свободного места"),
+            "ошибка объясняет нехватку: " + shortage.error);
+        Check.True(shortage.error.Contains("нужно") && shortage.error.Contains("свободно"),
+            "в ошибке есть сколько нужно и сколько свободно: " + shortage.error);
+
+        Check.True(UpdateStore.EnsureSpace(-1, long.MaxValue, "для копии").ok,
+            "неизвестный размер диска не блокирует установку");
+
+        var extract = UpdateStore.CheckExtractSpace(dir, long.MaxValue / 2);
+        Check.True(!extract.ok && extract.error.Contains("распаковки"),
+            "нехватка места под распаковку отклоняется: " + extract.error);
+
+        var appDir = Path.Combine(dir, "app");
+        WriteFiles(appDir, new[] { ("Triada.dll", "dll"), ("wwwroot/index.html", "<html></html>") });
+        var stamp = UpdateStore.NewStamp();
+        Directory.CreateDirectory(Path.Combine(UpdateStore.StampDir(dir, stamp), "pkg"));
+        var install = UpdateStore.CheckInstallSpace(dir, appDir, stamp);
+        Check.True(install.ok, "при обычных размерах установка проходит проверку: " + install.error);
+        Check.True(!UpdateStore.CheckInstallSpace(dir, appDir, "../evil").ok,
+            "недопустимый номер обновления не проверяется по диску");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void UpdateResultVersionRepair()
+{
+    var dir = TempDir("update-result-version");
+    try
+    {
+        var older = "update-20260101-000001";
+        var newer = "update-20260101-000002";
+        WritePackageMeta(dir, older, "2026-01-01 10:00:01");
+        WritePackageMeta(dir, newer, "2026-01-01 10:00:02");
+        UpdateStore.WriteResult(dir, older, new UpdateResult
+        {
+            Kind = "install", Stamp = older, Ok = true, FinishedAt = "2026-01-01 10:00:05", Version = "1.1.7"
+        });
+        UpdateStore.WriteResult(dir, newer, new UpdateResult
+        {
+            Kind = "install", Stamp = newer, Ok = true, FinishedAt = "2026-01-01 10:00:09"
+        });
+
+        // установка ещё идёт: новая сборка уже ответила, а result.json новой записи не записан
+        File.WriteAllText(UpdateStore.JobPath(dir),
+            "{\"kind\":\"install\",\"stamp\":\"" + newer + "\"}");
+        Check.True(!UpdateStore.RepairResultVersion(dir, "1.1.8"),
+            "при незавершённой установке версия не дописывается");
+        Check.Same("1.1.7", UpdateStore.ReadResult(dir, older)!.Version,
+            "версия предыдущей записи не подменена новой");
+        Check.Same("", UpdateStore.ReadResult(dir, newer)!.Version, "результат установки не тронут");
+
+        // задание завершено, но служба записала результат без версии — дописываем последней записи
+        UpdateStore.ClearJob(dir);
+        Check.True(UpdateStore.RepairResultVersion(dir, "1.1.8"),
+            "без задания версия дописывается последней записи");
+        Check.Same("1.1.8", UpdateStore.ReadResult(dir, newer)!.Version, "версия новой записи верная");
+        Check.Same("1.1.7", UpdateStore.ReadResult(dir, older)!.Version, "старая запись не изменилась");
+        Check.True(!UpdateStore.RepairResultVersion(dir, "1.1.9"),
+            "повторно версия не перезаписывается");
+
+        // пустая версия у старой записи не должна заполняться версией текущей сборки
+        UpdateStore.WriteResult(dir, older, new UpdateResult
+        {
+            Kind = "install", Stamp = older, Ok = true, FinishedAt = "2026-01-01 10:00:05"
+        });
+        Check.True(!UpdateStore.RepairResultVersion(dir, "1.1.9"),
+            "старые записи без версии не дозаполняются");
+        Check.Same("", UpdateStore.ReadResult(dir, older)!.Version, "у старой записи версия не появилась");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void DeveloperWriteAllowlist()
+{
+    foreach (var path in new[]
+    {
+        "/api/admin/update/upload", "/api/admin/update/install", "/api/admin/update/rollback",
+        "/api/admin/update/delete", "/api/admin/backups/run", "/api/admin/backups/upload",
+        "/api/admin/backups/restore",
+        "/api/feedback", "/api/feedback/12/reply",
+        "/api/auth/password", "/api/auth/logout", "/api/auth/login"
+    })
+        Check.True(Api.IsDeveloperWriteAllowed(new PathString(path)), "разрешено: " + path);
+
+    // школьные данные и похожие по названию пути не должны попадать под исключение
+    foreach (var path in new[]
+    {
+        "/api/admin/users", "/api/admin/settings", "/api/admin/lessons/generate",
+        "/api/admin/backup", "/api/admin/backups", "/api/admin/backups/run/extra",
+        "/api/admin/update", "/api/admin/update/log", "/api/admin/update/installx",
+        "/api/ops/import/lessons", "/api/ops/waitlist", "/api/me/profile"
+    })
+        Check.True(!Api.IsDeveloperWriteAllowed(new PathString(path)), "запрещено: " + path);
+}
+
+static void MaintenanceAuditSurvivesDatabaseReplace()
+{
+    var dir = TempDir("maintenance-audit");
+    try
+    {
+        MaintenanceAuditStore.Write(dir, 7, "Владелец", "owner", "backup_create", "backup", "triada-1.db");
+        MaintenanceAuditStore.Write(dir, 27, "Разработчик", "developer", "update_rollback", "update",
+            "update-1 · версия 1.1.9");
+        // откат заменяет triada.db, а журнал лежит отдельным файлом рядом с ней
+        Check.True(File.Exists(MaintenanceAuditStore.PathFor(dir)), "журнал хранится вне базы");
+
+        var rows = MaintenanceAuditStore.Read(dir, 10);
+        Check.Same(2, rows.Count, "обе записи прочитаны");
+        Check.Same("backup_create", Convert.ToString(rows[0]["action"]), "первая запись — создание копии");
+        Check.Same("update_rollback", Convert.ToString(rows[1]["action"]), "последняя запись — откат");
+        Check.Same("Разработчик", Convert.ToString(rows[1]["user_name"]), "видно, кто выполнял");
+
+        var limited = MaintenanceAuditStore.Read(dir, 1);
+        Check.Same(1, limited.Count, "ограничение количества записей");
+        Check.Same("update_rollback", Convert.ToString(limited[0]["action"]), "отдаётся последняя запись");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void WritePackageMeta(string dataDir, string stamp, string importedAt)
+{
+    var dir = UpdateStore.StampDir(dataDir, stamp);
+    Directory.CreateDirectory(dir);
+    File.WriteAllText(Path.Combine(dir, "package.json"),
+        "{\"imported_at\":\"" + importedAt + "\"}");
+}
+
+static void UpdateInterruptedCopyRestoresBackup()
+{
+    var dir = TempDir("update-copy-fail");
+    try
+    {
+        var appDir = Path.Combine(dir, "app");
+        var dataDir = Path.Combine(dir, "data");
+        var stamp = UpdateStore.NewStamp();
+        var stampDir = UpdateStore.StampDir(dataDir, stamp);
+        var pkg = Path.Combine(stampDir, "pkg");
+        var backupApp = Path.Combine(stampDir, "backup", "app");
+
+        var oldFiles = new[]
+        {
+            ("Triada.dll", "старая сборка"), ("Triada.exe", "exe"), ("coreclr.dll", "runtime"),
+            ("wwwroot/index.html", "<html>old</html>")
+        };
+        var pkgFiles = new[]
+        {
+            ("Triada.dll", "новая сборка"), ("Triada.exe", "exe"), ("coreclr.dll", "runtime"),
+            ("wwwroot/index.html", "<html>new</html>"), ("extra/new.dll", "лишний файл")
+        };
+        WriteFiles(pkg, pkgFiles);
+        WriteFiles(backupApp, oldFiles);
+        WriteFiles(appDir, oldFiles);
+        // как будто часть новой сборки уже легла на диск
+        File.WriteAllText(Path.Combine(appDir, "Triada.dll"), "новая сборка");
+        // копирование сорвётся на этом файле: на его месте в папке сервера лежит папка
+        Directory.CreateDirectory(Path.Combine(appDir, "extra", "new.dll"));
+
+        var outcome = UpdateApply.Install(pkg, appDir, dataDir, stampDir, stamp, out var error, out var restored);
+        Check.Same(UpdateApplyOutcome.Failed, outcome, "сбой копирования не считается установкой: " + error);
+        Check.True(restored, "прежняя сборка возвращена сразу же: " + error);
+        Check.True(error.Contains("резервной копии"), "ошибка объясняет возврат копии: " + error);
+        Check.Same("старая сборка", File.ReadAllText(Path.Combine(appDir, "Triada.dll")),
+            "наполовину заменённый файл возвращён из копии");
+        Check.Same("<html>old</html>", File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html")),
+            "остальные файлы сборки тоже прежние");
+        Check.True(!File.Exists(Path.Combine(stampDir, UpdateApply.FailedMarker)),
+            "метка сбоя снята после возврата копии");
+
+        // вернуть копию не удалось: сервер не должен запускаться со смешанной сборкой
+        var blockedStamp = stamp + "-b";
+        var blockedDir = UpdateStore.StampDir(dataDir, blockedStamp);
+        var blockedApp = Path.Combine(dir, "app-b");
+        WriteFiles(Path.Combine(blockedDir, "pkg"), pkgFiles);
+        WriteFiles(blockedApp, oldFiles);
+        Directory.CreateDirectory(Path.Combine(blockedApp, "extra", "new.dll"));
+
+        var blocked = UpdateApply.Install(Path.Combine(blockedDir, "pkg"), blockedApp, dataDir,
+            blockedDir, blockedStamp, out var blockedError, out var blockedRestored);
+        Check.Same(UpdateApplyOutcome.Blocked, blocked, "запуск со смешанной сборкой запрещён: " + blockedError);
+        Check.True(!blockedRestored, "отказ не выдаётся за удачный откат");
+        Check.True(File.Exists(Path.Combine(blockedDir, UpdateApply.FailedMarker)),
+            "метка сбоя остаётся до возврата копии");
+
+        // копия появилась — повторная попытка возвращает прежнюю сборку
+        WriteFiles(Path.Combine(blockedDir, "backup", "app"), oldFiles);
+        var retry = UpdateApply.Install(Path.Combine(blockedDir, "pkg"), blockedApp, dataDir,
+            blockedDir, blockedStamp, out var retryError, out var retryRestored);
+        Check.Same(UpdateApplyOutcome.Failed, retry, "повторная попытка вернула копию: " + retryError);
+        Check.True(retryRestored && retryError.Contains("резервной копии"), "повтор тоже сообщает о возврате");
+        Check.Same("старая сборка", File.ReadAllText(Path.Combine(blockedApp, "Triada.dll")),
+            "после повтора сборка прежняя");
+        Check.True(!File.Exists(Path.Combine(blockedDir, UpdateApply.FailedMarker)),
+            "метка снята после успешного повтора");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void UpdateManagerPendingOnExit()
+{
+    var dir = TempDir("update-manager-pending");
+    try
+    {
+        var appDir = Path.Combine(dir, "app");
+        var dataDir = Path.Combine(dir, "data");
+        var stamp = UpdateStore.NewStamp();
+        var stampDir = UpdateStore.StampDir(dataDir, stamp);
+        var pkg = Path.Combine(stampDir, "pkg");
+
+        var oldFiles = new[]
+        {
+            ("Triada.dll", "старая сборка"), ("Triada.exe", "exe"), ("coreclr.dll", "runtime"),
+            ("wwwroot/index.html", "<html>old</html>"), (UpdateApply.ManagerExeName, "старый менеджер")
+        };
+        var pkgFiles = new[]
+        {
+            ("Triada.dll", "новая сборка"), ("Triada.exe", "exe"), ("coreclr.dll", "runtime"),
+            ("wwwroot/index.html", "<html>new</html>"), (UpdateApply.ManagerExeName, "новый менеджер")
+        };
+        WriteFiles(pkg, pkgFiles);
+        WriteFiles(Path.Combine(stampDir, "backup", "app"), oldFiles);
+        WriteFiles(appDir, oldFiles);
+
+        var outcome = UpdateApply.Install(pkg, appDir, dataDir, stampDir, stamp, out var error, out var restored);
+        Check.Same(UpdateApplyOutcome.Ok, outcome, "установка прошла: " + error);
+        Check.True(!restored, "откат не потребовался");
+
+        // работающий exe службы не подменяется под собой: он остаётся прежним
+        Check.Same("старый менеджер", File.ReadAllText(Path.Combine(appDir, UpdateApply.ManagerExeName)),
+            "работающий Triada.Manager.exe не заменён");
+        var pending = Path.Combine(appDir, UpdateApply.PendingManagerName);
+        Check.True(File.Exists(pending), "новая копия менеджера лежит рядом как .pending");
+        Check.Same("новый менеджер", File.ReadAllText(pending), "в .pending лежит файл из пакета");
+        Check.True(!File.Exists(Path.Combine(appDir, UpdateApply.PendingManagerTempName)),
+            "временный файл копии не остаётся");
+        Check.Same("новая сборка", File.ReadAllText(Path.Combine(appDir, "Triada.dll")),
+            "остальная сборка обновлена");
+
+        // обрыв прошлой копии не должен ни примениться, ни помешать замене
+        File.WriteAllText(Path.Combine(appDir, UpdateApply.PendingManagerTempName), "обрыв");
+
+        // подмена выполняется после остановки процесса, следующий запуск читает новый exe
+        Check.True(UpdateApply.ApplyPendingManager(appDir), "после остановки .pending применяется");
+        Check.Same("новый менеджер", File.ReadAllText(Path.Combine(appDir, UpdateApply.ManagerExeName)),
+            "на месте менеджера новая копия");
+        Check.True(!File.Exists(pending), ".pending после применения убран");
+        Check.True(!File.Exists(Path.Combine(appDir, UpdateApply.PendingManagerTempName)),
+            "недокопированный временный файл убран при подмене");
+        Check.Same(0, Directory.GetFiles(appDir, UpdateApply.ManagerExeName + ".old-*").Length,
+            "временная копия прежнего exe удалена");
+        Check.True(!UpdateApply.ApplyPendingManager(appDir), "без .pending применять нечего");
+
+        // сбой откладывания менеджера не срывает установку, но виден в журнале
+        var logApp = Path.Combine(dir, "app-log");
+        WriteFiles(logApp, oldFiles);
+        // на месте временного файла — папка: копирование .pending сорвётся
+        Directory.CreateDirectory(Path.Combine(logApp, UpdateApply.PendingManagerTempName));
+        var messages = new List<string>();
+        var logOutcome = UpdateApply.Install(pkg, logApp, dataDir, stampDir, stamp,
+            out var logError, out _, messages.Add);
+        Check.Same(UpdateApplyOutcome.Ok, logOutcome, "сбой .pending не срывает установку: " + logError);
+        Check.True(!File.Exists(Path.Combine(logApp, UpdateApply.PendingManagerName)), ".pending не создан");
+        Check.Same("новая сборка", File.ReadAllText(Path.Combine(logApp, "Triada.dll")),
+            "сборка всё равно обновлена");
+        Check.True(messages.Any(m => m.Contains(UpdateApply.PendingManagerName)),
+            "сбой .pending записан в журнал: " + string.Join("; ", messages));
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void WriteFiles(string root, (string Path, string Text)[] files)
+{
+    foreach (var (path, text) in files)
+    {
+        var full = Path.Combine(root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+    }
+}
+
+static string TempDir(string name)
+{
+    var dir = Path.Combine(Path.GetTempPath(), "triada-tests", name, Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    return dir;
+}
+
+static void TryDeleteDir(string dir)
+{
+    try { Directory.Delete(dir, true); } catch { }
+}
+
+static void MakeUpdatePackage(string path, string prefix, string[] files, string version = "")
+{
+    using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+    foreach (var file in files)
+    {
+        var name = (prefix.Length > 0 ? prefix + "/" : "") + file;
+        var entry = zip.CreateEntry(name);
+        using var writer = new StreamWriter(entry.Open());
+        if (file == "build.json" && version.Length > 0) writer.Write($"{{\"version\":\"{version}\"}}");
+        else writer.Write("test");
+    }
+    if (version.Length > 0 && !files.Contains("build.json"))
+    {
+        var entry = zip.CreateEntry((prefix.Length > 0 ? prefix + "/" : "") + "build.json");
+        using var writer = new StreamWriter(entry.Open());
+        writer.Write($"{{\"version\":\"{version}\"}}");
+    }
+}
+
+// ======================= помощники =======================
+
+static long Owner(SqliteConnection c) => c.Long("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1");
+
+static string Stamp(DateTime at) => at.ToString("yyyy-MM-dd HH:mm:ss");
+
+static long AddUser(SqliteConnection c, string role, string name, bool active = true)
+    => c.Insert("users", new Dictionary<string, object?>
+    {
+        ["role"] = role, ["full_name"] = name,
+        ["login"] = "test_" + Guid.NewGuid().ToString("N")[..10],
+        ["password_hash"] = "x", ["password_salt"] = "y",
+        ["active"] = active ? 1 : 0, ["created_at"] = Db.Now()
+    });
+
+static string AddSession(SqliteConnection c, long userId, string ip,
+    DateTime? seen = null, DateTime? expires = null, string userAgent = "")
+{
+    var token = "tok_" + Guid.NewGuid().ToString("N");
+    c.Insert("sessions", new Dictionary<string, object?>
+    {
+        ["token"] = token,
+        ["user_id"] = userId,
+        ["created_at"] = Db.Now(),
+        ["expires_at"] = Stamp(expires ?? DateTime.Now.AddDays(1)),
+        ["user_agent"] = userAgent, ["ip"] = ip,
+        ["last_seen_at"] = Stamp(seen ?? DateTime.Now)
+    });
+    return token;
+}
+
+static long AddStudent(SqliteConnection c, string name)
+{
+    var login = "test_" + Guid.NewGuid().ToString("N")[..10];
+    var id = c.Insert("users", new Dictionary<string, object?>
+    {
+        ["role"] = "student", ["full_name"] = name, ["login"] = login,
+        ["password_hash"] = "x", ["password_salt"] = "y", ["active"] = 1, ["created_at"] = Db.Now()
+    });
+    c.Insert("students", new Dictionary<string, object?> { ["user_id"] = id, ["status"] = "active" });
+    return id;
+}
+
+static long AddTariff(SqliteConnection c, string name, double price, int lessons, int days)
+    => c.Insert("tariffs", new Dictionary<string, object?>
+    {
+        ["name"] = name, ["kind"] = "lessons", ["price"] = price,
+        ["lessons_count"] = lessons, ["duration_days"] = days, ["active"] = 1
+    });
+
+static long AddGroup(SqliteConnection c, string name)
+    => c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = name, ["capacity"] = 15, ["active"] = 1
+    });
+
+static void Enroll(SqliteConnection c, long student, long group)
+    => c.Insert("enrollments", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["group_id"] = group,
+        ["started_on"] = Db.Today(), ["active"] = 1
+    });
+
+static void AddSubscription(SqliteConnection c, long student, long tariff, long? group,
+    DateTime starts, DateTime ends, double price, double paid, string status)
+    => c.Insert("subscriptions", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["tariff_id"] = tariff, ["group_id"] = group,
+        ["purchased_on"] = Db.Today(), ["starts_on"] = starts.ToString("yyyy-MM-dd"),
+        ["ends_on"] = ends.ToString("yyyy-MM-dd"), ["lessons_total"] = 8, ["lessons_left"] = 4,
+        ["base_price"] = price, ["price"] = price, ["amount_paid"] = paid,
+        ["status"] = status, ["created_at"] = Db.Now()
+    });
+
+static Dictionary<string, object?> Row(SqliteConnection c, long subscriptionId)
+    => c.Row("SELECT * FROM subscriptions WHERE id=@id", ("@id", subscriptionId))
+       ?? throw new InvalidOperationException("Абонемент не найден: " + subscriptionId);
+
+static Dictionary<string, JsonElement> Body(string json)
+{
+    using var doc = JsonDocument.Parse(json);
+    return doc.RootElement.EnumerateObject()
+        .ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.OrdinalIgnoreCase);
+}
+
+static void UnreadNotificationsPerProfile()
+{
+    using var t = new TestDb();
+    var a = AddUser(t.Connection, "trainer", "Профиль А");
+    var b = AddUser(t.Connection, "trainer", "Профиль Б");
+    long Add(long user, bool read = false) => t.Connection.Insert("notifications", new Dictionary<string, object?>
+    {
+        ["user_id"] = user, ["title"] = "Тест", ["body"] = "",
+        ["created_at"] = Db.Now(), ["read_at"] = read ? Db.Now() : ""
+    });
+    Add(a); Add(a); Add(a, read: true);
+    var bUnread = Add(b);
+
+    Check.Same(2, OpsApi.UnreadNotifications(t.Connection, a), "непрочитанные профиля А");
+    Check.Same(1, OpsApi.UnreadNotifications(t.Connection, b), "непрочитанные профиля Б");
+
+    t.Connection.Exec("UPDATE notifications SET read_at=@n WHERE id=@id",
+        ("@n", Db.Now()), ("@id", bUnread));
+    Check.Same(0, OpsApi.UnreadNotifications(t.Connection, b), "после прочтения у профиля Б");
+    Check.Same(2, OpsApi.UnreadNotifications(t.Connection, a), "у профиля А счётчик не меняется");
+}
+
+static void MachineStatsSnapshot()
+{
+    var first = MachineStats.Read();
+    Check.True(first.UptimeSeconds > 0, "время с включения ПК больше нуля");
+    if (!OperatingSystem.IsWindows()) return;
+    Check.True(first.MemoryTotalBytes > 512L * 1024 * 1024, "общий объём памяти определён");
+    Check.True(first.MemoryFreeBytes > 0 && first.MemoryFreeBytes <= first.MemoryTotalBytes,
+        "свободная память в пределах общей");
+    Check.True(first.MemoryLoadPercent is >= 0 and <= 100, "процент занятой памяти в диапазоне 0–100");
+    Thread.Sleep(300);
+    var second = MachineStats.Read();
+    Check.True(second.CpuPercent is >= 0 and <= 100, "загрузка ЦП машины в диапазоне 0–100");
+    Check.True(second.UptimeSeconds >= first.UptimeSeconds, "время работы ПК не уменьшается");
+}
+
+// ======================= сервер обновлений =======================
+
+static void ReleaseVersionOrdering()
+{
+    Check.True(ReleaseVersion.IsValid("1.1.20"), "версия 1.1.20 допустима");
+    Check.True(!ReleaseVersion.IsValid("1"), "одна часть — ещё не версия");
+    Check.True(!ReleaseVersion.IsValid("1.2.x"), "буквы в версии недопустимы");
+    Check.True(!ReleaseVersion.IsValid(""), "пустая версия недопустима");
+    Check.True(ReleaseVersion.Compare("1.2.10", "1.2.9") > 0, "1.2.10 новее 1.2.9");
+    Check.True(ReleaseVersion.Compare("1.3", "1.2.9") > 0, "1.3 новее 1.2.9");
+    Check.Same(0, ReleaseVersion.Compare("1.1.20", "1.1.20"), "равные версии совпадают");
+    Check.True(ReleaseVersion.Newer("1.2.0", "1.1.20"), "новая версия определяется");
+    Check.True(!ReleaseVersion.Newer("1.1.20", "1.1.20"), "текущая версия не считается новой");
+    Check.True(!ReleaseVersion.Newer("1.0.0", "1.1.20"), "старая версия не ставится");
+
+    var sorted = ReleaseVersion.Sort(new List<ReleaseEntry>
+    {
+        new() { Version = "1.1.19" },
+        new() { Version = "1.2.0" },
+        new() { Version = "1.1.20" }
+    });
+    Check.Same("1.2.0", sorted[0].Version, "первым идёт самый новый релиз");
+    Check.Same("1.1.19", sorted[2].Version, "последним — самый старый");
+}
+
+static void ReleaseSettingsAndChangelog()
+{
+    var dir = TempDir("release-settings");
+    try
+    {
+        var settings = new ReleaseSettings
+        {
+            FeedUrl = "https://example.test/releases/feed.json",
+            Token = "ключ-доступа",
+            AutoInstall = true,
+            CheckHours = 12
+        };
+        settings.Save(dir);
+
+        var loaded = ReleaseSettings.Load(dir);
+        Check.Same(settings.FeedUrl, loaded.FeedUrl, "адрес фида сохраняется");
+        Check.Same(settings.Token, loaded.Token, "ключ доступа сохраняется");
+        Check.True(loaded.AutoInstall, "автоустановка сохраняется");
+        Check.Same(12, loaded.SafeCheckHours, "интервал проверки сохраняется");
+
+        loaded.CheckHours = 0;
+        Check.Same(6, loaded.SafeCheckHours, "некорректный интервал заменяется на 6 часов");
+        loaded.CheckHours = 1000;
+        Check.Same(6, loaded.SafeCheckHours, "слишком большой интервал заменяется на 6 часов");
+
+        Check.Same("https://h.test/releases/feed.json",
+            ReleaseClient.NormalizeFeedUrl("https://h.test/releases"), "адрес дополняется до feed.json");
+        Check.Same("https://h.test/releases/feed.json",
+            ReleaseClient.NormalizeFeedUrl("h.test/releases"), "схема https добавляется автоматически");
+        Check.Same("https://h.test/releases", ReleaseClient.BaseUrl("https://h.test/releases/feed.json"),
+            "базовый адрес отделяется от feed.json");
+        Check.True(!ReleaseClient.IsAllowedUrl(new Uri("ftp://h.test/x.zip")), "разрешён только https");
+        Check.True(!ReleaseClient.IsAllowedUrl(new Uri("http://h.test/feed.json")), "чужой http запрещён");
+        Check.True(ReleaseClient.IsAllowedUrl(new Uri("http://127.0.0.1:5081/releases/feed.json")),
+            "локальная проверка по http допустима");
+
+        var changelog = ReleaseChangelog.Text(new ReleaseFeed
+        {
+            Releases = new List<ReleaseEntry>
+            {
+                new() { Version = "1.1.19", Notes = "старое изменение" },
+                new() { Version = "1.1.20", Notes = "- новая настройка\n- исправление" }
+            }
+        });
+        Check.True(changelog.Contains("1.1.20"), "в списке изменений есть версия");
+        Check.True(changelog.IndexOf("1.1.20", StringComparison.Ordinal) <
+                   changelog.IndexOf("1.1.19", StringComparison.Ordinal), "новые релизы идут первыми");
+        Check.True(changelog.Contains("новая настройка"), "заметки попадают в список изменений");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
+static class Check
+{
+    public static void True(bool condition, string what)
+    {
+        if (!condition) throw new InvalidOperationException(what);
+    }
+
+    public static void Same(object? expected, object? actual, string what)
+    {
+        var e = Convert.ToString(expected, CultureInfo.InvariantCulture);
+        var a = Convert.ToString(actual, CultureInfo.InvariantCulture);
+        if (!string.Equals(e, a, StringComparison.Ordinal))
+            throw new InvalidOperationException($"{what}: ожидалось «{e}», получено «{a}»");
+    }
+
+    public static void Near(double expected, double actual, string what, double epsilon = 0.005)
+    {
+        if (Math.Abs(expected - actual) > epsilon)
+            throw new InvalidOperationException($"{what}: ожидалось {expected}, получено {actual}");
+    }
+
+    public static T Throws<T>(Action action, string what) where T : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (T ex)
+        {
+            return ex;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"{what}: получено {ex.GetType().Name} вместо {typeof(T).Name}: {ex.Message}");
+        }
+        throw new InvalidOperationException($"{what}: исключение {typeof(T).Name} не возникло");
+    }
+}
+
+sealed class TestDb : IDisposable
+{
+    public string Dir { get; }
+    public Db Db { get; }
+    public SqliteConnection Connection { get; }
+
+    public TestDb()
+    {
+        Dir = Path.Combine(Path.GetTempPath(), "triada-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Dir);
+        // Db при первом создании печатает данные служебных пользователей — в тестах это шум.
+        var output = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try { Db = new Db(Dir); }
+        finally { Console.SetOut(output); }
+        Connection = Db.Open();
+    }
+
+    public void Dispose()
+    {
+        Connection.Dispose();
+        SqliteConnection.ClearAllPools();
+        try { Directory.Delete(Dir, true); } catch { /* временная папка, очистится позже */ }
+    }
+}

@@ -1,0 +1,30 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Triada.Manager</AssemblyName>
+    <ApplicationIcon>Assets\triada.ico</ApplicationIcon>
+    <RootNamespace>Triada.Manager</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SupportedOSPlatformVersion>7.0</SupportedOSPlatformVersion>
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- общая замена файлов сборки: тот же код использует веб-сервер и автотесты -->
+    <Compile Include="..\Triada.Server\Storage\UpdateApply.cs" Link="UpdateApply.cs" />
+    <!-- модель фида и сравнение версий: те же, что у сервера -->
+    <Compile Include="..\Triada.Server\Storage\ReleaseShared.cs" Link="ReleaseShared.cs" />
+    <!-- задание службе: то же чтение и правило снятия, что у сервера -->
+    <Compile Include="..\Triada.Server\Storage\UpdateJobFile.cs" Link="UpdateJobFile.cs" />
+  </ItemGroup>
+
+</Project>

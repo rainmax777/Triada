@@ -1,0 +1,2372 @@
+import { api } from './api.js';
+import {
+  state, loadMeta, groupOptions, studentOptions, parentOptions, trainerOptions, tariffOptions,
+  locationOptions, directionOptions, isOwner
+} from './store.js';
+import {
+  esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
+  toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
+  METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge
+} from './ui.js';
+
+const head = (title, desc, actions = '') => `
+  <div class="page-head">
+    <div><h1>${esc(title)}</h1>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}</div>
+    ${actions ? `<div class="actions">${actions}</div>` : ''}
+  </div>`;
+
+const btn = (label, act, cls = '') => `<button class="btn ${cls}" data-act="${act}" type="button">${label}</button>`;
+const trainerIdsOf = (row) => String(row?.trainer_ids || row?.trainer_id || '')
+  .split(',').map((x) => x.trim()).filter(Boolean);
+const iconBtn = (label, act, title, cls = '') => `<button class="btn btn-sm ${cls}" data-act="${act}" type="button" title="${esc(title)}">${label}</button>`;
+const badgeActive = (v) => Number(v) ? '<span class="badge good">Активен</span>' : '<span class="badge">Отключён</span>';
+
+function exportLink(type, params = {}, label = 'CSV') {
+  if (!isOwner()) return '';
+  const q = new URLSearchParams({ type, ...params });
+  return `<a class="btn" href="/api/admin/export?${q}" download>${label}</a>`;
+}
+
+function toNum(v) {
+  return v === '' || v === null || v === undefined ? null : Number(v);
+}
+
+/* ================= ученики / родители / преподаватели ================= */
+export function StudentsPage(root) { return usersPage(root, 'student'); }
+export function ParentsPage(root) { return usersPage(root, 'parent'); }
+export function TrainersPage(root) { return usersPage(root, 'trainer'); }
+
+async function usersPage(root, role) {
+  const titles = {
+    student: ['Ученики', 'Карточки учеников, родители, группы и долги'],
+    parent: ['Родители', 'Родитель видит расписание, абонементы и оплату своих детей'],
+    trainer: ['Преподаватели', 'Ставки, специализация и расчёт зарплаты']
+  };
+  const [students, parents] = await Promise.all([api.get('/api/admin/users?role=' + role), api.get('/api/meta')]);
+
+  const rows = students;
+  const columns = role === 'trainer'
+    ? [{ label: 'Преподаватель' }, { label: 'Специализация' }, { label: 'Оплата' }, { label: 'Телефон' }, { label: 'Статус' }, { label: '', num: true }]
+    : role === 'parent'
+      ? [{ label: 'Родитель' }, { label: 'Дети' }, { label: 'Телефон' }, { label: 'Статус' }, { label: '', num: true }]
+      : [{ label: 'Ученик' }, { label: 'Площадка' }, { label: 'Родители' }, { label: 'Группы' }, { label: 'Долг' }, { label: 'Статус' }, { label: '', num: true }];
+
+  const bulkPasswords = role === 'student' ? btn('Пароли учеников', 'passwords') : '';
+  root.innerHTML = head(titles[role][0], titles[role][1],
+    `${role === 'student' ? exportLink('students', {}, 'Экспорт') : ''}${bulkPasswords}${btn('+ Добавить', 'add', 'btn-primary')}`)
+    + table(columns, rows, (u) => {
+      const actions = `<div class="row-actions">
+        ${iconBtn('Изменить', 'edit', 'Редактировать')}
+        ${role === 'trainer' && isOwner() ? iconBtn(u.role === 'admin' ? 'Админ ✓' : 'Админ', 'admin',
+          u.role === 'admin' ? 'Доступ администратора выдан. Нажмите, чтобы снять его и оставить преподавателем' : 'Выдать доступ администратора (профиль преподавателя сохранится)',
+          u.role === 'admin' ? 'btn-danger' : '') : ''}
+        ${iconBtn('Пароль', 'pass', 'Сбросить пароль')}
+        ${iconBtn('Удалить', 'del', 'Удалить', 'btn-danger')}
+      </div>`;
+      if (role === 'trainer') {
+        return `<tr data-id="${u.id}">
+          <td><b>${esc(u.full_name)}</b><div class="small muted mono">${esc(u.login)}</div></td>
+          <td>${esc(u.specialization || '—')}</td>
+          <td class="small">${esc(PAY_TYPE_LABELS[u.pay_type] || '—')}<div class="muted">${u.pay_type === 'fixed' ? money(u.pay_value) : u.pay_type === 'per_lesson' ? money(u.pay_value) + ' / зан.' : u.pay_value + '%'}</div></td>
+          <td class="nowrap">${esc(u.phone || '—')}</td>
+          <td>${badgeActive(u.active)}</td>
+          <td>${actions}</td></tr>`;
+      }
+      if (role === 'parent') {
+        return `<tr data-id="${u.id}">
+          <td><b>${esc(u.full_name)}</b><div class="small muted mono">${esc(u.login)}</div></td>
+          <td>${esc(u.children || '—')}</td>
+          <td class="nowrap">${esc(u.phone || '—')}</td>
+          <td>${badgeActive(u.active)}</td>
+          <td>${actions}</td></tr>`;
+      }
+      return `<tr data-id="${u.id}">
+        <td><b>${esc(u.full_name)}</b><div class="small muted mono">${esc(u.login)}</div></td>
+        <td class="small">${esc(u.location_name || '—')}</td>
+        <td class="small">${esc(u.parents || '—')}</td>
+        <td class="small">${esc(u.groups || '—')}</td>
+        <td class="num ${Number(u.debt) > 0 ? 'strong' : ''}" ${Number(u.debt) > 0 ? 'style="color:#ff9c9c"' : ''}>${Number(u.debt) > 0 ? money(u.debt) : '—'}</td>
+        <td>${badgeActive(u.active)}</td>
+        <td>${actions}</td></tr>`;
+    }, 'Список пуст');
+
+  root.querySelector('[data-act="add"]').onclick = () => openUserForm(role, null, () => usersPage(root, role));
+  if (bulkPasswords) root.querySelector('[data-act="passwords"]').onclick = () => openBulkPasswords(rows);
+
+  root.querySelectorAll('tr[data-id]').forEach((tr) => {
+    const user = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
+    tr.querySelector('[data-act="edit"]').onclick = () => openUserForm(role, user, () => usersPage(root, role));
+    tr.querySelector('[data-act="pass"]').onclick = () => openPasswordForm(user);
+    const adminBtn = tr.querySelector('[data-act="admin"]');
+    if (adminBtn) adminBtn.onclick = async () => {
+      const wasAdmin = user.role === 'admin';
+      if (!(await confirmBox(wasAdmin
+        ? `Снять с ${user.full_name} доступ администратора? Профиль преподавателя, группы и занятия сохранятся.`
+        : `Выдать ${user.full_name} доступ администратора? Профиль преподавателя, группы и занятия сохранятся; откроются ученики, оплаты и расписание всей школы.`, {
+        title: 'Права администратора', okText: wasAdmin ? 'Снять доступ' : 'Выдать доступ'
+      }))) return;
+      try {
+        await api.post(`/api/admin/users/${user.id}/role`, { role: wasAdmin ? 'trainer' : 'admin' });
+        toast(wasAdmin ? 'Доступ администратора снят' : 'Доступ администратора выдан', 'good');
+        await loadMeta();
+        usersPage(root, role);
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+    tr.querySelector('[data-act="del"]').onclick = async () => {
+      if (!(await confirmBox(`Удалить ${user.full_name}? Вместе с ним удалятся его абонементы, платежи и отметки.`))) return;
+      try { await api.del(`/api/admin/users/${user.id}`); toast('Удалено', 'good'); usersPage(root, role); }
+      catch (e) { toast(e.message, 'bad'); }
+    };
+  });
+}
+
+function openUserForm(role, user, onSaved) {
+  const isNew = !user;
+  const common = `
+    ${field({ name: 'full_name', label: 'ФИО', required: true, value: user?.full_name || '', wide: true })}
+    <div class="form-row">
+      ${field({ name: 'login', label: 'Логин', required: true, value: user?.login || '', placeholder: 'латиница, без пробелов' })}
+      ${field({ name: 'phone', label: 'Телефон', value: user?.phone || '' })}
+    </div>
+    ${isNew ? field({ name: 'password', label: 'Пароль', type: 'text', required: true, value: 'triada2026', hint: 'Минимум 6 символов. Передайте ученику или родителю.' }) : ''}
+    <div class="form-row">
+      ${field({ name: 'email', label: 'Email', type: 'email', value: user?.email || '' })}
+      ${field({ name: 'active', label: 'Доступ активен', type: 'checkbox', checked: isNew ? true : Number(user.active) === 1 })}
+    </div>`;
+
+  const specific = role === 'student' ? `
+    <div class="form-row">
+      ${field({ name: 'birth_date', label: 'Дата рождения', type: 'date', value: user?.birth_date || '' })}
+      ${field({ name: 'status', label: 'Статус', type: 'select', value: user?.student_status || 'active', options: [
+        { value: 'active', label: 'Занимается' }, { value: 'paused', label: 'Приостановил' }, { value: 'left', label: 'Ушёл' }
+      ] })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'source', label: 'Откуда узнали', value: user?.source || '' })}
+      ${field({ name: 'trial_date', label: 'Пробное занятие', type: 'date', value: user?.trial_date || '' })}
+    </div>
+    ${field({ name: 'location_id', label: 'Площадка', type: 'select', value: user?.location_id || '', options: [{ value: '', label: '— не указана —' }, ...locationOptions()] })}
+    ${field({ name: 'parent_ids', label: 'Родители (для доступа к оплате)', type: 'multiselect',
+      options: parentOptions(), value: (user?.parents || '').split('; ').map((p) => {
+        const found = (state.meta.parents || []).find((x) => x.full_name === p);
+        return found ? found.id : '';
+      }).filter(Boolean) })}
+    ${field({ name: 'medical_note', label: 'Особенности здоровья / заметки', type: 'textarea', rows: 2, value: user?.medical_note || '' })}
+    ${field({ name: 'address', label: 'Адрес', value: user?.address || '' })}`
+    : role === 'parent' ? `
+    ${field({ name: 'student_ids', label: 'Дети', type: 'multiselect', options: studentOptions(),
+      value: (user?.children || '').split('; ').map((p) => {
+        const found = (state.meta.students || []).find((x) => x.full_name === p);
+        return found ? found.id : '';
+      }).filter(Boolean) })}
+    ${field({ name: 'note', label: 'Заметка', type: 'textarea', rows: 2, value: user?.note || '' })}`
+    : `
+    <div class="form-row">
+      ${field({ name: 'specialization', label: 'Специализация', value: user?.specialization || '' })}
+      ${field({ name: 'hired_on', label: 'Дата приёма', type: 'date', value: user?.hired_on || '' })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'pay_type', label: 'Тип оплаты', type: 'select', value: user?.pay_type || 'percent', options: [
+        { value: 'percent', label: 'Процент от платежей' },
+        { value: 'per_lesson', label: 'За проведённое занятие' },
+        { value: 'fixed', label: 'Фиксированный оклад' }
+      ] })}
+      ${field({ name: 'pay_value', label: 'Ставка (% или ₽)', type: 'number', min: 0, step: 50, value: user?.pay_value || 0 })}
+    </div>
+    ${field({ name: 'bio', label: 'О преподавателе', type: 'textarea', rows: 2, value: user?.bio || '' })}`;
+
+  const m = openModal({
+    title: `${isNew ? 'Новый' : 'Изменить'}: ${role === 'student' ? 'ученик' : role === 'parent' ? 'родитель' : 'преподаватель'}`,
+    content: common + specific,
+    wide: true,
+    footer: `${isNew ? '' : '<button class="btn" data-act="export" type="button">Выгрузить данные</button>'}
+      ${!isNew && isOwner() ? '<button class="btn btn-danger" data-act="anonymize" type="button">Обезличить</button>' : ''}
+      ${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const exportBtn = r.querySelector('[data-act="export"]');
+  if (exportBtn) exportBtn.onclick = () => {
+    window.location.href = `/api/admin/users/${user.id}/personal-export`;
+  };
+  const anonymizeBtn = r.querySelector('[data-act="anonymize"]');
+  if (anonymizeBtn) anonymizeBtn.onclick = async () => {
+    if (!(await confirmBox(`Обезличить ${user.full_name}? Имя, телефон, почта, адрес, заметки и профиль будут стёрты, вход отключён. История платежей, абонементов и посещений останется для бухгалтерии. Действие необратимо.`, {
+      title: 'Обезличивание данных', okText: 'Обезличить'
+    }))) return;
+    anonymizeBtn.disabled = true;
+    try {
+      const res = await api.post(`/api/admin/users/${user.id}/anonymize`, { confirm: true });
+      toast(res.message || 'Персональные данные удалены', 'good');
+      m.close();
+      await loadMeta();
+      onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      anonymizeBtn.disabled = false;
+    }
+  };
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (!v.full_name.trim()) return toast('Укажите ФИО', 'bad');
+    if (!v.login.trim()) return toast('Укажите логин', 'bad');
+    const payload = { ...v };
+    if (v.parent_ids) payload.parent_ids = v.parent_ids.map(Number).filter(Boolean);
+    if (v.student_ids) payload.student_ids = v.student_ids.map(Number).filter(Boolean);
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saveBtn.disabled = true;
+    try {
+      if (isNew) await api.post('/api/admin/users', { ...payload, role });
+      else await api.put(`/api/admin/users/${user.id}`, payload);
+      toast('Сохранено', 'good');
+      m.close();
+      await loadMeta();
+      onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+    }
+  };
+}
+
+function csvCell(v) {
+  return '"' + String(v ?? '').replace(/"/g, '""') + '"';
+}
+
+function downloadCsv(filename, header, rows) {
+  const text = '\uFEFF' + [header, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function openBulkPasswords(students) {
+  const count = students.length;
+  const m = openModal({
+    title: 'Пароли учеников',
+    wide: true,
+    content: `<p class="small muted">Пароль изменится у всех учеников в списке (${count}).
+        Их активные сеансы завершатся, а пароли покажутся только один раз — сохраните список и передайте ученикам.
+        При первом входе каждый ученик обязан будет сменить временный пароль на свой — если в настройках школы включено «Требовать смену пароля при входе».</p>
+      ${field({ name: 'mode', label: 'Как задать пароли', type: 'select', value: 'common', options: [
+        { value: 'common', label: 'Один общий пароль для всех' },
+        { value: 'random', label: 'Сгенерировать каждому свой' }
+      ] })}
+      <div data-part="common">${field({ name: 'password', label: 'Общий пароль', value: 'student2026', hint: `Минимум 6 символов.` })}</div>`,
+    footer: `${btn('Отмена', 'close')}${btn('Сбросить пароли', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  const commonBox = r.querySelector('[data-part="common"]');
+  const modeSelect = r.querySelector('[name="mode"]');
+  const syncMode = () => { commonBox.style.display = modeSelect.value === 'random' ? 'none' : ''; };
+  modeSelect.onchange = syncMode;
+  syncMode();
+
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (v.mode === 'common' && String(v.password || '').length < 6)
+      return toast('Пароль должен быть не короче 6 символов', 'bad');
+    if (!(await confirmBox(`Сменить пароли у ${count} учеников? Все их активные сеансы завершатся.`))) return;
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saveBtn.disabled = true;
+    try {
+      const data = await api.post('/api/admin/users/passwords/reset', {
+        mode: v.mode, password: v.mode === 'common' ? v.password : ''
+      });
+      toast('Пароли изменены', 'good');
+      const list = data.students || [];
+      r.querySelector('.modal-body').innerHTML = `
+        <p class="small muted">Пароли изменены у ${list.length} учеников, прежние сеансы завершены.
+          Пароли не сохраняются в открытом виде — скачайте список сейчас.</p>
+        ${table([{ label: 'Ученик' }, { label: 'Логин' }, { label: 'Пароль' }], list, (s) => `<tr>
+          <td><b>${esc(s.fullName)}</b></td>
+          <td class="mono">${esc(s.login)}</td>
+          <td class="mono">${esc(s.password)}</td></tr>`, 'Список пуст')}`;
+      r.querySelector('.modal-foot').innerHTML = `${btn('Закрыть', 'close')}${btn('Скачать CSV', 'csv', 'btn-primary')}`;
+      r.querySelector('[data-act="close"]').onclick = () => m.close();
+      r.querySelector('[data-act="csv"]').onclick = () => downloadCsv(
+        `triada-paroli-${todayISO()}.csv`,
+        ['ФИО', 'Логин', 'Пароль'],
+        list.map((s) => [s.fullName, s.login, s.password]));
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+    }
+  };
+}
+
+function openPasswordForm(user) {
+  const m = openModal({
+    title: 'Новый пароль',
+    content: `<p class="small muted">Для ${esc(user.full_name)}. Все активные сеансы будут завершены.</p>
+      ${field({ name: 'password', label: 'Пароль', required: true, value: '' })}
+      <div class="form-hint" style="margin-top:-6px">Минимум 6 символов. Если в настройках школы включена смена пароля при входе, пользователь обязан будет сменить его на свой.</div>`,
+    footer: `${btn('Отмена', 'close')}${btn('Сменить пароль', 'save', 'btn-primary')}`
+  });
+  m.root.querySelector('[data-act="close"]').onclick = () => m.close();
+  m.root.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(m.root);
+    try {
+      await api.post(`/api/admin/users/${user.id}/password`, { password: v.password });
+      toast('Пароль изменён', 'good');
+      m.close();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= администраторы ================= */
+export async function AdminsPage(root) {
+  const admins = await api.get('/api/admin/users?role=admin');
+  root.innerHTML = head('Администраторы', 'Доступ к ученикам, оплатам и счетам выбранных площадок',
+    btn('+ Добавить администратора', 'add', 'btn-primary'))
+    + table([
+      { label: 'Администратор' }, { label: 'Площадки' }, { label: 'Зарплата' }, { label: 'Телефон' }, { label: 'Статус' }, { label: '', num: true }
+    ], admins, (a) => `<tr data-id="${a.id}">
+      <td><b>${esc(a.full_name)}</b><div class="small muted mono">${esc(a.login)}</div></td>
+      <td class="small">${esc(a.admin_locations || 'Все площадки')}</td>
+      <td class="num">${Number(a.admin_salary) > 0 ? money(a.admin_salary) : '—'}</td>
+      <td class="nowrap">${esc(a.phone || '—')}</td>
+      <td>${badgeActive(a.active)}</td>
+      <td><div class="row-actions">
+        ${iconBtn('Изменить', 'edit', 'Редактировать')}
+        ${a.specialization !== null && a.specialization !== undefined ? iconBtn('Препод', 'trainer', 'Вернуть роль преподавателя (доступ администратора снимется)') : ''}
+        ${iconBtn('Пароль', 'pass', 'Сбросить пароль')}
+        ${iconBtn('Удалить', 'del', 'Удалить', 'btn-danger')}
+      </div></td></tr>`, 'Администраторов пока нет');
+
+  root.querySelector('[data-act="add"]').onclick = () => openAdminForm(null, () => AdminsPage(root));
+  root.querySelectorAll('tr[data-id]').forEach((tr) => {
+    const admin = admins.find((x) => Number(x.id) === Number(tr.dataset.id));
+    tr.querySelector('[data-act="edit"]').onclick = () => openAdminForm(admin, () => AdminsPage(root));
+    tr.querySelector('[data-act="pass"]').onclick = () => openPasswordForm(admin);
+    const trainerBtn = tr.querySelector('[data-act="trainer"]');
+    if (trainerBtn) trainerBtn.onclick = async () => {
+      if (!(await confirmBox(`Снять с ${admin.full_name} доступ администратора и оставить роль преподавателя? Профиль преподавателя и занятия сохранятся.`, {
+        title: 'Смена роли', okText: 'Оставить преподавателем'
+      }))) return;
+      try {
+        await api.post(`/api/admin/users/${admin.id}/role`, { role: 'trainer' });
+        toast('Роль изменена на преподавателя', 'good');
+        await loadMeta();
+        AdminsPage(root);
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+    tr.querySelector('[data-act="del"]').onclick = async () => {
+      if (!(await confirmBox(`Удалить администратора ${admin.full_name}?`))) return;
+      try { await api.del(`/api/admin/users/${admin.id}`); toast('Удалено', 'good'); AdminsPage(root); }
+      catch (e) { toast(e.message, 'bad'); }
+    };
+  });
+}
+
+function openAdminForm(admin, onSaved) {
+  const isNew = !admin;
+  const selectedLocations = String(admin?.location_ids || '').split(',').filter(Boolean);
+  const m = openModal({
+    title: isNew ? 'Новый администратор' : 'Изменить администратора',
+    wide: true,
+    content: `
+      ${field({ name: 'full_name', label: 'ФИО', required: true, value: admin?.full_name || '', wide: true })}
+      <div class="form-row">
+        ${field({ name: 'login', label: 'Логин', required: true, value: admin?.login || '', placeholder: 'латиница, без пробелов' })}
+        ${field({ name: 'phone', label: 'Телефон', value: admin?.phone || '' })}
+      </div>
+      ${isNew ? field({ name: 'password', label: 'Пароль', type: 'text', required: true, value: 'triada2026', hint: 'Минимум 6 символов. Передайте администратору и попросите сменить.' }) : ''}
+      <div class="form-row">
+        ${field({ name: 'email', label: 'Email', type: 'email', value: admin?.email || '' })}
+        ${field({ name: 'active', label: 'Доступ активен', type: 'checkbox', checked: isNew ? true : Number(admin.active) === 1 })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'salary', label: 'Зарплата, ₽/мес', type: 'number', min: 0, step: 1000, value: admin?.admin_salary || 0 })}
+        ${field({ name: 'hired_on', label: 'Дата приёма', type: 'date', value: admin?.admin_hired_on || '' })}
+      </div>
+      ${field({ name: 'location_ids', label: 'Площадки', type: 'multiselect', options: locationOptions(), value: selectedLocations,
+        hint: 'Можно выбрать несколько площадок. Если ничего не выбрано — доступ ко всей школе.' })}
+      <div class="form-hint">На одной площадке может работать несколько администраторов.</div>`,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (!v.full_name.trim()) return toast('Укажите ФИО', 'bad');
+    if (!v.login.trim()) return toast('Укажите логин', 'bad');
+    const payload = {
+      full_name: v.full_name,
+      login: v.login,
+      phone: v.phone || '',
+      email: v.email || '',
+      active: !!v.active,
+      salary: Number(v.salary) || 0,
+      hired_on: v.hired_on || '',
+      location_ids: (v.location_ids || []).map(Number).filter(Boolean)
+    };
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saveBtn.disabled = true;
+    try {
+      if (isNew) await api.post('/api/admin/users', { ...payload, role: 'admin', password: v.password });
+      else await api.put(`/api/admin/users/${admin.id}`, payload);
+      toast('Сохранено', 'good');
+      m.close();
+      await loadMeta();
+      onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+    }
+  };
+}
+
+/* ================= универсальные разделы ================= */
+async function crudPage(root, cfg) {
+  let rows = [];
+  try {
+    rows = await api.get(`/api/admin/res/${cfg.resource}`);
+  } catch (e) {
+    root.innerHTML = head(cfg.title, cfg.desc) + `<div class="notice bad">${esc(e.message)}</div>`;
+    return;
+  }
+
+  root.innerHTML = head(cfg.title, cfg.desc, `${cfg.actions || ''}${cfg.hideAdd ? '' : btn('+ Добавить', 'add', 'btn-primary')}`)
+    + table(cfg.columns, rows, (row) => `
+      <tr data-id="${row.id}">
+        ${cfg.row(row)}
+        <td><div class="row-actions">
+          ${cfg.rowActions ? cfg.rowActions(row) : ''}
+          ${iconBtn('Изменить', 'edit', 'Редактировать')}
+          ${iconBtn('Удалить', 'del', 'Удалить', 'btn-danger')}
+        </div></td>
+      </tr>`, cfg.empty || 'Пока пусто');
+
+  const addBtn = root.querySelector('[data-act="add"]');
+  if (addBtn) addBtn.onclick = () => openResourceForm(cfg, null, () => crudPage(root, cfg));
+
+  root.querySelectorAll('tr[data-id]').forEach((tr) => {
+    const row = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
+    const edit = tr.querySelector('[data-act="edit"]');
+    if (edit) edit.onclick = () => openResourceForm(cfg, row, () => crudPage(root, cfg));
+    const del = tr.querySelector('[data-act="del"]');
+    if (del) del.onclick = async () => {
+      if (!(await confirmBox(cfg.deleteText ? cfg.deleteText(row) : 'Удалить запись?'))) return;
+      try {
+        await api.del(`/api/admin/res/${cfg.resource}/${row.id}`);
+        toast('Удалено', 'good');
+        await loadMeta();
+        crudPage(root, cfg);
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+    const extra = cfg.bindExtra ? cfg.bindExtra(tr, row, () => crudPage(root, cfg)) : null;
+    void extra;
+  });
+}
+
+async function openResourceForm(cfg, row, onSaved) {
+  const fields = cfg.fields(row).map((f) => field({ ...f, value: f.value !== undefined ? f.value : (row?.[f.name] ?? f.default ?? '') }));
+  const m = openModal({
+    title: `${row ? 'Изменить' : 'Новая запись'} · ${cfg.short || cfg.title}`,
+    content: fields.join(''),
+    wide: true,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  if (cfg.onOpen) cfg.onOpen(r, row);
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const payload = {};
+    for (const f of cfg.fields(row)) {
+      if (!(f.name in v)) continue;
+      let value = v[f.name];
+      if (f.type === 'number') value = Number(value) || 0;
+      if (f.type === 'select' && f.fk) value = value === '' ? null : Number(value);
+      payload[f.name] = value;
+    }
+    try {
+      if (row) await api.put(`/api/admin/res/${cfg.resource}/${row.id}`, payload);
+      else await api.post(`/api/admin/res/${cfg.resource}`, payload);
+      toast('Сохранено', 'good');
+      m.close();
+      await loadMeta();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ---------- группы ---------- */
+export function GroupsPage(root) {
+  return crudPage(root, {
+    title: 'Группы',
+    short: 'группа',
+    desc: 'Направления, преподаватели, площадки и состав групп',
+    resource: 'groups',
+    columns: [{ label: 'Группа' }, { label: 'Преподаватели' }, { label: 'Площадка' }, { label: 'Уровень' }, { label: 'Учеников', num: true }, { label: 'Статус' }, { label: '', num: true }],
+    row: (g) => `
+      <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.direction_name || '')}</div></td>
+      <td>${esc(g.trainer_names || g.trainer_name || '—')}</td>
+      <td class="small">${esc(g.location_name || '—')}</td>
+      <td class="small">${esc(g.level || '—')}</td>
+      <td class="num">${g.students_count}</td>
+      <td>${badgeActive(g.active)}</td>`,
+    rowActions: (g) => iconBtn('Ученики', 'members', 'Состав группы'),
+    bindExtra: (tr, row, refresh) => {
+      const b = tr.querySelector('[data-act="members"]');
+      b.onclick = () => openGroupMembers(row, refresh);
+    },
+    fields: (g) => [
+      { name: 'name', label: 'Название группы', required: true, wide: true },
+      { name: 'direction_id', label: 'Направление', type: 'select', options: directionOptions(), fk: true },
+      { name: 'trainer_ids', label: 'Преподаватели', type: 'multiselect', options: trainerOptions(),
+        value: trainerIdsOf(g), hint: 'Можно выбрать нескольких преподавателей' },
+      { name: 'location_id', label: 'Площадка', type: 'select', options: locationOptions(), fk: true },
+      { name: 'level', label: 'Уровень', default: 'Все уровни' },
+      { name: 'capacity', label: 'Мест в группе', type: 'number', min: 1, default: 15 },
+      { name: 'note', label: 'Заметка', type: 'textarea', rows: 2 },
+      { name: 'active', label: 'Группа активна', type: 'checkbox', checked: g ? Number(g.active) === 1 : true }
+    ],
+    deleteText: (g) => `Удалить группу «${g.name}»? Записи учеников в группе будут удалены.`
+  });
+}
+
+async function openGroupMembers(group, refresh) {
+  const m = openModal({ title: `Состав группы · ${group.name}`, wide: true, content: '<div class="empty">Загрузка…</div>' });
+  const r = m.root;
+  async function load() {
+    const rows = await api.get(`/api/admin/res/enrollments?groupId=${group.id}`);
+    const used = rows.map((x) => Number(x.student_id));
+    const free = studentOptions().filter((s) => !used.includes(Number(s.value)));
+    r.querySelector('.modal-body').innerHTML = `
+      ${rows.length === 0 ? emptyState('В группе пока никого нет') : `
+        <div class="table-wrap"><table style="min-width:0">
+          <thead><tr><th>Ученик</th><th>С даты</th><th></th></tr></thead>
+          <tbody>${rows.map((e) => `<tr data-eid="${e.id}">
+            <td><b>${esc(e.student_name)}</b></td>
+            <td>${esc(fmtDate(e.started_on))}</td>
+            <td class="num"><button class="btn btn-sm btn-danger" data-remove="${e.id}" type="button">Убрать</button></td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}
+      <div class="section-title">Добавить ученика</div>
+      <div class="form-row">
+        ${field({ name: 'student_id', label: 'Ученик', type: 'select', options: free })}
+        ${field({ name: 'started_on', label: 'С даты', type: 'date', value: todayISO() })}
+      </div>
+      <button class="btn btn-primary" data-act="add-member" type="button">Добавить в группу</button>`;
+
+    r.querySelectorAll('[data-remove]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Убрать ученика из группы?'))) return;
+        try { await api.del(`/api/admin/res/enrollments/${b.dataset.remove}`); toast('Убрано', 'good'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+    const addBtn = r.querySelector('[data-act="add-member"]');
+    addBtn.onclick = async () => {
+      const v = formValues(r);
+      if (!v.student_id) return toast('Выберите ученика', 'bad');
+      try {
+        await api.post('/api/admin/res/enrollments', {
+          student_id: Number(v.student_id), group_id: group.id, started_on: v.started_on, active: 1
+        });
+        toast('Ученик добавлен', 'good');
+        load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  }
+  await load();
+  m.onCloseRefresh = refresh;
+}
+
+/* ---------- тарифы ---------- */
+export function TariffsPage(root) {
+  return crudPage(root, {
+    title: 'Тарифы и абонементы',
+    short: 'тариф',
+    desc: 'Стоимость, количество занятий и срок действия',
+    resource: 'tariffs',
+    columns: [{ label: 'Название' }, { label: 'Тип' }, { label: 'Занятие' }, { label: 'Занятий', num: true }, { label: 'Срок' }, { label: 'Цена', num: true }, { label: 'Группы', num: true }, { label: 'Статус' }, { label: '', num: true }],
+    row: (t) => `
+      <td><b>${esc(t.name)}</b><div class="small muted">${esc(t.description || '')}</div></td>
+      <td class="small">${({ trial: 'Пробное', single: 'Разовое', lessons: 'По количеству', monthly: 'Безлимит' })[t.kind] || t.kind}</td>
+      <td class="small">${Number(t.duration_min) === 90 ? '1,5 ч' : '1 ч'}</td>
+      <td class="num">${Number(t.lessons_count) === 0 ? '∞' : t.lessons_count}</td>
+      <td class="small">${t.duration_days} дн.</td>
+      <td class="num strong">${money(t.price)}</td>
+      <td class="num">${Number(t.groups_count) || 0}</td>
+      <td>${badgeActive(t.active)}</td>`,
+    fields: (row) => [
+      { name: 'name', label: 'Название', required: true, wide: true },
+      { name: 'kind', label: 'Тип тарифа', type: 'select', options: [
+        { value: 'lessons', label: 'Абонемент на количество занятий' },
+        { value: 'monthly', label: 'Безлимит на срок' },
+        { value: 'single', label: 'Разовое занятие' },
+        { value: 'trial', label: 'Пробное занятие' }
+      ] },
+      { name: 'direction_id', label: 'Направление (необязательно)', type: 'select', options: [{ value: '', label: 'Любое' }, ...directionOptions()], fk: true },
+      { name: 'duration_min', label: 'Время занятия', type: 'select',
+        options: [{ value: '60', label: '1 ч (60 мин)' }, { value: '90', label: '1,5 ч (90 мин)' }],
+        value: row?.duration_min ?? 60 },
+      { name: 'price', label: 'Цена, ₽', type: 'number', min: 0, step: 50, default: 0 },
+      { name: 'lessons_count', label: 'Количество занятий (0 = безлимит)', type: 'number', min: 0, default: 8 },
+      { name: 'duration_days', label: 'Срок действия, дней', type: 'number', min: 1, default: 60 },
+      { name: 'freeze_days', label: 'Дней заморозки', type: 'number', min: 0, default: 0 },
+      { name: 'auto_groups', label: 'Подбирать группы автоматически', type: 'checkbox',
+        checked: row ? Number(row.auto_groups ?? 1) === 1 : true },
+      { name: 'group_ids', label: 'Группы (вручную)', type: 'multiselect', options: groupOptions(false),
+        value: String(row?.group_ids || '').split(',').filter(Boolean),
+        hint: 'Автоматически подбираются группы этого направления, у которых занятие идёт столько же времени.' },
+      { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
+      { name: 'active', label: 'Тариф доступен', type: 'checkbox', checked: true }
+    ],
+    onOpen: (r) => {
+      const auto = r.querySelector('input[name="auto_groups"]');
+      const groups = r.querySelector('select[name="group_ids"]');
+      if (!auto || !groups) return;
+      const sync = () => { groups.closest('.field').style.display = auto.checked ? 'none' : ''; };
+      auto.onchange = sync;
+      sync();
+    }
+  });
+}
+
+/* ---------- справочники ---------- */
+export function CatalogsPage(root) {
+  root.innerHTML = `<div class="page-head"><div><h1>Справочники</h1>
+    <div class="desc">Направления и площадки школы</div></div></div>
+    <div class="grid grid-2" style="align-items:start">
+      <div class="card">
+        <div class="card-head"><h3>Направления</h3><button class="btn btn-sm more" data-act="add-dir" type="button">+ Добавить</button></div>
+        <div id="dir-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Площадки</h3><button class="btn btn-sm more" data-act="add-loc" type="button">+ Добавить</button></div>
+        <div id="loc-list"></div>
+      </div>
+    </div>`;
+
+  async function load() {
+    const [dirs, locs] = await Promise.all([
+      api.get('/api/admin/res/directions'),
+      api.get('/api/admin/res/locations')
+    ]);
+    root.querySelector('#dir-list').innerHTML = dirs.length === 0 ? emptyState('Нет направлений') : dirs.map((d) => `
+      <div class="lesson-row" data-dir="${d.id}">
+        <span style="width:10px;height:10px;border-radius:50%;background:${esc(d.color)}"></span>
+        <div class="lesson-main"><div class="nm">${esc(d.name)}</div><div class="meta">${esc(d.description || '')}</div></div>
+        <div class="lesson-side">${badgeActive(d.active)}</div>
+      </div>`).join('');
+    root.querySelector('#loc-list').innerHTML = locs.length === 0 ? emptyState('Нет площадок') : locs.map((l) => `
+      <div class="lesson-row" data-loc="${l.id}">
+        <div class="lesson-main"><div class="nm">${esc(l.name)}</div><div class="meta">${esc(l.city || '')}${l.address ? ' · ' + esc(l.address) : ''}</div></div>
+        <div class="lesson-side">${badgeActive(l.active)}</div>
+      </div>`).join('');
+
+    for (const d of dirs) {
+      const el = root.querySelector(`[data-dir="${d.id}"]`);
+      el.onclick = () => openSimple('directions', d, load, [
+        { name: 'name', label: 'Название', required: true },
+        { name: 'color', label: 'Цвет', type: 'color', value: d.color },
+        { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
+        { name: 'active', label: 'Активно', type: 'checkbox', checked: Number(d.active) === 1 }
+      ]);
+    }
+    for (const l of locs) {
+      const el = root.querySelector(`[data-loc="${l.id}"]`);
+      el.onclick = () => openSimple('locations', l, load, [
+        { name: 'name', label: 'Название', required: true },
+        { name: 'city', label: 'Город' },
+        { name: 'address', label: 'Адрес' },
+        { name: 'note', label: 'Заметка', type: 'textarea', rows: 2 },
+        { name: 'active', label: 'Активна', type: 'checkbox', checked: Number(l.active) === 1 }
+      ]);
+    }
+  }
+
+  root.querySelector('[data-act="add-dir"]').onclick = () => openSimple('directions', null, load, [
+    { name: 'name', label: 'Название', required: true },
+    { name: 'color', label: 'Цвет', type: 'color', default: '#FF4B2B' },
+    { name: 'description', label: 'Описание', type: 'textarea', rows: 2 },
+    { name: 'active', label: 'Активно', type: 'checkbox', checked: true }
+  ]);
+  root.querySelector('[data-act="add-loc"]').onclick = () => openSimple('locations', null, load, [
+    { name: 'name', label: 'Название', required: true },
+    { name: 'city', label: 'Город' },
+    { name: 'address', label: 'Адрес' },
+    { name: 'note', label: 'Заметка', type: 'textarea', rows: 2 },
+    { name: 'active', label: 'Активна', type: 'checkbox', checked: true }
+  ]);
+
+  load();
+}
+
+function openSimple(resource, row, onSaved, fields) {
+  const m = openModal({
+    title: row ? 'Изменить запись' : 'Новая запись',
+    content: fields.map((f) => field({ ...f, value: f.value !== undefined ? f.value : (row?.[f.name] ?? f.default ?? '') })).join(''),
+    footer: `${btn('Отмена', 'close')}${row ? btn('Удалить', 'del', 'btn-danger') : ''}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const del = r.querySelector('[data-act="del"]');
+  if (del) del.onclick = async () => {
+    if (!(await confirmBox('Удалить запись?'))) return;
+    try { await api.del(`/api/admin/res/${resource}/${row.id}`); toast('Удалено', 'good'); m.close(); await loadMeta(); onSaved(); }
+    catch (e) { toast(e.message, 'bad'); }
+  };
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const payload = { ...v };
+    try {
+      if (row) await api.put(`/api/admin/res/${resource}/${row.id}`, payload);
+      else await api.post(`/api/admin/res/${resource}`, payload);
+      toast('Сохранено', 'good');
+      m.close();
+      await loadMeta();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ---------- шаблоны расписания ---------- */
+export function WeekdayPage(root) {
+  return crudPage(root, {
+    title: 'Шаблоны расписания',
+    short: 'слот',
+    desc: 'Регулярные занятия по дням недели — из них создаётся расписание на месяц',
+    resource: 'schedule_slots',
+    actions: '<a class="btn" href="#/calendar">Расписание</a>',
+    columns: [{ label: 'Группа' }, { label: 'День' }, { label: 'Время' }, { label: 'Длит.' }, { label: 'Преподаватели' }, { label: 'Площадка' }, { label: 'Статус' }, { label: '', num: true }],
+    row: (s) => `
+      <td><b>${esc(s.group_name || '—')}</b></td>
+      <td>${esc(DOW_FULL[Number(s.weekday)] || '—')}</td>
+      <td class="nowrap strong">${esc(s.start_time)}</td>
+      <td>${s.duration_min} мин</td>
+      <td class="small">${esc(s.trainer_names || s.trainer_name || '—')}</td>
+      <td class="small">${esc(s.location_name || '—')}</td>
+      <td>${badgeActive(s.active)}</td>`,
+    fields: (s) => [
+      { name: 'group_id', label: 'Группа', type: 'select', options: groupOptions(), fk: true },
+      { name: 'weekday', label: 'День недели', type: 'select', options: DOW_FULL.map((d, i) => ({ value: i, label: d })) },
+      { name: 'start_time', label: 'Начало', type: 'time', default: '18:00' },
+      { name: 'duration_min', label: 'Длительность, мин', type: 'number', min: 15, step: 5, default: 60 },
+      { name: 'trainer_ids', label: 'Преподаватели', type: 'multiselect', options: trainerOptions(),
+        value: trainerIdsOf(s), hint: 'Можно выбрать нескольких преподавателей' },
+      { name: 'location_id', label: 'Площадка', type: 'select', options: locationOptions(), fk: true },
+      { name: 'room', label: 'Зал / кабинет' },
+      { name: 'active', label: 'Слот активен', type: 'checkbox', checked: true }
+    ],
+    deleteText: () => 'Удалить регулярный слот? Уже созданные занятия останутся.'
+  });
+}
+
+/* ================= платежи ================= */
+export async function PaymentsPage(root) {
+  const from = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const to = todayISO();
+  root.innerHTML = head('Платежи', 'Поступления за период',
+    `${exportLink('payments', { from, to })}${btn('+ Принять оплату', 'add', 'btn-primary')}`)
+    + `<div class="card tight" style="margin-bottom:14px"><div class="chips">
+        ${field({ name: 'from', label: 'С даты', type: 'date', value: from })}
+        ${field({ name: 'to', label: 'По дату', type: 'date', value: to })}
+        <div style="align-self:end;margin-bottom:14px"><button class="btn" data-act="reload" type="button">Показать</button></div>
+      </div></div>
+      <div id="pay-box"><div class="empty">Загрузка…</div></div>`;
+
+  const load = async () => {
+    const f = root.querySelector('input[name="from"]').value;
+    const t = root.querySelector('input[name="to"]').value;
+    const box = root.querySelector('#pay-box');
+    try {
+      const rows = await api.get(`/api/admin/payments?from=${f}&to=${t}`);
+      const total = rows.reduce((s, p) => s + Number(p.amount), 0);
+      box.innerHTML = `
+        <div class="grid grid-3" style="margin-bottom:14px">
+          <div class="stat accent"><div class="label">Поступило за период</div><div class="value">${money(total)}</div></div>
+          <div class="stat"><div class="label">Платежей</div><div class="value">${rows.length}</div></div>
+          <div class="stat"><div class="label">Средний платёж</div><div class="value">${money(rows.length ? total / rows.length : 0)}</div></div>
+        </div>
+        ${rows.length === 0 ? emptyState('Платежей за период нет') : `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Дата</th><th>Ученик</th><th>Назначение</th><th>Способ</th><th class="num">Сумма</th><th></th></tr></thead>
+          <tbody>${rows.map((p) => `<tr data-id="${p.id}">
+            <td class="nowrap">${esc(fmtDate(p.paid_on))}</td>
+            <td><b>${esc(p.student_name)}</b>${p.received_by_name ? `<div class="small muted">принял: ${esc(p.received_by_name)}</div>` : ''}</td>
+            <td>${esc(p.purpose || p.tariff_name || '—')}${p.comment ? `<div class="small muted">${esc(p.comment)}</div>` : ''}</td>
+            <td>${methodBadge(p.method)}</td>
+            <td class="num strong">${money(p.amount)}</td>
+            <td class="num"><button class="btn btn-sm btn-danger" data-del="${p.id}" type="button">Удалить</button></td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}`;
+
+      box.querySelectorAll('[data-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Удалить платёж? Сумма вернётся в долг, абонемент пересчитается.'))) return;
+          try { await api.del(`/api/admin/payments/${b.dataset.del}`); toast('Платёж удалён', 'good'); load(); }
+          catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  };
+
+  root.querySelector('[data-act="reload"]').onclick = load;
+  root.querySelector('[data-act="add"]').onclick = () => openPaymentForm({ onSaved: load });
+  await load();
+}
+
+export function openPaymentForm({ studentId = null, amount = null, subscriptionId = null, invoiceId = null, onSaved } = {}) {
+  const m = openModal({
+    title: 'Принять оплату',
+    content: `
+      ${field({ name: 'student_id', label: 'Ученик', type: 'select', required: true, options: [{ value: '', label: '— выберите —' }, ...studentOptions()], value: studentId || '' })}
+      <div class="form-row">
+        ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', min: 1, step: 50, required: true, value: amount ?? '' })}
+        ${field({ name: 'paid_on', label: 'Дата', type: 'date', value: todayISO() })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'method', label: 'Способ', type: 'select', options: [
+          { value: 'cash', label: 'Наличные' }, { value: 'card', label: 'Карта' }, { value: 'transfer', label: 'Перевод (СБП)' }, { value: 'online', label: 'Онлайн' }
+        ] })}
+        ${field({ name: 'purpose', label: 'Назначение', placeholder: 'Абонемент 8 занятий' })}
+      </div>
+      <div id="sub-slot"></div>
+      <div class="form-hint" style="margin:-6px 0 14px">Без привязки к абонементу или счёту сумма сама закроет долги: сначала открытые счета, затем абонементы. Остаток станет предоплатой.</div>
+      ${invoiceId ? `<input type="hidden" name="invoice_id" value="${esc(invoiceId)}">` : ''}
+      ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2 })}`,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const studentSel = r.querySelector('select[name="student_id"]');
+  const subSlot = r.querySelector('#sub-slot');
+
+  async function loadSubs() {
+    if (!studentSel.value) { subSlot.innerHTML = ''; return; }
+    try {
+      const subs = await api.get(`/api/admin/subscriptions?studentId=${studentSel.value}`);
+      const options = [{ value: '', label: 'Без привязки к абонементу' },
+        ...subs.filter((s) => s.status === 'active' || s.status === 'frozen').map((s) => ({
+          value: s.id, label: `${s.tariff_name} · до ${fmtDate(s.ends_on)} · долг ${money(s.debt)}`
+        }))];
+      subSlot.innerHTML = field({ name: 'subscription_id', label: 'Абонемент', type: 'select', options, value: subscriptionId || '' });
+      if (subscriptionId) subSlot.querySelector('select').value = subscriptionId;
+    } catch { subSlot.innerHTML = ''; }
+  }
+  studentSel.onchange = loadSubs;
+  if (studentId) loadSubs();
+
+  // Один ключ на открытую форму: повторная отправка вернёт тот же платёж, а не создаст второй.
+  const requestKey = `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let saving = false;
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    if (saving) return;
+    const v = formValues(r);
+    if (!v.student_id) return toast('Выберите ученика', 'bad');
+    if (!Number(v.amount)) return toast('Укажите сумму', 'bad');
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saving = true;
+    saveBtn.disabled = true;
+    try {
+      await api.postOnce('/api/admin/payments', {
+        student_id: Number(v.student_id),
+        amount: Number(v.amount),
+        method: v.method,
+        paid_on: v.paid_on,
+        purpose: v.purpose || '',
+        comment: v.comment || '',
+        subscription_id: v.subscription_id ? Number(v.subscription_id) : null,
+        invoice_id: v.invoice_id ? Number(v.invoice_id) : null
+      }, requestKey);
+      toast('Оплата принята', 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+      saving = false;
+    }
+  };
+}
+
+/* ================= абонементы ================= */
+export async function SubscriptionsPage(root) {
+  let statusFilter = '';
+  root.innerHTML = head('Абонементы', 'Проданные абонементы, остатки занятий и долги',
+    `${exportLink('students')}${btn('+ Оформить абонемент', 'add', 'btn-primary')}`)
+    + `<div class="chips" id="sub-filters" style="margin-bottom:14px">
+        <button class="chip active" data-status="" type="button">Все</button>
+        <button class="chip" data-status="active" type="button">Активные</button>
+        <button class="chip" data-status="frozen" type="button">Замороженные</button>
+        <button class="chip" data-status="finished" type="button">Завершённые</button>
+      </div>
+      <div id="sub-box"><div class="empty">Загрузка…</div></div>`;
+
+  const load = async () => {
+    const box = root.querySelector('#sub-box');
+    try {
+      const rows = await api.get(`/api/admin/subscriptions${statusFilter ? '?status=' + statusFilter : ''}`);
+      box.innerHTML = table([
+        { label: 'Ученик' }, { label: 'Абонемент' }, { label: 'Период' }, { label: 'Занятий', num: true }, { label: 'Цена', num: true }, { label: 'Оплачено', num: true }, { label: 'Долг', num: true }, { label: 'Статус' }, { label: '', num: true }
+      ], rows, (s) => {
+        const left = Number(s.lessons_total) === 0 ? '∞' : `${s.lessons_left}/${s.lessons_total}`;
+        const discount = Number(s.discount_percent) || 0;
+        const basePrice = Number(s.base_price) || Number(s.price) || 0;
+        return `<tr data-id="${s.id}">
+          <td><b>${esc(s.student_name)}</b><div class="small muted">${esc(s.student_phone || '')}</div></td>
+          <td class="small">${esc(s.tariff_name || '—')}${s.group_name ? `<div class="small muted">${esc(s.group_name)}</div>` : ''}${discount > 0 ? `<div class="small muted">${s.discount_type === 'automatic' ? 'авто' : 'инд.'} −${discount}% · было ${money(basePrice)}</div>` : ''}</td>
+          <td class="small nowrap">${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))}${s.status === 'frozen' && s.frozen_until ? `<div class="small muted">пауза до ${esc(fmtDate(s.frozen_until))}</div>` : ''}</td>
+          <td class="num">${left}</td>
+          <td class="num">${money(s.price)}</td>
+          <td class="num">${money(s.amount_paid)}</td>
+          <td class="num ${Number(s.debt) > 0 ? 'strong' : ''}" ${Number(s.debt) > 0 ? 'style="color:#ff9c9c"' : ''}>${Number(s.debt) > 0 ? money(s.debt) : '—'}</td>
+          <td>${subscriptionBadge(s.status)}</td>
+          <td><div class="row-actions">
+            ${Number(s.debt) > 0 ? `<button class="btn btn-sm" data-pay="${s.student_id}" data-sub="${s.id}" data-amount="${s.debt}" type="button">Оплата</button>` : ''}
+            <button class="btn btn-sm" data-edit="${s.id}" type="button">Изменить</button>
+            ${s.status === 'active' ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
+            ${s.status === 'frozen' ? `<button class="btn btn-sm btn-primary" data-resume="${s.id}" type="button">Возобновить</button>` : ''}
+            <button class="btn btn-sm btn-danger" data-del="${s.id}" type="button">Удалить</button>
+          </div></td>
+        </tr>`;
+      }, 'Абонементов нет');
+      bindRows(rows, box);
+    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  };
+
+  function bindRows(rows, box) {
+    box.querySelectorAll('[data-edit]').forEach((b) => {
+      const row = rows.find((x) => Number(x.id) === Number(b.dataset.edit));
+      b.onclick = () => openSubscriptionForm(row, null, load);
+    });
+    box.querySelectorAll('[data-pay]').forEach((b) => {
+      b.onclick = () => openPaymentForm({
+        studentId: Number(b.dataset.pay), subscriptionId: Number(b.dataset.sub), amount: Number(b.dataset.amount), onSaved: load
+      });
+    });
+    box.querySelectorAll('[data-freeze]').forEach((b) => {
+      const row = rows.find((x) => Number(x.id) === Number(b.dataset.freeze));
+      b.onclick = () => openFreezeForm(row, load);
+    });
+    box.querySelectorAll('[data-resume]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Возобновить занятия? Срок абонемента продлится на число дней паузы, остаток занятий не изменится.'))) return;
+        try {
+          const r = await api.post(`/api/admin/subscriptions/${b.dataset.resume}/resume`, {});
+          toast(`Абонемент возобновлён: срок продлён на ${r.days} дн. до ${fmtDate(r.ends_on)}`, 'good');
+          load();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+    box.querySelectorAll('[data-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Удалить абонемент? Платежи останутся в кассе, но отвяжутся от абонемента.'))) return;
+        try { await api.del(`/api/admin/subscriptions/${b.dataset.del}`); toast('Удалено', 'good'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  }
+
+  root.querySelectorAll('[data-status]').forEach((chip) => {
+    chip.onclick = () => {
+      root.querySelectorAll('[data-status]').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      statusFilter = chip.dataset.status;
+      load();
+    };
+  });
+  root.querySelector('[data-act="add"]').onclick = () => openSubscriptionForm(null, null, load);
+  await load();
+}
+
+function openSubscriptionForm(row, _unused, onSaved) {
+  const isNew = !row;
+  const currentDiscount = Number(row?.discount_percent) || 0;
+  const selectedDiscount = row?.discount_type === 'individual' ? currentDiscount : 0;
+  const discountOptions = [{ value: 0, label: 'Нет индивидуальной скидки' }];
+  for (let p = 5; p <= 100; p += 5) discountOptions.push({ value: p, label: `−${p}%` });
+  const m = openModal({
+    title: isNew ? 'Новый абонемент' : 'Абонемент ученика',
+    wide: true,
+    content: `
+      ${isNew ? field({ name: 'student_id', label: 'Ученик', type: 'select', required: true, options: [{ value: '', label: '— выберите —' }, ...studentOptions()] }) : ''}
+      <div class="form-row">
+        ${field({ name: 'tariff_id', label: 'Тариф', type: 'select', options: [{ value: '', label: 'Без тарифа' }, ...tariffOptions()], value: row?.tariff_id || '' })}
+        ${field({ name: 'group_id', label: 'Группа', type: 'select', options: [{ value: '', label: 'Без привязки' }, ...groupOptions()], value: row?.group_id || '' })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'starts_on', label: 'Начало', type: 'date', value: row?.starts_on || todayISO() })}
+        ${field({ name: 'ends_on', label: 'Окончание', type: 'date', value: row?.ends_on || '' })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'base_price', label: 'Цена до скидки, ₽', type: 'number', min: 0, step: 50, value: row?.base_price || row?.price || 0 })}
+        ${field({ name: 'discount_percent', label: 'Индивидуальная скидка', type: 'select', options: discountOptions, value: selectedDiscount })}
+      </div>
+      <div id="sub-price-preview" class="notice" style="margin:0 0 14px"></div>
+      <div class="small muted" style="margin:-6px 0 14px">Автоматическая скидка ${esc(state.meta?.settings?.auto_discount_percent || '5')}% начисляется сервером при своевременном продлении, если за последние ${esc(state.meta?.settings?.auto_discount_window_days || '180')} дней было не менее ${esc(state.meta?.settings?.auto_discount_min_paid || '2')} полностью оплаченных абонементов. При выбранной индивидуальной скидке автоматическая не применяется.</div>
+      <div class="form-row">
+        ${field({ name: 'amount_paid', label: 'Оплачено, ₽', type: 'number', min: 0, step: 50, value: row?.amount_paid ?? 0 })}
+        ${field({ name: 'lessons_total', label: 'Всего занятий (0 = безлимит)', type: 'number', min: 0, value: row?.lessons_total ?? 8 })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'lessons_left', label: 'Осталось занятий', type: 'number', min: 0, value: row?.lessons_left ?? 8 })}
+        ${row?.status === 'frozen'
+          ? '<input type="hidden" name="status" value="frozen"><div class="form-hint">Абонемент на паузе. Срок и историю меняют кнопки «Возобновить».</div>'
+          : field({ name: 'status', label: 'Статус', type: 'select', value: row?.status || 'active', options: [
+              { value: 'active', label: 'Активен' }, { value: 'finished', label: 'Завершён' }, { value: 'cancelled', label: 'Отменён' }
+            ] })}
+      </div>
+      ${isNew ? '<label class="check"><input type="checkbox" name="create_invoice" checked> Создать счёт на неоплаченную сумму</label>' : ''}
+      ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2, value: row?.comment || '' })}
+      ${!isNew ? '<div class="section-title" style="margin-top:16px">История заморозок</div><div id="freeze-history"><div class="small muted">Загрузка…</div></div>' : ''}`,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  if (!isNew) loadFreezeHistory(r, row);
+
+  const baseInput = r.querySelector('input[name="base_price"]');
+  const discountSel = r.querySelector('select[name="discount_percent"]');
+  const preview = r.querySelector('#sub-price-preview');
+  const updatePreview = () => {
+    const base = Number(baseInput.value) || 0;
+    const percent = Number(discountSel.value) || 0;
+    const finalPrice = Math.round(base * (1 - percent / 100) * 100) / 100;
+    preview.innerHTML = `Итоговая цена: <b>${money(finalPrice)}</b>` +
+      (percent > 0
+        ? ` · индивидуальная скидка ${percent}%`
+        : row?.discount_type === 'automatic'
+          ? ` · действует автоматическая скидка ${currentDiscount}% (при сохранении условия проверяются заново)`
+          : ' · автоматические 5% сервер применит, если выполнены условия');
+  };
+  baseInput.oninput = updatePreview;
+  discountSel.onchange = updatePreview;
+  updatePreview();
+
+  const groupSel = r.querySelector('select[name="group_id"]');
+  const tariffSel = r.querySelector('select[name="tariff_id"]');
+  const allTariffs = (state.meta?.tariffs || []).filter((t) => Number(t.active) === 1);
+
+  function groupTariffs(groupId) {
+    if (!groupId) return allTariffs;
+    const group = (state.meta?.groups || []).find((g) => Number(g.id) === Number(groupId));
+    const ids = String(group?.available_tariff_ids || '').split(',').filter(Boolean).map(Number);
+    return ids.length ? allTariffs.filter((t) => ids.includes(Number(t.id))) : allTariffs;
+  }
+
+  function refreshTariffOptions(keep) {
+    const list = [...groupTariffs(groupSel.value)];
+    const current = keep ?? tariffSel.value;
+    if (current && !list.some((t) => String(t.id) === String(current))) {
+      const extra = (state.meta?.tariffs || []).find((t) => String(t.id) === String(current));
+      if (extra) list.push(extra);
+    }
+    tariffSel.innerHTML = `<option value="">Без тарифа</option>` + list.map((t) =>
+      `<option value="${t.id}"${String(t.id) === String(current) ? ' selected' : ''}>${esc(t.name)} · ${money(t.price)}</option>`).join('');
+  }
+  refreshTariffOptions('');
+  groupSel.onchange = () => refreshTariffOptions('');
+
+  tariffSel.onchange = () => {
+    const t = (state.meta.tariffs || []).find((x) => Number(x.id) === Number(tariffSel.value));
+    if (!t) return;
+    baseInput.value = t.price;
+    updatePreview();
+    if (!row) {
+      r.querySelector('input[name="lessons_total"]').value = t.lessons_count;
+      r.querySelector('input[name="lessons_left"]').value = t.lessons_count;
+      const start = r.querySelector('input[name="starts_on"]').value || todayISO();
+      const end = new Date(new Date(start).getTime() + Number(t.duration_days) * 864e5);
+      r.querySelector('input[name="ends_on"]').value = isoDate(end);
+    }
+  };
+
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    if (isNew && !v.student_id) return toast('Выберите ученика', 'bad');
+    const payload = {
+      tariff_id: v.tariff_id ? Number(v.tariff_id) : null,
+      group_id: v.group_id ? Number(v.group_id) : null,
+      starts_on: v.starts_on,
+      ends_on: v.ends_on,
+      lessons_total: Number(v.lessons_total) || 0,
+      lessons_left: Number(v.lessons_left) || 0,
+      base_price: Number(v.base_price) || 0,
+      discount_percent: Number(v.discount_percent) || 0,
+      amount_paid: Number(v.amount_paid) || 0,
+      status: v.status,
+      comment: v.comment || ''
+    };
+    try {
+      if (isNew) {
+        await api.post('/api/admin/subscriptions', {
+          ...payload, student_id: Number(v.student_id), create_invoice: !!v.create_invoice
+        });
+      } else {
+        await api.put(`/api/admin/subscriptions/${row.id}`, payload);
+      }
+      toast('Абонемент сохранён', 'good');
+      m.close();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= заморозка абонемента ================= */
+function openFreezeForm(sub, onSaved) {
+  const limit = Number(sub.freeze_days) || 0;
+  const used = Number(sub.freeze_used) || 0;
+  const left = Math.max(0, limit - used);
+  const m = openModal({
+    title: 'Заморозка абонемента',
+    content: `
+      <div class="small muted" style="margin-bottom:12px">${esc(sub.student_name || '')} · ${esc(sub.tariff_name || 'Абонемент')} · срок до ${esc(fmtDate(sub.ends_on))}</div>
+      <div class="form-hint" style="margin-bottom:12px">Тариф разрешает ${limit} дн. заморозки, использовано ${used}, доступно ${left}. Остаток занятий (${Number(sub.lessons_total) === 0 ? 'безлимит' : sub.lessons_left + '/' + sub.lessons_total}) сохранится, дата окончания сдвинется на дни паузы при возобновлении.</div>
+      ${field({ name: 'days', label: 'Срок заморозки, дней', type: 'number', min: 1, max: left, value: left, required: true })}
+      ${field({ name: 'reason', label: 'Причина', type: 'textarea', rows: 2, placeholder: 'Болезнь, поездка…' })}
+      ${field({ name: 'starts_on', label: 'Начало паузы', type: 'date', value: todayISO() })}`,
+    footer: `${btn('Отмена', 'close')}${btn('Заморозить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const days = Number(v.days) || 0;
+    if (days < 1) return toast('Укажите срок заморозки', 'bad');
+    if (left > 0 && days > left) return toast(`По тарифу доступно ${left} дн.`, 'bad');
+    try {
+      await api.post(`/api/admin/subscriptions/${sub.id}/freeze`, {
+        days, reason: v.reason || '', starts_on: v.starts_on || ''
+      });
+      toast('Абонемент заморожен', 'good');
+      m.close();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+async function loadFreezeHistory(r, row) {
+  const box = r.querySelector('#freeze-history');
+  if (!box) return;
+  try {
+    const data = await api.get(`/api/admin/subscriptions/${row.id}/freezes`);
+    const items = data.items || [];
+    const summary = `<div class="small muted" style="margin-bottom:6px">Тариф разрешает ${data.freeze_days} дн. заморозки, использовано ${data.freeze_used}.</div>`;
+    box.innerHTML = summary + (items.length === 0
+      ? '<div class="small muted">Заморозок не было.</div>'
+      : items.map((f) => `<div class="small" style="padding:6px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <b>${esc(fmtDate(f.starts_on))} — ${f.ends_on ? esc(fmtDate(f.ends_on)) : 'сейчас'}</b>
+          ${Number(f.days) > 0 ? ` · ${f.days} дн.` : ` · план ${f.planned_days} дн.`}
+          ${f.reason ? `<div class="muted">${esc(f.reason)}</div>` : ''}
+          <div class="muted">${f.created_by_name ? 'Оформил: ' + esc(f.created_by_name) : ''}${f.resumed_by_name ? ' · возобновил: ' + esc(f.resumed_by_name) : ''}</div>
+        </div>`).join(''));
+  } catch (e) { box.innerHTML = `<div class="small muted">${esc(e.message)}</div>`; }
+}
+
+/* ================= должники ================= */
+export async function DebtorsPage(root) {
+  const rows = await api.get('/api/admin/debtors');
+  const total = rows.reduce((s, d) => s + Number(d.total_debt), 0);
+  root.innerHTML = head('Должники', 'Ученики с неоплаченными абонементами, счетами и занятиями',
+    exportLink('debtors', {}, 'Экспорт'))
+    + `<div class="grid grid-3" style="margin-bottom:14px">
+        <div class="stat bad"><div class="label">Общий долг</div><div class="value">${money(total)}</div></div>
+        <div class="stat"><div class="label">Должников</div><div class="value">${rows.length}</div></div>
+        <div class="stat"><div class="label">Средний долг</div><div class="value">${money(rows.length ? total / rows.length : 0)}</div></div>
+      </div>`
+    + table([
+      { label: 'Ученик' }, { label: 'Абонементы', num: true }, { label: 'Счета', num: true },
+      { label: 'Занятия без оплаты', num: true }, { label: 'Итого', num: true }, { label: '', num: true }
+    ], rows, (d) => `<tr>
+      <td><b>${esc(d.full_name)}</b><div class="small muted">${esc(d.phone || '')}${d.sub_ends ? ' · абонемент до ' + esc(fmtDate(d.sub_ends)) : ''}</div></td>
+      <td class="num">${money(d.sub_debt)}</td>
+      <td class="num">${money(d.invoice_debt)}</td>
+      <td class="num">${d.unpaid_lessons} шт.${Number(d.unpaid_lessons_amount) ? `<div class="small muted">${money(d.unpaid_lessons_amount)}</div>` : ''}</td>
+      <td class="num strong" style="color:#ff9c9c">${money(d.total_debt)}</td>
+      <td class="num"><div class="row-actions">
+        <button class="btn btn-sm" data-pay="${d.id}" data-amount="${d.total_debt}" type="button">Принять оплату</button>
+        <button class="btn btn-sm" data-remind="${d.id}" type="button">Напомнить</button>
+      </div></td>
+    </tr>`, 'Должников нет — отличная работа');
+
+  root.querySelectorAll('[data-pay]').forEach((b) => {
+    b.onclick = () => openPaymentForm({ studentId: Number(b.dataset.pay), amount: Number(b.dataset.amount), onSaved: () => DebtorsPage(root) });
+  });
+  root.querySelectorAll('[data-remind]').forEach((b) => {
+    b.onclick = () => {
+      const d = rows.find((x) => Number(x.id) === Number(b.dataset.remind));
+      openModal({
+        title: 'Напоминание об оплате',
+        content: `<p class="small muted">Скопируйте текст и отправьте ученику или родителю в мессенджер.</p>
+          <textarea class="textarea" rows="5" readonly>${esc(`Здравствуйте! Напоминаем об оплате занятий в школе ТриадА. Задолженность: ${money(d.total_debt)}. Пожалуйста, оплатите абонемент. Телефон школы: ${state.meta?.school?.phone || ''}`)}</textarea>`,
+        footer: `${btn('Закрыть', 'close')}`
+      }).root.querySelector('[data-act="close"]').onclick = function () { this.closest('.modal-backdrop').remove(); };
+    };
+  });
+}
+
+/* ================= заявки ================= */
+export async function RequestsPage(root) {
+  let filter = 'new';
+  root.innerHTML = `<div class="page-head"><div><h1>Заявки на оплату</h1>
+    <div class="desc">Ученики и родители сообщают об оплате — подтвердите поступление</div></div></div>
+    <div class="chips" id="req-filters" style="margin-bottom:14px">
+      <button class="chip active" data-f="new" type="button">Новые</button>
+      <button class="chip" data-f="confirmed" type="button">Подтверждённые</button>
+      <button class="chip" data-f="rejected" type="button">Отклонённые</button>
+      <button class="chip" data-f="" type="button">Все</button>
+    </div>
+    <div id="req-box"><div class="empty">Загрузка…</div></div>`;
+
+  const load = async () => {
+    const box = root.querySelector('#req-box');
+    try {
+      const rows = await api.get(`/api/admin/requests${filter ? '?status=' + filter : ''}`);
+      box.innerHTML = rows.length === 0 ? emptyState('Заявок нет') : rows.map((r) => `
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-head">
+            <div>
+              <h3>${esc(r.student_name)} · ${money(r.amount)}</h3>
+              <div class="small muted">${esc(fmtDateTime(r.created_at))} · ${esc(METHOD_LABELS[r.method] || r.method)}${r.tariff_name ? ' · ' + esc(r.tariff_name) : ''}${r.group_name ? ' · ' + esc(r.group_name) : ''}</div>
+            </div>
+            <div class="more">${r.status === 'new' ? '<span class="badge warn">Новая</span>'
+              : r.status === 'confirmed' ? '<span class="badge good">Подтверждена</span>'
+              : '<span class="badge bad">Отклонена</span>'}</div>
+          </div>
+          ${r.comment ? `<div class="small" style="color:#c9c8d2">«${esc(r.comment)}»</div>` : ''}
+          <div class="small muted" style="margin-top:6px">${esc(r.student_phone || '')}</div>
+          ${r.status === 'new' ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" data-confirm="${r.id}" data-amount="${r.amount}" type="button">Подтвердить оплату</button>
+            <button class="btn btn-danger btn-sm" data-reject="${r.id}" type="button">Отклонить</button>
+          </div>` : ''}
+        </div>`).join('');
+
+      box.querySelectorAll('[data-confirm]').forEach((b) => {
+        b.onclick = () => openConfirmRequest(rows.find((x) => Number(x.id) === Number(b.dataset.confirm)), load);
+      });
+      box.querySelectorAll('[data-reject]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Отклонить заявку? Ученик увидит отказ.'))) return;
+          try { await api.post(`/api/admin/requests/${b.dataset.reject}/reject`, { comment: 'Оплата не найдена' }); toast('Заявка отклонена'); load(); }
+          catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  };
+
+  root.querySelectorAll('[data-f]').forEach((c) => {
+    c.onclick = () => {
+      root.querySelectorAll('[data-f]').forEach((x) => x.classList.remove('active'));
+      c.classList.add('active');
+      filter = c.dataset.f;
+      load();
+    };
+  });
+  await load();
+}
+
+function openConfirmRequest(req, onSaved) {
+  const m = openModal({
+    title: 'Подтвердить оплату',
+    content: `
+      <div class="kv"><span class="k">Ученик</span><span>${esc(req.student_name)}</span></div>
+      <div class="kv"><span class="k">Заявка</span><span>${money(req.amount)} · ${esc(METHOD_LABELS[req.method] || req.method)}</span></div>
+      ${req.tariff_name ? `<div class="kv"><span class="k">Новый абонемент</span><span>${esc(req.tariff_name)}${req.group_name ? ' · ' + esc(req.group_name) : ''}</span></div>` : ''}
+      <div class="small muted" style="margin-bottom:12px">${req.tariff_name ? 'При подтверждении будет создан новый абонемент. Если по группе уже есть действующий, он начнётся после его окончания.' : ''}</div>
+      <div class="form-row">
+        ${field({ name: 'amount', label: 'Фактически поступило, ₽', type: 'number', min: 0, step: 50, value: req.amount })}
+        ${field({ name: 'paid_on', label: 'Дата поступления', type: 'date', value: todayISO() })}
+      </div>
+      ${field({ name: 'method', label: 'Способ', type: 'select', value: req.method, options: [
+        { value: 'cash', label: 'Наличные' }, { value: 'card', label: 'Карта' }, { value: 'transfer', label: 'Перевод (СБП)' }, { value: 'online', label: 'Онлайн' }
+      ] })}
+      ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2 })}`,
+    footer: `${btn('Отмена', 'close')}${btn('Подтвердить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    try {
+      await api.post(`/api/admin/requests/${req.id}/confirm`, {
+        amount: Number(v.amount), method: v.method, paid_on: v.paid_on, comment: v.comment || ''
+      });
+      toast(req.tariff_name ? 'Оплата подтверждена, абонемент оформлен' : 'Оплата подтверждена, абонемент обновлён', 'good');
+      m.close();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= зарплаты ================= */
+export async function SalaryPage(root) {
+  const month = new Date().toISOString().slice(0, 7);
+  root.innerHTML = head('Зарплаты сотрудников', 'Преподаватели и администраторы: начисления по ставкам и выплаты', exportLink('salary', { month }))
+    + `<div class="card tight" style="margin-bottom:14px"><div class="chips">
+        ${field({ name: 'month', label: 'Месяц', type: 'month', value: month })}
+        <div style="align-self:end;margin-bottom:14px"><button class="btn" data-act="reload" type="button">Показать</button></div>
+      </div></div><div id="sal-box"><div class="empty">Загрузка…</div></div>`;
+
+  const load = async () => {
+    const box = root.querySelector('#sal-box');
+    const m = root.querySelector('input[name="month"]').value || month;
+    try {
+      const data = await api.get(`/api/admin/salary?month=${m}`);
+      box.innerHTML = `
+        <div class="grid grid-3" style="margin-bottom:14px">
+          <div class="stat accent"><div class="label">Начислено за месяц</div><div class="value">${money(data.totals.accrued)}</div></div>
+          <div class="stat"><div class="label">Выплачено</div><div class="value">${money(data.totals.paid)}</div></div>
+          <div class="stat ${Number(data.totals.balance) > 0 ? 'bad' : 'good'}"><div class="label">Осталось выплатить</div><div class="value">${money(data.totals.balance)}</div></div>
+        </div>
+        ${table([
+          { label: 'Сотрудник' }, { label: 'Тип оплаты' }, { label: 'Занятий', num: true }, { label: 'База платежей', num: true },
+          { label: 'Начислено', num: true }, { label: 'Выплачено', num: true }, { label: 'Остаток', num: true }, { label: '', num: true }
+        ], data.rows, (r) => `<tr>
+          <td><b>${esc(r.trainer_name)}</b><div class="small muted">${r.kind === 'admin' ? 'Администратор' : 'Преподаватель'} · ${esc(PAY_TYPE_LABELS[r.pay_type] || '')}${r.pay_type === 'fixed' ? '' : ' · ' + r.pay_value + (r.pay_type === 'percent' ? '%' : ' ₽')}</div></td>
+          <td class="small">${esc(PAY_TYPE_LABELS[r.pay_type] || '')}</td>
+          <td class="num">${r.kind === 'admin' ? '—' : r.lessons_done}</td>
+          <td class="num">${money(r.payments_base)}</td>
+          <td class="num strong">${money(r.accrued)}</td>
+          <td class="num">${money(r.paid)}</td>
+          <td class="num ${Number(r.balance) > 0 ? 'strong' : ''}">${money(r.balance)}</td>
+          <td class="num"><button class="btn btn-sm" data-pay="${r.trainer_id}" data-name="${esc(r.trainer_name)}" data-kind="${esc(r.kind)}" data-amount="${Math.max(0, r.balance)}" type="button">Выплатить</button></td>
+        </tr>`, 'Нет данных')}`;
+
+      box.querySelectorAll('[data-pay]').forEach((b) => {
+        b.onclick = () => openSalaryPayout({
+          trainerId: Number(b.dataset.pay), name: b.dataset.name, kind: b.dataset.kind,
+          amount: Number(b.dataset.amount), month: m, onSaved: load
+        });
+      });
+    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  };
+
+  root.querySelector('[data-act="reload"]').onclick = load;
+  await load();
+}
+
+function openSalaryPayout({ trainerId, name, kind, amount, month, onSaved }) {
+  const roleLabel = kind === 'admin' ? 'администратора' : 'преподавателя';
+  const m = openModal({
+    title: `Выплата · ${name}`,
+    content: `
+      <div class="form-row">
+        ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', min: 1, step: 50, value: amount })}
+        ${field({ name: 'spent_on', label: 'Дата', type: 'date', value: todayISO() })}
+      </div>
+      ${field({ name: 'comment', label: 'Комментарий', value: `Зарплата за ${month}` })}
+      <div class="small muted">Выплата попадёт в расходы по статье «Зарплата».</div>`,
+    footer: `${btn('Отмена', 'close')}${btn('Выплатить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    try {
+      await api.post('/api/admin/res/expenses', {
+        category: 'salary',
+        title: `Зарплата ${roleLabel} · ${name}`,
+        amount: Number(v.amount),
+        spent_on: v.spent_on,
+        trainer_id: trainerId,
+        comment: v.comment || ''
+      });
+      toast('Выплата записана', 'good');
+      m.close();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= расходы ================= */
+export async function ExpensesPage(root) {
+  const from = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const to = todayISO();
+  root.innerHTML = head('Расходы', 'Аренда, оборудование, ремонт, реклама и зарплаты',
+    `${exportLink('expenses', { from, to })}${btn('+ Расход', 'add', 'btn-primary')}`)
+    + `<div class="card tight" style="margin-bottom:14px"><div class="chips">
+        ${field({ name: 'from', label: 'С даты', type: 'date', value: from })}
+        ${field({ name: 'to', label: 'По дату', type: 'date', value: to })}
+        <div style="align-self:end;margin-bottom:14px"><button class="btn" data-act="reload" type="button">Показать</button></div>
+      </div></div><div id="exp-box"><div class="empty">Загрузка…</div></div>`;
+
+  const load = async () => {
+    const f = root.querySelector('input[name="from"]').value;
+    const t = root.querySelector('input[name="to"]').value;
+    const box = root.querySelector('#exp-box');
+    try {
+      const rows = await api.get(`/api/admin/res/expenses?from=${f}&to=${t}`);
+      const total = rows.reduce((s, r) => s + Number(r.amount), 0);
+      const byCat = {};
+      rows.forEach((r) => { byCat[r.category] = (byCat[r.category] || 0) + Number(r.amount); });
+      box.innerHTML = `
+        <div class="grid grid-auto" style="margin-bottom:14px">
+          <div class="stat bad"><div class="label">Всего расходов</div><div class="value">${money(total)}</div></div>
+          ${Object.entries(byCat).map(([cat, sum]) => `<div class="stat"><div class="label">${esc(EXPENSE_LABELS[cat] || cat)}</div><div class="value">${money(sum)}</div></div>`).join('')}
+        </div>
+        ${rows.length === 0 ? emptyState('Расходов за период нет') : `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Дата</th><th>Статья</th><th>Название</th><th>Объект</th><th class="num">Сумма</th><th></th></tr></thead>
+          <tbody>${rows.map((r) => `<tr>
+            <td class="nowrap">${esc(fmtDate(r.spent_on))}</td>
+            <td><span class="badge">${esc(EXPENSE_LABELS[r.category] || r.category)}</span></td>
+            <td>${esc(r.title)}${r.comment ? `<div class="small muted">${esc(r.comment)}</div>` : ''}</td>
+            <td class="small">${esc(r.location_name || r.trainer_name || '—')}</td>
+            <td class="num strong">${money(r.amount)}</td>
+            <td class="num"><button class="btn btn-sm btn-danger" data-del="${r.id}" type="button">Удалить</button></td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}`;
+
+      box.querySelectorAll('[data-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Удалить расход?'))) return;
+          try { await api.del(`/api/admin/res/expenses/${b.dataset.del}`); toast('Удалено', 'good'); load(); }
+          catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  };
+
+  root.querySelector('[data-act="reload"]').onclick = load;
+  root.querySelector('[data-act="add"]').onclick = () => {
+    const m = openModal({
+      title: 'Новый расход',
+      content: `
+        ${field({ name: 'category', label: 'Статья', type: 'select', options: Object.entries(EXPENSE_LABELS).map(([v, l]) => ({ value: v, label: l })) })}
+        ${field({ name: 'title', label: 'Название', required: true, placeholder: 'Аренда зала, палочки, ремонт…' })}
+        <div class="form-row">
+          ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', min: 1, step: 100 })}
+          ${field({ name: 'spent_on', label: 'Дата', type: 'date', value: todayISO() })}
+        </div>
+        <div class="form-row">
+          ${field({ name: 'location_id', label: 'Площадка', type: 'select', options: [{ value: '', label: '—' }, ...locationOptions()] })}
+          ${field({ name: 'trainer_id', label: 'Преподаватель (для зарплаты)', type: 'select', options: [{ value: '', label: '—' }, ...trainerOptions()] })}
+        </div>
+        ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2 })}`,
+      footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+    });
+    const r = m.root;
+    r.querySelector('[data-act="close"]').onclick = () => m.close();
+    r.querySelector('[data-act="save"]').onclick = async () => {
+      const v = formValues(r);
+      if (!v.title.trim()) return toast('Укажите название', 'bad');
+      try {
+        await api.post('/api/admin/res/expenses', {
+          category: v.category, title: v.title, amount: Number(v.amount) || 0,
+          spent_on: v.spent_on, location_id: v.location_id ? Number(v.location_id) : null,
+          trainer_id: v.trainer_id ? Number(v.trainer_id) : null, comment: v.comment || ''
+        });
+        toast('Расход добавлен', 'good');
+        m.close();
+        load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  };
+  await load();
+}
+
+/* ================= счета ================= */
+export async function InvoicesPage(root) {
+  const load = async () => {
+    const rows = await api.get('/api/admin/res/invoices');
+    const open = rows.filter((r) => r.status === 'open');
+    const openSum = open.reduce((s, r) => s + Number(r.amount), 0);
+
+    root.innerHTML = head('Счета и начисления', 'Дополнительные начисления: форма, репетиции, индивидуальные занятия',
+      btn('+ Счёт', 'add', 'btn-primary'))
+      + `<div class="grid grid-3" style="margin-bottom:14px">
+          <div class="stat ${openSum > 0 ? 'bad' : 'good'}"><div class="label">К оплате по счетам</div><div class="value">${money(openSum)}</div></div>
+          <div class="stat"><div class="label">Открытых счетов</div><div class="value">${open.length}</div></div>
+          <div class="stat"><div class="label">Всего счетов</div><div class="value">${rows.length}</div></div>
+        </div>`
+      + table([
+        { label: 'Ученик' }, { label: 'Назначение' }, { label: 'Оплатить до' }, { label: 'Сумма', num: true }, { label: 'Статус' }, { label: '', num: true }
+      ], rows, (r) => `<tr data-id="${r.id}">
+        <td><b>${esc(r.student_name)}</b><div class="small muted">${esc(r.student_phone || '')}</div></td>
+        <td>${esc(r.title)}${r.comment ? `<div class="small muted">${esc(r.comment)}</div>` : ''}</td>
+        <td class="nowrap">${esc(fmtDate(r.due_on))}</td>
+        <td class="num strong">${money(r.amount)}</td>
+        <td>${r.status === 'paid' ? '<span class="badge good">Оплачен</span>'
+          : r.status === 'cancelled' ? '<span class="badge">Отменён</span>'
+          : '<span class="badge warn">К оплате</span>'}</td>
+        <td><div class="row-actions">
+          ${r.status === 'open' ? `<button class="btn btn-sm btn-good" data-pay="${r.id}" type="button">Оплатить</button>
+            <button class="btn btn-sm" data-cancel="${r.id}" type="button">Отменить</button>` : ''}
+          ${r.status === 'cancelled' ? `<button class="btn btn-sm" data-restore="${r.id}" type="button">Вернуть</button>` : ''}
+          <button class="btn btn-sm btn-danger" data-del="${r.id}" type="button">Удалить</button>
+        </div></td>
+      </tr>`, 'Счетов нет');
+
+    root.querySelector('[data-act="add"]').onclick = () => {
+      const m = openModal({
+        title: 'Новый счёт',
+        content: `
+          ${field({ name: 'student_id', label: 'Ученик', type: 'select', required: true, options: [{ value: '', label: '— выберите —' }, ...studentOptions()] })}
+          ${field({ name: 'title', label: 'Назначение', required: true, placeholder: 'Форма школы, репетиция, индивидуальное занятие' })}
+          <div class="form-row">
+            ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', min: 1, step: 50 })}
+            ${field({ name: 'due_on', label: 'Оплатить до', type: 'date', value: isoDate(new Date(Date.now() + 7 * 864e5)) })}
+          </div>
+          ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2 })}`,
+        footer: `${btn('Отмена', 'close')}${btn('Создать', 'save', 'btn-primary')}`
+      });
+      const mr = m.root;
+      mr.querySelector('[data-act="close"]').onclick = () => m.close();
+      mr.querySelector('[data-act="save"]').onclick = async () => {
+        const v = formValues(mr);
+        if (!v.student_id) return toast('Выберите ученика', 'bad');
+        if (!v.title.trim()) return toast('Укажите назначение', 'bad');
+        try {
+          await api.post('/api/admin/res/invoices', {
+            student_id: Number(v.student_id), title: v.title, amount: Number(v.amount) || 0,
+            due_on: v.due_on, status: 'open', comment: v.comment || ''
+          });
+          toast('Счёт создан', 'good');
+          m.close();
+          load();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    };
+
+    root.querySelectorAll('[data-pay]').forEach((b) => {
+      const r = rows.find((x) => Number(x.id) === Number(b.dataset.pay));
+      b.onclick = () => openPaymentForm({
+        studentId: Number(r.student_id), amount: Number(r.amount), invoiceId: Number(r.id),
+        onSaved: load
+      });
+    });
+    root.querySelectorAll('[data-cancel]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Отменить счёт? Он останется в истории.'))) return;
+        try { await api.put(`/api/admin/res/invoices/${b.dataset.cancel}`, { status: 'cancelled' }); toast('Счёт отменён'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+    root.querySelectorAll('[data-restore]').forEach((b) => {
+      b.onclick = async () => {
+        try { await api.put(`/api/admin/res/invoices/${b.dataset.restore}`, { status: 'open' }); toast('Счёт снова активен', 'good'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+    root.querySelectorAll('[data-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Удалить счёт?'))) return;
+        try { await api.del(`/api/admin/res/invoices/${b.dataset.del}`); toast('Удалено', 'good'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  };
+  await load();
+}
+
+/* ================= объявления ================= */
+export async function AnnouncementsPage(root) {
+  const load = async () => {
+    const rows = await api.get('/api/admin/res/announcements');
+    root.innerHTML = head('Объявления', 'Новости и важная информация для учеников, родителей и преподавателей',
+      btn('+ Объявление', 'add', 'btn-primary'))
+      + (rows.length === 0 ? emptyState('Объявлений нет') : rows.map((a) => `
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-head">
+            <div><h3>${esc(a.title)} ${a.pinned ? '<span class="badge accent">важное</span>' : ''}</h3>
+              <div class="small muted">${esc(AUDIENCE_LABELS[a.audience] || a.audience)}${a.location_name ? ' · ' + esc(a.location_name) : ''}${a.group_name ? ' · ' + esc(a.group_name) : ''} · ${esc(fmtDate(a.created_at))}</div></div>
+            <div class="row-actions more">
+              <button class="btn btn-sm" data-edit="${a.id}" type="button">Изменить</button>
+              <button class="btn btn-sm btn-danger" data-del="${a.id}" type="button">Удалить</button>
+            </div>
+          </div>
+          <div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(a.body)}</div>
+        </div>`).join(''));
+
+    root.querySelector('[data-act="add"]').onclick = () => openAnnouncementForm(null, load);
+    root.querySelectorAll('[data-edit]').forEach((b) => {
+      b.onclick = () => openAnnouncementForm(rows.find((x) => Number(x.id) === Number(b.dataset.edit)), load);
+    });
+    root.querySelectorAll('[data-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Удалить объявление?'))) return;
+        try { await api.del(`/api/admin/res/announcements/${b.dataset.del}`); toast('Удалено', 'good'); load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  };
+  await load();
+}
+
+function openAnnouncementForm(row, onSaved) {
+  const m = openModal({
+    title: row ? 'Изменить объявление' : 'Новое объявление',
+    wide: true,
+    content: `
+      ${field({ name: 'title', label: 'Заголовок', required: true, value: row?.title || '' })}
+      ${field({ name: 'body', label: 'Текст', type: 'textarea', rows: 5, value: row?.body || '' })}
+      <div class="form-row">
+        ${field({ name: 'audience', label: 'Кому', type: 'select', value: row?.audience || 'all',
+          options: Object.entries(AUDIENCE_LABELS).map(([v, l]) => ({ value: v, label: l })) })}
+        ${field({ name: 'group_id', label: 'Группа (если «Группа»)', type: 'select', value: row?.group_id || '',
+          options: [{ value: '', label: '—' }, ...groupOptions()] })}
+      </div>
+      ${field({ name: 'location_id', label: 'Площадка', type: 'select', value: row?.location_id || '',
+        options: [{ value: '', label: isOwner() ? 'Вся школа' : '— выберите площадку —' }, ...locationOptions()] })}
+      ${field({ name: 'pinned', label: 'Закрепить как важное', type: 'checkbox', checked: row ? Number(row.pinned) === 1 : false })}`,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const payload = {
+      title: v.title, body: v.body, audience: v.audience,
+      group_id: v.group_id ? Number(v.group_id) : null,
+      location_id: v.location_id ? Number(v.location_id) : null,
+      pinned: v.pinned ? 1 : 0
+    };
+    try {
+      if (row) await api.put(`/api/admin/res/announcements/${row.id}`, payload);
+      else await api.post('/api/admin/res/announcements', payload);
+      toast('Сохранено', 'good');
+      m.close();
+      onSaved();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ================= форс-мажор ================= */
+export async function ClosuresPage(root) {
+  const load = async () => {
+    const rows = await api.get('/api/admin/closures');
+    const active = rows.filter((r) => r.status === 'active');
+    const activeHtml = active.length === 0 ? '' : `
+      <div class="section-title">Текущие приостановки</div>
+      ${active.map((a) => `<div class="notice bad" style="margin-bottom:10px">
+        <b>${esc(a.location_name || 'Вся школа')}</b> — занятия приостановлены с ${esc(fmtDate(a.starts_on))}.
+        <div style="margin-top:4px">Причина: ${esc(a.reason)}</div>
+        <div style="margin-top:4px">Отменено будущих занятий: <b>${a.lessons_cancelled}</b>. Сроки абонементов учеников этой площадки будут пересчитаны после возобновления. Объявление опубликовано для всех пользователей.</div>
+        <button class="btn btn-primary" data-resume="${a.id}" type="button" style="margin-top:10px">Возобновить занятия</button>
+      </div>`).join('')}`;
+    const form = `<p class="small muted">Пауза действует только на выбранной площадке: её будущие занятия блокируются, абонементы её учеников пересчитываются после возобновления. Прошедшие занятия останутся отменёнными, будущие вернутся в расписание.</p>
+      ${field({ name: 'location_id', label: 'Площадка', type: 'select', required: true, options: [{ value: '', label: '— выберите площадку —' }, ...locationOptions()] })}
+      ${field({ name: 'reason', label: 'Причина', type: 'textarea', rows: 3, required: true, placeholder: 'Например: карантин, авария в здании, погодные условия' })}
+      <button class="btn btn-primary" data-act="start" type="button">Приостановить занятия</button>`;
+
+    const completed = rows.filter((r) => r.status !== 'active');
+    const actions = (rows.length > 0 ? '<a class="btn" href="/api/admin/closures/export" download>Экспорт CSV</a>' : '')
+      + (completed.length > 0 ? `<button class="btn btn-danger" data-act="clear-history" type="button">Очистить историю</button>` : '');
+    root.innerHTML = head('Форс-мажор', 'Пауза занятий по площадкам, пересчёт абонементов и оповещение всех пользователей', actions)
+      + `<div class="card" style="margin-bottom:18px">
+          <div class="card-head"><h3>${active.length > 0 ? 'Приостановить ещё одну площадку' : 'Новая приостановка'}</h3></div>
+          ${activeHtml}
+          <div ${active.length > 0 ? 'style="margin-top:18px"' : ''}>${form}</div>
+        </div>`
+      + `<div class="section-title">История приостановок</div>
+        ${table([
+          { label: 'Площадка' }, { label: 'Начало' }, { label: 'Возобновлено' }, { label: 'Причина' }, { label: 'Отменено занятий', num: true },
+          { label: 'Абонементов', num: true }, { label: 'Сдвиг', num: true }, { label: 'Статус' }
+        ], rows, (r) => `<tr>
+          <td class="small">${esc(r.location_name || 'Вся школа')}</td>
+          <td class="nowrap">${esc(fmtDate(r.starts_on))}</td>
+          <td class="nowrap">${r.ends_on ? esc(fmtDate(r.ends_on)) : '—'}</td>
+          <td class="small">${esc(r.reason)}</td>
+          <td class="num">${r.lessons_cancelled}</td>
+          <td class="num">${r.subscriptions_extended}</td>
+          <td class="num">${Number(r.days_shifted) || 0} дн.</td>
+          <td>${r.status === 'active' ? '<span class="badge bad">Приостановлено</span>' : '<span class="badge good">Возобновлено</span>'}</td>
+        </tr>`, 'Приостановок ещё не было')}`;
+
+    const startBtn = root.querySelector('[data-act="start"]');
+    if (startBtn) startBtn.onclick = async () => {
+      const v = formValues(root);
+      if (!v.location_id) return toast('Выберите площадку', 'bad');
+      if (!String(v.reason || '').trim()) return toast('Укажите причину', 'bad');
+      const locationId = Number(v.location_id);
+      const locationName = root.querySelector('select[name="location_id"] option:checked')?.textContent?.trim() || '';
+      const ok = await confirmBox(`Приостановить занятия на площадке «${locationName}»? Все будущие занятия этой площадки будут заблокированы.`);
+      if (!ok) return;
+      try {
+        const res = await api.post('/api/admin/closures', { location_id: locationId, reason: v.reason });
+        toast(`Занятия на площадке «${res.location_name}» приостановлены. Заблокировано занятий: ${res.lessons_cancelled}`, 'good');
+        await load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+
+    const clearHistoryBtn = root.querySelector('[data-act="clear-history"]');
+    if (clearHistoryBtn) clearHistoryBtn.onclick = async () => {
+      if (!(await confirmBox(`Удалить ${completed.length} завершённых записей истории приостановок? Активные приостановки останутся.`, {
+        title: 'Очистка истории', okText: 'Очистить'
+      }))) return;
+      try {
+        const res = await api.del('/api/admin/closures/history');
+        toast(`Удалено записей: ${res.deleted}`, 'good');
+        await load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+
+    root.querySelectorAll('[data-resume]').forEach((resumeBtn) => {
+      resumeBtn.onclick = async () => {
+        const row = active.find((a) => String(a.id) === resumeBtn.dataset.resume);
+        if (!row) return;
+        const where = row.location_name ? ` на площадке «${row.location_name}»` : '';
+        if (!(await confirmBox(`Возобновить занятия${where}? Прошедшие занятия останутся отменёнными, будущие откроются, абонементы будут продлены.`))) return;
+        try {
+          const res = await api.post(`/api/admin/closures/${row.id}/resume`);
+          toast(`Занятия возобновлены. Абонементы продлены на ${res.days_shifted} дн.`, 'good');
+          await load();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  };
+
+  await load();
+}
+
+/* ================= настройки ================= */
+export async function SettingsPage(root) {
+  const s = await api.get('/api/admin/settings');
+  const excelFrom = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const excelTo = todayISO();
+  root.innerHTML = head('Настройки школы', 'Название, контакты и правила оплаты')
+    + `<div class="grid grid-2" style="align-items:start">
+        <div class="card">
+          <div class="card-head"><h3>Основное</h3></div>
+          ${field({ name: 'school_name', label: 'Название школы', value: s.school_name || '' })}
+          ${field({ name: 'school_tagline', label: 'Подзаголовок', value: s.school_tagline || '' })}
+          <div class="form-row">
+            ${field({ name: 'phone', label: 'Телефон', value: s.phone || '' })}
+            ${field({ name: 'site', label: 'Сайт', value: s.site || '' })}
+          </div>
+          ${field({ name: 'payment_details', label: 'Реквизиты для оплаты (видят ученики и родители)', type: 'textarea', rows: 5, value: s.payment_details || '' })}
+          ${field({ name: 'sbp_payment_url', label: 'Ссылка для оплаты по СБП', value: s.sbp_payment_url || '', placeholder: 'https://...', hint: 'Кнопка «Оплатить онлайн по СБП» в кабинете ученика и родителя. Если оставить поле пустым, используется стандартная ссылка школы.' })}
+          ${field({ name: 'subscription_warning_days', label: 'За сколько дней предупреждать об окончании абонемента', type: 'number', min: 1, value: s.subscription_warning_days || 7 })}
+          <div class="section-title">Оповещения о состоянии ПК</div>
+          <div class="form-row">
+            ${field({ name: 'alert_disk_free_gb', label: 'Мало места на диске, ГБ', type: 'number', min: 1, value: s.alert_disk_free_gb || 5, hint: 'Уведомление, когда свободно меньше' })}
+            ${field({ name: 'alert_memory_percent', label: 'Загрузка памяти, %', type: 'number', min: 50, max: 100, value: s.alert_memory_percent || 90 })}
+          </div>
+          <div class="form-row">
+            ${field({ name: 'alert_cpu_percent', label: 'Загрузка процессора, %', type: 'number', min: 50, max: 100, value: s.alert_cpu_percent || 90 })}
+            ${field({ name: 'backup_alert_hours', label: 'Копия не создана дольше, ч', type: 'number', min: 1, value: s.backup_alert_hours || 36 })}
+          </div>
+          <div class="form-hint" style="margin:-4px 0 12px">Проверка идёт каждые 10 минут; повторные уведомления за день не дублируются. Состояние всегда видно в «Операции → Мониторинг».</div>
+          <div class="section-title">Приватность (152-ФЗ)</div>
+          ${field({ name: 'privacy_screenshot_days', label: 'Хранить скриншоты обращений, дней', type: 'number', min: 1, max: 3650, value: s.privacy_screenshot_days || 180, hint: 'Старые скриншоты удаляются автоматически; текст обращений и ответы остаются' })}
+          <span class="small muted">Выгрузка персональных данных и обезличивание — в карточке пользователя.</span>
+          <label class="check"><input type="checkbox" name="absent_deducts_lesson" ${s.absent_deducts_lesson === '1' ? 'checked' : ''}> Списывать занятие за прогул без предупреждения</label>
+          <div class="section-title">Пароли</div>
+          <label class="check"><input type="checkbox" name="force_password_change" ${s.force_password_change !== '0' ? 'checked' : ''}> Требовать смену пароля при входе</label>
+          <div class="form-hint" style="margin:-4px 0 12px">Пароль, выданный администратором или массовым сбросом, ученик должен будет заменить своим при первом входе. Если выключить, ученик сможет работать с выданным паролем.</div>
+          <div class="section-title">Автоматическая скидка</div>
+          <label class="check"><input type="checkbox" name="auto_discount_enabled" ${s.auto_discount_enabled !== '0' ? 'checked' : ''}> Включить автоматическую скидку при продлении</label>
+          <div class="form-row">
+            ${field({ name: 'auto_discount_percent', label: 'Размер скидки, %', type: 'number', min: 1, max: 100, value: s.auto_discount_percent || 5 })}
+            ${field({ name: 'auto_discount_min_paid', label: 'Оплаченных абонементов для скидки', type: 'number', min: 1, value: s.auto_discount_min_paid || 2 })}
+          </div>
+          <div class="form-row">
+            ${field({ name: 'auto_discount_window_days', label: 'Период истории, дней', type: 'number', min: 1, value: s.auto_discount_window_days || 180 })}
+            ${field({ name: 'auto_discount_grace_days', label: 'Льготный срок продления, дней', type: 'number', min: 0, value: s.auto_discount_grace_days ?? 7 })}
+          </div>
+          <div class="form-hint" style="margin:-4px 0 12px">Скидка применяется к новому абонементу, если предыдущий полностью оплачен и новый начинается не позже льготного срока после его окончания.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary" data-act="save" type="button">Сохранить настройки</button>
+            <button class="btn" data-act="defaults" type="button">Вернуть по умолчанию</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Обслуживание</h3></div>
+          <p class="small muted">База данных хранится на этом компьютере. Делайте резервную копию перед крупными изменениями и переносите её на флешку или в облако.</p>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <a class="btn" href="/api/admin/backup">Скачать базу</a>
+            <label class="btn" style="display:inline-flex;align-items:center;justify-content:center;cursor:pointer">
+              Восстановить с ПК
+              <input id="db-upload" type="file" accept=".db,application/octet-stream,application/x-sqlite3" style="display:none">
+            </label>
+            ${exportLink('students', {}, 'Экспорт учеников в CSV')}
+            ${exportLink('payments', {}, 'Экспорт всех платежей в CSV')}
+            ${exportLink('attendance', {}, 'Экспорт посещений в CSV')}
+          </div>
+          <div class="section-title">Автоматические копии</div>
+          <p class="small muted">Ежедневные проверенные копии. Скачайте нужную версию или восстановите базу — текущая база перед этим сохранится автоматически.</p>
+          <div id="backup-status"></div>
+          <div style="margin:8px 0 12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" data-act="backup-now" type="button">Создать копию сейчас</button>
+            <button class="btn btn-sm" data-act="privacy-cleanup" type="button">Очистить старые скриншоты</button>
+          </div>
+          <div id="backup-list"><div class="empty">Загрузка…</div></div>
+          <div id="restore-note"></div>
+          <div class="section-title">Экспорт в Excel</div>
+          <div class="form-row">
+            ${field({ name: 'excel_from', label: 'С даты', type: 'date', value: excelFrom })}
+            ${field({ name: 'excel_to', label: 'По дату', type: 'date', value: excelTo })}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <a class="btn btn-primary" id="finance-xlsx" href="/api/admin/export/finance.xlsx" download>Финансовый отчёт в Excel</a>
+            <a class="btn" href="/api/admin/export/database.xlsx" download>Сводный отчёт по школе в Excel</a>
+          </div>
+          <p class="small muted">Финансовый отчёт содержит доходы, расходы, зарплаты, долги и разбивку по месяцам. Сводный отчёт объединяет финансы, учеников, преподавателей, администраторов и группы в читаемые таблицы.</p>
+          <div class="section-title">Доступ с телефонов</div>
+          <p class="small muted">Откройте адрес компьютера в Wi-Fi сети (показан в окне сервера, например http://192.168.0.10:5080) и выберите «Добавить на главный экран» — приложение появится как иконка на iPhone или Android.</p>
+          <div class="section-title">Демо-данные</div>
+          <p class="small muted">В базе есть демонстрационные ученики и занятия. Для чистой базы остановите сервер, удалите файл <span class="mono">db/triada.db</span> и запустите приложение с переменной <span class="mono">TRIADA_SEED=none</span>.</p>
+        </div>
+      </div>`;
+
+  const financeLink = root.querySelector('#finance-xlsx');
+  const syncFinanceLink = () => {
+    const f = root.querySelector('input[name="excel_from"]').value;
+    const t = root.querySelector('input[name="excel_to"]').value;
+    financeLink.href = '/api/admin/export/finance.xlsx?' + new URLSearchParams({ from: f, to: t });
+  };
+  root.querySelectorAll('input[name="excel_from"], input[name="excel_to"]').forEach((el) => {
+    el.addEventListener('change', syncFinanceLink);
+  });
+  syncFinanceLink();
+
+  await loadBackupList(root);
+
+  root.querySelector('[data-act="backup-now"]').onclick = async () => {
+    const btn = root.querySelector('[data-act="backup-now"]');
+    btn.disabled = true;
+    try {
+      const r = await api.post('/api/admin/backups/run');
+      if (r.ok) toast(`Копия создана${r.external_file ? ' и скопирована наружу' : ''}`, 'good');
+      else toast(r.error || 'Копия не создана', 'bad');
+      await loadBackupList(root);
+    } catch (e) { toast(e.message, 'bad'); }
+    btn.disabled = false;
+  };
+
+  root.querySelector('[data-act="privacy-cleanup"]').onclick = async () => {
+    if (!(await confirmBox('Удалить скриншоты обращений старше срока хранения? Тексты обращений и ответы останутся.', {
+      title: 'Очистка скриншотов', okText: 'Очистить'
+    }))) return;
+    try {
+      const res = await api.post('/api/admin/privacy/cleanup');
+      toast(res.removed ? `Удалено файлов: ${res.removed}` : 'Старых скриншотов нет', 'good');
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  const upload = root.querySelector('#db-upload');
+  if (upload) upload.onchange = async () => {
+    const file = upload.files && upload.files[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.db')) {
+      upload.value = '';
+      return toast('Выберите файл базы данных с расширением .db', 'bad');
+    }
+    if (!(await confirmBox(`Восстановить базу из файла ${file.name}? Все текущие данные будут заменены. Текущая база сохранится автоматически, сервер перезапустится.`, {
+      title: 'Восстановление с компьютера', okText: 'Загрузить и восстановить'
+    }))) { upload.value = ''; return; }
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+      await api.postForm('/api/admin/backups/upload', formData);
+      toast('Файл проверен. Сервер перезапускается…', 'good');
+      waitForServerReload();
+    } catch (e) {
+      upload.value = '';
+      toast(e.message, 'bad');
+    }
+  };
+
+  root.querySelector('[data-act="defaults"]').onclick = async () => {
+    if (!(await confirmBox('Вернуть название, контакты, реквизиты и правила оплаты к значениям по умолчанию? Остальные настройки не изменятся.', {
+      title: 'Восстановление настроек', okText: 'Вернуть по умолчанию'
+    }))) return;
+    try {
+      await api.post('/api/admin/settings/defaults');
+      toast('Основные настройки восстановлены', 'good');
+      await loadMeta();
+      await SettingsPage(root);
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  root.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(root);
+    try {
+      await api.post('/api/admin/settings', {
+        school_name: v.school_name,
+        school_tagline: v.school_tagline,
+        phone: v.phone,
+        site: v.site,
+        payment_details: v.payment_details,
+        sbp_payment_url: v.sbp_payment_url,
+        subscription_warning_days: String(v.subscription_warning_days || 7),
+        absent_deducts_lesson: v.absent_deducts_lesson ? '1' : '0',
+        force_password_change: v.force_password_change ? '1' : '0',
+        auto_discount_enabled: v.auto_discount_enabled ? '1' : '0',
+        auto_discount_percent: String(v.auto_discount_percent || 5),
+        auto_discount_min_paid: String(v.auto_discount_min_paid || 2),
+        auto_discount_window_days: String(v.auto_discount_window_days || 180),
+        auto_discount_grace_days: String(v.auto_discount_grace_days ?? 7),
+        alert_disk_free_gb: String(v.alert_disk_free_gb || 5),
+        alert_memory_percent: String(v.alert_memory_percent || 90),
+        alert_cpu_percent: String(v.alert_cpu_percent || 90),
+        backup_alert_hours: String(v.backup_alert_hours || 36),
+        privacy_screenshot_days: String(v.privacy_screenshot_days || 180)
+      });
+      toast('Настройки сохранены', 'good');
+      await loadMeta();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+async function loadBackupList(root) {
+  const box = root.querySelector('#backup-list');
+  if (!box) return;
+  try {
+    const d = await api.get('/api/admin/backups');
+    const items = d.items || [];
+    const statusBox = root.querySelector('#backup-status');
+    if (statusBox) {
+      const external = d.external_dir
+        ? `<div class="small" style="margin-top:4px">Внешняя копия: ${d.external_at ? `${esc(fmtDateTime(d.external_at))}${d.external_encrypted ? ' · зашифрована' : ' · без шифрования'}` : 'ещё не создавалась'}</div>`
+          + (d.external_file ? `<a class="btn btn-sm" style="margin-top:6px" href="/api/admin/backups/external/download?name=${encodeURIComponent(d.external_file)}" download>Скачать внешнюю копию</a>` : '')
+          + (d.external_error ? `<div class="small" style="color:#ff9c9c">${esc(d.external_error)}</div>` : '')
+        : '<div class="small muted" style="margin-top:4px">Внешняя папка не настроена (TRIADA_BACKUP_EXTERNAL_DIR)</div>';
+      statusBox.innerHTML = (d.alert
+        ? `<div class="notice bad" style="margin-bottom:8px">${esc(d.alert)}</div>`
+        : '<div class="notice good" style="margin-bottom:8px">Копии создаются и проверяются</div>') + external;
+    }
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">Автоматических копий пока нет</div>';
+      return;
+    }
+    const formatSize = (n) => n >= 1024 * 1024
+      ? (n / 1024 / 1024).toFixed(1) + ' МБ'
+      : Math.max(1, Math.round(n / 1024)) + ' КБ';
+    box.innerHTML = items.map((i) => `
+      <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+        <div style="min-width:0">
+          <div class="mono small" style="overflow-wrap:anywhere">${esc(i.name)}</div>
+          <div class="small muted">${esc(fmtDateTime(i.created_at))} · ${formatSize(Number(i.size_bytes) || 0)}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <a class="btn btn-sm" href="/api/admin/backups/download?name=${encodeURIComponent(i.name)}" download>Скачать</a>
+          <button class="btn btn-sm" data-backup="${esc(i.name)}" type="button">Восстановить</button>
+        </div>
+      </div>`).join('');
+
+    box.querySelectorAll('[data-backup]').forEach((b) => {
+      b.onclick = async () => {
+        const name = b.dataset.backup;
+        if (!(await confirmBox(
+          `Восстановить базу из копии ${name}? Все данные, внесённые после неё, будут заменены. Текущая база сохранится автоматически, сервер перезапустится.`,
+          { title: 'Восстановление базы', okText: 'Восстановить и перезапустить' }))) return;
+        b.disabled = true;
+        try {
+          const res = await api.post('/api/admin/backups/restore', { name });
+          const note = root.querySelector('#restore-note');
+          if (note) note.innerHTML = `<div class="notice" style="margin-top:10px">Копия ${esc(name)} выбрана. Сервер перезапускается…</div>`;
+          toast('Восстановление запущено. Сервер перезапускается…', 'good');
+          waitForServerReload();
+        } catch (e) {
+          b.disabled = false;
+          toast(e.message, 'bad');
+        }
+      };
+    });
+  } catch (e) {
+    box.innerHTML = `<div class="notice bad">Не удалось загрузить список копий: ${esc(e.message)}</div>`;
+  }
+}
+
+function waitForServerReload() {
+  let tries = 0;
+  setTimeout(function poll() {
+    tries += 1;
+    fetch('/api/health', { cache: 'no-store' })
+      .then((r) => { if (r.ok) location.reload(); else throw new Error(); })
+      .catch(() => { if (tries < 60) setTimeout(poll, 2000); });
+  }, 3000);
+}
+
+/* ================= журнал ================= */
+export async function AuditPage(root) {
+  const rows = await api.get('/api/admin/audit');
+  const actions = {
+    login: 'Вход', logout: 'Выход', create: 'Создание', update: 'Изменение', delete: 'Удаление',
+    payment: 'Платёж', payment_delete: 'Удаление платежа', payment_update: 'Изменение платежа',
+    attendance: 'Посещения', lesson_update: 'Изменение занятия', user_create: 'Новый пользователь',
+    user_update: 'Изменение пользователя', user_delete: 'Удаление пользователя',
+    password_reset: 'Сброс пароля', password_change: 'Смена пароля', settings_update: 'Настройки',
+    subscription_create: 'Новый абонемент', subscription_update: 'Абонемент', subscription_delete: 'Удаление абонемента',
+    request_confirm: 'Заявка подтверждена', request_reject: 'Заявка отклонена', payment_request: 'Заявка на оплату',
+    lessons_generate: 'Генерация расписания', profile_update: 'Профиль',
+    closure_start: 'Приостановка занятий', closure_resume: 'Возобновление занятий',
+    closure_auto_resume: 'Автовозобновление занятий', closure_history_clear: 'Очистка истории форс-мажора',
+    settings_restore: 'Восстановление настроек',
+    waitlist_add: 'Лист ожидания', waitlist_update: 'Лист ожидания', waitlist_delete: 'Лист ожидания',
+    trial_add: 'Пробное занятие', trial_update: 'Пробное занятие', trial_delete: 'Пробное занятие',
+    excel_import: 'Импорт из Excel',
+    backup_create: 'Резервная копия', backup_restore: 'Восстановление базы',
+    update_install: 'Установка обновления', update_rollback: 'Откат обновления',
+    update_cancel: 'Снятие зависшего задания'
+  };
+  root.innerHTML = head('Журнал действий', 'Кто и что менял в системе')
+    + table([{ label: 'Когда' }, { label: 'Кто' }, { label: 'Действие' }, { label: 'Объект' }, { label: 'Детали' }],
+      rows, (r) => `<tr>
+        <td class="nowrap small">${esc(fmtDateTime(r.at))}</td>
+        <td>${esc(r.user_name || '—')}</td>
+        <td><span class="badge">${esc(actions[r.action] || r.action)}</span></td>
+        <td class="small mono">${esc(r.entity || '')}${r.entity_id ? ' #' + r.entity_id : ''}</td>
+        <td class="small muted">${esc(r.details || '')}</td>
+      </tr>`, 'Журнал пуст');
+}
+
+/* ================= обновления сервера ================= */
+export async function UpdatesPage(root) {
+  let d;
+  try {
+    d = await api.get('/api/admin/update');
+  } catch (e) {
+    root.innerHTML = head('Обновления', 'Установка новой сборки сервера')
+      + `<div class="notice bad">${esc(e.message)}</div>`;
+    return;
+  }
+
+  const size = (n) => {
+    const v = Number(n) || 0;
+    if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(1) + ' ГБ';
+    if (v >= 1024 * 1024) return Math.round(v / 1024 / 1024) + ' МБ';
+    return Math.max(1, Math.round(v / 1024)) + ' КБ';
+  };
+  const shortHash = (h) => (h ? String(h).slice(0, 12).toLowerCase() : '—');
+  const states = {
+    installed: ['Установлено', 'good'],
+    rolled_back: ['Откат выполнен', ''],
+    auto_rolled_back: ['Откат автоматически', 'bad'],
+    failed: ['Ошибка установки', 'bad'],
+    ready: ['Готово к установке', 'good'],
+    staged: ['Проверено', ''],
+    empty: ['Нет пакета', '']
+  };
+  const badgeOf = (s) => {
+    const [label, tone] = states[s] || ['—', ''];
+    return `<span class="badge ${tone}">${esc(label)}</span>`;
+  };
+
+  const current = d.running || {};
+  const items = d.items || [];
+  const job = d.job;
+  const jobKinds = { install: 'Установка', rollback: 'Откат' };
+  const jobCard = !job ? '' : `<div class="card" style="margin-bottom:14px">
+      <div class="card-head"><h3>Задание службе обновления</h3></div>
+      <div class="small">${esc(jobKinds[job.kind] || job.kind)} · <span class="mono">${esc(job.stamp)}</span></div>
+      <div class="small muted" style="margin-top:4px">
+        Запрошено ${esc(job.requestedAt ? fmtDateTime(job.requestedAt) : '—')}
+        ${job.requestedBy ? ' · ' + esc(job.requestedBy) : ''}
+        · назад ${job.ageMinutes < 1 ? 'меньше минуты' : Math.round(job.ageMinutes) + ' мин'}
+      </div>
+      <div class="small muted" style="margin-top:4px">
+        Версия задания: <b>${esc(job.targetVersion || '—')}</b>
+        · работает сервер: <b>${esc(job.runningVersion || '—')}</b>
+        · результат: ${job.hasResult ? esc(job.resultVersion || 'записан') : 'ещё не записан'}
+      </div>
+      <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        ${job.canCancel
+          ? `<button class="btn btn-sm" data-act="cancel-job" data-stamp="${esc(job.stamp)}" type="button">Снять задание</button>
+             <span class="small muted">Сервер уже работает на этой версии — снимается только файл задания, пакет и копия остаются.</span>`
+          : `<span class="small" style="color:#ffcf7a">Снять нельзя: ${esc(job.cancelReason || 'задание ещё выполняется')}.</span>`}
+      </div>
+    </div>`;
+
+  const rows = items.map((i) => {
+    const actions = [];
+    if (i.hasPackage && i.state !== 'installed') {
+      actions.push(`<button class="btn btn-sm btn-primary" data-install="${esc(i.stamp)}" type="button">Установить</button>`);
+    }
+    if (i.hasBackup) {
+      actions.push(`<button class="btn btn-sm" data-rollback="${esc(i.stamp)}" type="button">Откатить</button>`);
+    }
+    actions.push(`<button class="btn btn-sm" data-delete="${esc(i.stamp)}" type="button">Удалить</button>`);
+    const log = i.logTail
+      ? `<details style="margin-top:6px"><summary class="small muted">Журнал установки</summary>
+          <pre class="small mono" style="white-space:pre-wrap;max-height:220px;overflow:auto;margin:6px 0 0">${esc(i.logTail)}</pre></details>`
+      : '';
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
+      <div style="display:flex;gap:10px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap">
+        <div style="min-width:0">
+          <div class="mono small" style="overflow-wrap:anywhere">${esc(i.stamp)}${i.version ? ` · версия ${esc(i.version)}` : ''}</div>
+          <div class="small muted">${esc(i.createdAt ? fmtDateTime(i.createdAt) : '')} · пакет ${size(i.packageBytes)}${i.hasBackup ? ` · копия ${size(i.backupBytes)}` : ''}</div>
+          <div style="margin-top:4px">${badgeOf(i.state)}</div>
+          ${i.result && i.result.error ? `<div class="small" style="color:#ff9c9c;margin-top:4px">${esc(i.result.error)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${actions.join('')}</div>
+      </div>${log}</div>`;
+  }).join('');
+
+  root.innerHTML = head('Обновления', 'Новая сборка сервера с проверкой, резервной копией и откатом',
+    `<button class="btn btn-primary" data-act="upload" type="button">Загрузить ZIP</button>
+     <input id="update-file" type="file" accept=".zip,application/zip" style="display:none">`)
+    + jobCard
+    + `<div class="grid grid-2" style="align-items:start">
+      <div class="card">
+        <div class="card-head"><h3>Текущая сборка</h3></div>
+        <div class="small muted">Версия</div>
+        <div class="small" style="margin-bottom:8px">${esc(current.version || '—')}</div>
+        <div class="small muted">Собрана</div>
+        <div class="small" style="margin-bottom:8px">${esc(current.built_at || '—')}</div>
+        <div class="small muted">SHA256 сборки</div>
+        <div class="mono small" style="overflow-wrap:anywhere;margin-bottom:8px">${esc(shortHash(current.sha256))}</div>
+        <div class="small muted">Папка сервера</div>
+        <div class="mono small" style="overflow-wrap:anywhere;margin-bottom:8px">${esc(d.app_dir)}</div>
+        <div class="small muted">Диск</div>
+        <div class="small" style="margin-bottom:8px">свободно ${size(d.free_bytes)} из ${size(d.total_bytes)} · обновления занимают ${size(d.updates_bytes)}</div>
+        <p class="small muted">Хранятся последние ${esc(d.keep)} завершённых обновления; каждое содержит копию кода и базы и может быть возвращено кнопкой «Откатить».</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Как обновлять</h3></div>
+        <ol class="small muted" style="margin:0 0 10px 18px;padding:0">
+          <li>Соберите сервер: <span class="mono">dotnet publish -c Release -r win-x64 --self-contained true</span>.</li>
+          <li>Заархивируйте содержимое папки публикации в ZIP (допустима вложенная корневая папка).</li>
+          <li>Загрузите ZIP: структура проверяется до установки, сервер не меняется.</li>
+          <li>Нажмите «Установить»: проверяется свободное место, код и база сохраняются в копию, сервер перезапускается.</li>
+        </ol>
+        <p class="small muted">Если копирование файлов сорвётся или новая сборка не ответит на проверку здоровья, служба сама вернёт прежнюю сборку и базу из копии. Файлы данных школы из пакета не берутся никогда.</p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="card-head"><h3>Пакеты и резервные копии</h3></div>
+      ${items.length ? rows : '<div class="empty">Обновлений ещё не было</div>'}
+    </div>`;
+
+  await ReleaseServerCard(root);
+
+  const fileInput = root.querySelector('#update-file');
+  root.querySelector('[data-act="upload"]').onclick = () => fileInput.click();
+
+  const cancelJob = root.querySelector('[data-act="cancel-job"]');
+  if (cancelJob) {
+    cancelJob.onclick = async () => {
+      const stamp = cancelJob.dataset.stamp;
+      if (!(await confirmBox(
+        `Снять зависшее задание ${stamp}? Сервер уже работает на версии ${job.runningVersion}, поэтому менять файлы нечего: удалится только update-job.json. Пакет и резервная копия останутся на месте.`,
+        { title: 'Снятие задания обновления', okText: 'Снять задание' }))) return;
+      cancelJob.disabled = true;
+      try {
+        await api.post('/api/admin/update/cancel', { stamp, confirm: 'CANCEL' });
+        toast('Зависшее задание снято, установка снова доступна', 'good');
+        await UpdatesPage(root);
+      } catch (e) {
+        cancelJob.disabled = false;
+        toast(e.message, 'bad');
+      }
+    };
+  }
+
+  fileInput.onchange = async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      fileInput.value = '';
+      return toast('Нужен ZIP-пакет со сборкой', 'bad');
+    }
+    if (!(await confirmBox(`Загрузить пакет ${file.name} (${size(file.size)})? Он будет проверен, сервер не изменится.`, {
+      title: 'Загрузка обновления', okText: 'Загрузить', danger: false
+    }))) {
+      fileInput.value = '';
+      return;
+    }
+    const uploadBtn = root.querySelector('[data-act="upload"]');
+    uploadBtn.disabled = true;
+    uploadBtn.textContent = 'Загрузка…';
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await api.postForm('/api/admin/update/upload', formData);
+      toast(`Пакет проверен${res.version ? ' · версия ' + res.version : ''}`, 'good');
+      await UpdatesPage(root);
+    } catch (e) {
+      uploadBtn.disabled = false;
+      uploadBtn.textContent = 'Загрузить ZIP';
+      fileInput.value = '';
+      toast(e.message, 'bad');
+    }
+  };
+
+  root.querySelectorAll('[data-install]').forEach((b) => {
+    b.onclick = async () => {
+      const stamp = b.dataset.install;
+      if (!(await confirmBox(
+        'Установить эту сборку? Сервер остановится на несколько секунд. Сначала будут сохранены резервные копии кода и базы, при сбое запуска прежняя версия вернётся автоматически.',
+        { title: 'Установка обновления', okText: 'Установить' }))) return;
+      b.disabled = true;
+      try {
+        await api.post('/api/admin/update/install', { stamp, confirm: 'UPDATE' });
+        toast('Установка началась, сервер перезапускается…', 'good');
+        waitForServerReload();
+      } catch (e) {
+        b.disabled = false;
+        toast(e.message, 'bad');
+      }
+    };
+  });
+
+  root.querySelectorAll('[data-rollback]').forEach((b) => {
+    b.onclick = async () => {
+      const stamp = b.dataset.rollback;
+      if (!(await confirmBox(
+        `Вернуть сборку и базу из копии ${stamp}? Данные, внесённые после этой копии, будут заменены. Сервер перезапустится.`,
+        { title: 'Откат обновления', okText: 'Откатить' }))) return;
+      b.disabled = true;
+      try {
+        await api.post('/api/admin/update/rollback', { stamp, confirm: 'ROLLBACK' });
+        toast('Откат запущен, сервер перезапускается…', 'good');
+        waitForServerReload();
+      } catch (e) {
+        b.disabled = false;
+        toast(e.message, 'bad');
+      }
+    };
+  });
+
+  root.querySelectorAll('[data-delete]').forEach((b) => {
+    b.onclick = async () => {
+      const stamp = b.dataset.delete;
+      if (!(await confirmBox(
+        `Удалить пакет и резервную копию ${stamp}? После этого откатиться к этой версии будет нельзя.`,
+        { title: 'Удаление обновления', okText: 'Удалить' }))) return;
+      b.disabled = true;
+      try {
+        await api.post('/api/admin/update/delete', { stamp, confirm: 'DELETE' });
+        toast('Пакет удалён', 'good');
+        await UpdatesPage(root);
+      } catch (e) {
+        b.disabled = false;
+        toast(e.message, 'bad');
+      }
+    };
+  });
+}
+
+// Сервер обновлений: удалённые серверы Триады проверяют фид и ставят сборки.
+// Настройки и результаты проверки хранятся на сервере (release-settings.json).
+async function ReleaseServerCard(root) {
+  let data = null;
+  try {
+    data = await api.get('/api/admin/releases');
+  } catch {
+    return;
+  }
+
+  const s = data.settings || {};
+  const items = data.items || [];
+  const results = {
+    update_available: ['есть новая версия', 'good'],
+    up_to_date: ['обновлений нет', ''],
+    check_failed: ['проверка не удалась', 'bad'],
+    install_failed: ['ошибка установки', 'bad'],
+    installing: ['устанавливается…', 'good']
+  };
+  const [stateLabel, stateTone] = results[s.last_result] || ['проверка ещё не выполнялась', ''];
+
+  const rows = items.length
+    ? items.map((r) => {
+      const canInstall = r.version === data.latest && r.version !== data.current_version;
+      return `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
+        <div style="display:flex;gap:10px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap">
+          <div style="min-width:0">
+            <div><b>Версия ${esc(r.version)}</b> <span class="small muted">${esc(r.released_at || '')}</span></div>
+            <pre class="small" style="white-space:pre-wrap;margin:6px 0 0;font:inherit">${esc(r.notes || 'Изменения не указаны')}</pre>
+          </div>
+          ${canInstall ? `<button class="btn btn-sm btn-primary" data-rel-install="${esc(r.version)}" type="button">Установить</button>` : ''}
+        </div>
+      </div>`;
+    }).join('')
+    : '<div class="empty">Список пуст — проверьте адрес и ключ доступа.</div>';
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.style.marginTop = '14px';
+  card.innerHTML = `
+    <div class="card-head"><h3>Обновления с сервера обновлений</h3></div>
+    <p class="small muted">Сервер проверяет ленту релизов и скачивает пакеты по https. Пакет принимается
+      только при совпадении SHA256 из ленты, затем идёт обычная установка с резервной копией и откатом.</p>
+    <div class="grid grid-2" style="gap:10px">
+      <label class="small">Адрес ленты
+        <input class="input" id="rel-feed" type="url" value="${esc(s.feed_url || '')}"
+          placeholder="https://p1.tail300d9b.ts.net/releases/feed.json"></label>
+      <label class="small">Ключ доступа
+        <input class="input" id="rel-token" type="text" value="${esc(s.token || '')}"
+          placeholder="ключ с сервера обновлений"></label>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <label class="small"><input type="checkbox" id="rel-auto" ${s.auto_check ? 'checked' : ''}> Проверять автоматически</label>
+      <label class="small"><input type="checkbox" id="rel-install" ${s.auto_install ? 'checked' : ''}> Устанавливать автоматически</label>
+      <label class="small">каждые <input class="input" id="rel-hours" type="number" min="1" max="168"
+        value="${Number(s.check_hours) || 6}" style="width:70px;display:inline-block"> ч</label>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-primary" id="rel-save" type="button">Сохранить</button>
+      <button class="btn" id="rel-check" type="button">Проверить обновления</button>
+    </div>
+    <div class="small" style="margin-top:10px">
+      Текущая версия: <b>${esc(data.current_version || '—')}</b> ·
+      <span class="badge ${stateTone}">${esc(stateLabel)}</span>
+      ${s.available_version ? ` · на сервере обновлений: <b>${esc(s.available_version)}</b>` : ''}
+      ${s.last_checked_at ? ` · проверено ${esc(fmtDateTime(s.last_checked_at))}` : ''}
+      ${s.last_error ? `<div style="color:#ff9c9c;margin-top:4px">${esc(s.last_error)}</div>` : ''}
+    </div>
+    <div style="margin-top:8px">${rows}</div>
+    <details style="margin-top:12px">
+      <summary class="small muted">Полный список изменений по всем релизам</summary>
+      <pre class="small mono" style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:8px 0 0">${esc(data.changelog || 'Пока пусто')}</pre>
+    </details>`;
+  root.appendChild(card);
+
+  const save = card.querySelector('#rel-save');
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api.post('/api/admin/releases/settings', {
+        feed_url: card.querySelector('#rel-feed').value.trim(),
+        token: card.querySelector('#rel-token').value.trim(),
+        auto_check: card.querySelector('#rel-auto').checked,
+        auto_install: card.querySelector('#rel-install').checked,
+        check_hours: Number(card.querySelector('#rel-hours').value) || 6
+      });
+      toast('Настройки сервера обновлений сохранены', 'good');
+      await UpdatesPage(root);
+    } catch (e) {
+      save.disabled = false;
+      toast(e.message, 'bad');
+    }
+  };
+
+  const check = card.querySelector('#rel-check');
+  check.onclick = async () => {
+    check.disabled = true;
+    check.textContent = 'Проверка…';
+    try {
+      const res = await api.post('/api/admin/releases/check', {});
+      if (!res.ok) toast(res.error || 'Проверка не удалась', 'bad');
+      else if (res.update_available) toast('Доступна версия ' + res.latest, 'good');
+      else toast('Обновлений нет', 'good');
+      await UpdatesPage(root);
+    } catch (e) {
+      check.disabled = false;
+      check.textContent = 'Проверить обновления';
+      toast(e.message, 'bad');
+    }
+  };
+
+  card.querySelectorAll('[data-rel-install]').forEach((b) => {
+    b.onclick = async () => {
+      const version = b.dataset.relInstall;
+      if (!(await confirmBox(
+        `Скачать версию ${version} с сервера обновлений и установить? Сервер ненадолго остановится. ` +
+        'Пакет будет проверен по SHA256, код и база сохранены в резервную копию, при сбое прежняя версия вернётся автоматически.',
+        { title: 'Установка с сервера обновлений', okText: 'Установить' }))) return;
+      b.disabled = true;
+      try {
+        await api.post('/api/admin/releases/install', { version, confirm: 'UPDATE' });
+        toast('Установка началась, сервер перезапускается…', 'good');
+        waitForServerReload();
+      } catch (e) {
+        b.disabled = false;
+        toast(e.message, 'bad');
+      }
+    };
+  });
+}

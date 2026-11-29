@@ -1,0 +1,151 @@
+using Triada.Api;
+using Triada.Data;
+
+namespace Triada.Data;
+
+/// <summary>
+/// Напоминания сотрудникам: окончание абонементов, неотмеченные занятия,
+/// новые заявки на оплату, пробные на сегодня и состояние резервных копий.
+/// </summary>
+public sealed class ReminderWorker : BackgroundService
+{
+    private readonly Db _db;
+    private readonly ILogger<ReminderWorker> _logger;
+
+    public ReminderWorker(Db db, ILogger<ReminderWorker> logger)
+    {
+        _db = db;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken); }
+        catch (OperationCanceledException) { return; }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { Run(); }
+            catch (Exception ex) { _logger.LogError(ex, "Reminder worker error"); }
+
+            try { await Task.Delay(TimeSpan.FromMinutes(10), stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private void Run()
+    {
+        using var c = _db.Open();
+        if (!Notify.Enabled(c)) return;
+        var today = Db.Today();
+        var now = DateTime.Now;
+        var dayKey = today.Replace("-", "");
+
+        var days = Notify.Int(c, "notify_subscription_days", 7);
+        foreach (var row in c.Rows("""
+            SELECT s.id, s.ends_on, s.lessons_left, u.full_name AS student_name,
+                   t.name AS tariff_name, g.name AS group_name
+            FROM subscriptions s JOIN users u ON u.id=s.student_id
+            LEFT JOIN tariffs t ON t.id=s.tariff_id
+            LEFT JOIN groups g ON g.id=s.group_id
+            WHERE s.status='active' AND s.ends_on<>'' AND s.ends_on>=@today AND s.ends_on<=@limit
+            """, ("@today", today), ("@limit", DateTime.Today.AddDays(days).ToString("yyyy-MM-dd"))))
+        {
+            var left = Convert.ToInt64(row["lessons_left"]);
+            Notify.Staff(c, "warning", "Абонемент заканчивается",
+                $"{row["student_name"]}: «{row["tariff_name"]}»{(row["group_name"] is null ? "" : " · " + row["group_name"])} " +
+                $"до {row["ends_on"]}, осталось {left} зан.",
+                "#/subscriptions", $"sub-expiring:{row["id"]}:{dayKey}");
+        }
+
+        var hours = Notify.Int(c, "notify_unmarked_hours", 24);
+        var overdue = c.Rows("""
+            SELECT l.id, l.starts_at, g.name AS group_name
+            FROM lessons l LEFT JOIN groups g ON g.id=l.group_id
+            WHERE l.status='planned' AND datetime(l.starts_at) < datetime(@limit)
+            ORDER BY l.starts_at LIMIT 30
+            """, ("@limit", now.AddHours(-hours).ToString("yyyy-MM-ddTHH:mm")));
+        foreach (var row in overdue)
+        {
+            Notify.Staff(c, "warning", "Не отмечены посещения",
+                $"Занятие «{row["group_name"]}» {row["starts_at"]}: отметьте посещения или завершите занятие.",
+                "#/calendar", $"lesson-unmarked:{row["id"]}");
+        }
+
+        foreach (var row in c.Rows("""
+            SELECT COUNT(*) AS n FROM payment_requests
+            WHERE status='new' AND datetime(created_at) < datetime('now','-1 day')
+            """))
+        {
+            var n = Convert.ToInt64(row["n"]);
+            if (n > 0)
+                Notify.Staff(c, "info", "Заявки на оплату ждут решения",
+                    $"Новых заявок больше суток: {n}.", "#/requests", $"requests-waiting:{dayKey}");
+        }
+
+        if (c.Long("SELECT COUNT(*) FROM trials WHERE status IN ('new','scheduled') AND scheduled_at LIKE @d",
+                ("@d", today + "%")) > 0)
+            Notify.Staff(c, "info", "Пробные занятия сегодня",
+                "На сегодня запланированы пробные занятия. Проверьте воронку пробных.",
+                "#/ops", $"trials-today:{dayKey}");
+
+        var backup = BackupStore.ReadStatus(_db);
+        var alertHours = Notify.Int(c, "backup_alert_hours", 36);
+        var stale = backup.LastSuccessAt.Length == 0;
+        if (!stale && DateTime.TryParse(backup.LastSuccessAt, out var at))
+            stale = (now - at).TotalHours > alertHours;
+        if (backup.LastError.Length > 0)
+            Notify.Staff(c, "alert", "Резервная копия не создана",
+                backup.LastError, "#/ops", $"backup-error:{dayKey}");
+        else if (stale)
+            Notify.Staff(c, "alert", "Резервная копия устарела",
+                backup.LastSuccessAt.Length == 0
+                    ? "Проверенных копий ещё нет."
+                    : $"Последняя копия: {backup.LastSuccessAt}.",
+                "#/ops", $"backup-stale:{dayKey}");
+        else if (backup.ExternalDir.Length > 0 && backup.ExternalError.Length > 0)
+            Notify.Staff(c, "alert", "Внешняя копия не создана",
+                backup.ExternalError, "#/ops", $"backup-external:{dayKey}");
+
+        // Компьютер и диск: пороги задаются в настройках школы.
+        var diskLimitGb = Math.Clamp(Notify.Int(c, "alert_disk_free_gb", 5), 1, 1000);
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(_db.FilePath)) ?? "/";
+            var drive = new DriveInfo(root);
+            var freeGb = drive.AvailableFreeSpace / 1024d / 1024d / 1024d;
+            if (drive.TotalSize > 0 && freeGb < diskLimitGb)
+                Notify.Staff(c, "alert", "Мало места на диске",
+                    $"Свободно {freeGb:0.#} ГБ из {drive.TotalSize / 1024d / 1024d / 1024d:0.#} ГБ (порог {diskLimitGb} ГБ). " +
+                    "Проверьте резервные копии, обновления и скриншоты обращений.",
+                    "#/ops", $"disk-low:{dayKey}");
+        }
+        catch { /* диск может быть недоступен */ }
+
+        var machine = MachineStats.Read();
+        var memoryLimit = Math.Clamp(Notify.Int(c, "alert_memory_percent", 90), 50, 100);
+        if (machine.MemoryLoadPercent >= memoryLimit)
+            Notify.Staff(c, "alert", "Высокая загрузка памяти",
+                $"Память компьютера занята на {machine.MemoryLoadPercent}% (порог {memoryLimit}%). " +
+                "Закройте лишние программы или перезагрузите ПК.",
+                "#/ops", $"memory-high:{dayKey}");
+        var cpuLimit = Math.Clamp(Notify.Int(c, "alert_cpu_percent", 90), 50, 100);
+        if (machine.CpuPercent is double cpu && cpu >= cpuLimit)
+            Notify.Staff(c, "alert", "Высокая загрузка процессора",
+                $"Процессор компьютера загружен на {cpu:0.#}% (порог {cpuLimit}%).",
+                "#/ops", $"cpu-high:{dayKey}");
+
+        // Срок хранения скриншотов обращений: старые файлы удаляются, текст остаётся.
+        var cleanupDay = Convert.ToString(c.Scalar("SELECT value FROM settings WHERE key='privacy_cleanup_day'")) ?? "";
+        if (cleanupDay != dayKey)
+        {
+            var removed = FeedbackApi.CleanupScreenshots(_db, Notify.Int(c, "privacy_screenshot_days", 180));
+            c.Exec("INSERT INTO settings(key,value) VALUES('privacy_cleanup_day',@v) ON CONFLICT(key) DO UPDATE SET value=@v",
+                ("@v", dayKey));
+            if (removed > 0)
+                Notify.Staff(c, "info", "Очищены старые скриншоты обращений",
+                    $"Удалено файлов: {removed}. Тексты обращений и ответы сохранены.",
+                    "#/feedback", $"screens-clean:{dayKey}");
+        }
+    }
+}

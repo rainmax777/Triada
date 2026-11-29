@@ -1,0 +1,25 @@
+services:
+  triada:
+    build: .
+    image: triada:latest
+    container_name: triada
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # порт внутри контейнера; на облачных платформах порт обычно задаётся через PORT
+      TRIADA_PORT: "8080"
+      TRIADA_DATA_DIR: /data
+      TRIADA_TRUST_PROXY: "1"
+      # на публичном сервере демо-данные не нужны; для пробного запуска поставьте demo
+      TRIADA_SEED: none
+      # пароль владельца при первом создании базы (по умолчанию triada2026 — смените!)
+      # TRIADA_OWNER_PASSWORD: "придумайте-сложный-пароль"
+    volumes:
+      - triada-data:/data
+    # SQLite работает с одним экземпляром приложения — не масштабируйте выше 1
+    deploy:
+      replicas: 1
+
+volumes:
+  triada-data:

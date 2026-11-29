@@ -1,0 +1,739 @@
+import { api } from './api.js';
+import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper } from './store.js';
+import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO } from './ui.js';
+import { OwnerDashboard, TrainerDashboard, MeHome } from './views-home.js';
+import { OwnerCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
+import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
+import { openBugReport, FeedbackPage } from './views-feedback.js';
+import { OpsPage } from './views-ops.js';
+import { openSearch } from './views-search.js';
+import {
+  StudentsPage, ParentsPage, TrainersPage, GroupsPage, TariffsPage, CatalogsPage,
+  PaymentsPage, SubscriptionsPage, InvoicesPage, DebtorsPage, RequestsPage, SalaryPage, ExpensesPage,
+  AnnouncementsPage, SettingsPage, AuditPage, WeekdayPage, AdminsPage, ClosuresPage, UpdatesPage
+} from './views-admin.js';
+
+/* ---------- иконки ---------- */
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  child: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/>',
+  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>',
+  layers: '<path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+  wallet: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18"/><circle cx="17" cy="15" r="1.4"/>',
+  card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
+  alert: '<path d="M10.3 3.6 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/>',
+  banknote: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
+  receipt: '<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  tag: '<path d="M20.6 13.4 12 22l-9-9V4h9z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+  pin: '<path d="M21 10c0 6-9 12-9 12S3 16 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+  megaphone: '<path d="m3 11 15-7v16L3 13z"/><path d="M6 12v6a2 2 0 0 0 4 0"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.5-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.5l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 3v12M7 11l5 5 5-5M4 21h16"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'
+};
+
+function icon(name, size = 18) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+    stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
+}
+
+function logo(size = 38) {
+  return `<svg class="brand-mark" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true">
+    <rect width="48" height="48" rx="11" fill="#141419"/>
+    <g transform="rotate(-24 24 24)" stroke-linecap="round" stroke-width="5">
+      <path d="M15 13v22" stroke="#FF4B2B"/><path d="M24 13v22" stroke="#FFC44B"/><path d="M33 13v22" stroke="#C86BFF"/>
+    </g>
+  </svg>`;
+}
+
+/* ---------- маршруты ---------- */
+const ROUTES = {
+  dashboard: {
+    title: 'Панель',
+    render: (root) => (isOwner() ? OwnerDashboard(root) : isAdmin() ? StudentsPage(root) : TrainerDashboard(root))
+  },
+  calendar: {
+    title: 'Расписание',
+    render: (root) => (isOwner() ? OwnerCalendarPage(root) : TrainerCalendarPage(root))
+  },
+  students: { title: 'Ученики', render: StudentsPage, staff: true },
+  parents: { title: 'Родители', render: ParentsPage, staff: true },
+  trainers: { title: 'Преподаватели', render: TrainersPage, owner: true },
+  groups: { title: 'Группы', render: GroupsPage, owner: true },
+  slots: { title: 'Шаблоны расписания', render: WeekdayPage, owner: true },
+  tariffs: { title: 'Тарифы', render: TariffsPage, owner: true },
+  catalogs: { title: 'Справочники', render: CatalogsPage, owner: true },
+  payments: { title: 'Платежи', render: PaymentsPage, staff: true },
+  subscriptions: { title: 'Абонементы', render: SubscriptionsPage, staff: true },
+  invoices: { title: 'Счета', render: InvoicesPage, staff: true },
+  debtors: { title: 'Должники', render: DebtorsPage, staff: true },
+  requests: { title: 'Заявки на оплату', render: RequestsPage, staff: true },
+  salary: { title: 'Зарплаты сотрудников', render: SalaryPage, owner: true },
+  expenses: { title: 'Расходы', render: ExpensesPage, owner: true },
+  announcements: { title: 'Объявления', render: AnnouncementsPage, staff: true },
+  settings: { title: 'Настройки школы', render: SettingsPage, owner: true },
+  closures: { title: 'Форс-мажор', render: ClosuresPage, owner: true },
+  admins: { title: 'Администраторы', render: AdminsPage, owner: true },
+  audit: { title: 'Журнал действий', render: AuditPage, owner: true },
+  updates: { title: 'Обновления', render: UpdatesPage, owner: true },
+  feedback: { title: 'Ошибки', render: FeedbackPage, owner: true },
+  ops: { title: 'Операции', render: OpsPage, staff: true },
+  'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage },
+  'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage },
+  me: { title: 'Главная', render: MeHome },
+  'me-schedule': { title: 'Расписание', render: MeSchedulePage },
+  'me-subscriptions': {
+    title: 'Абонементы',
+    render: MeSubscriptionsPage
+  },
+  'me-payments': { title: 'Оплата', render: MePaymentsPage }
+};
+
+const NAV = {
+  owner: [
+    { items: [{ route: 'dashboard', label: 'Панель', icon: 'home' }, { route: 'calendar', label: 'Расписание', icon: 'calendar' }] },
+    {
+      label: 'Работа',
+      items: [
+        { route: 'students', label: 'Ученики', icon: 'child' },
+        { route: 'parents', label: 'Родители', icon: 'users' },
+        { route: 'trainers', label: 'Преподаватели', icon: 'spark' },
+        { route: 'admins', label: 'Администраторы', icon: 'users' },
+        { route: 'groups', label: 'Группы', icon: 'layers' },
+        { route: 'slots', label: 'Шаблоны', icon: 'clock' }
+      ]
+    },
+    {
+      label: 'Деньги',
+      items: [
+        { route: 'payments', label: 'Платежи', icon: 'card' },
+        { route: 'subscriptions', label: 'Абонементы', icon: 'tag' },
+        { route: 'invoices', label: 'Счета', icon: 'receipt' },
+        { route: 'debtors', label: 'Должники', icon: 'alert' },
+        { route: 'requests', label: 'Заявки', icon: 'inbox' },
+        { route: 'salary', label: 'Зарплаты', icon: 'banknote' },
+        { route: 'expenses', label: 'Расходы', icon: 'receipt' }
+      ]
+    },
+    {
+      label: 'Настройки',
+      items: [
+        { route: 'tariffs', label: 'Тарифы', icon: 'wallet' },
+        { route: 'catalogs', label: 'Справочники', icon: 'pin' },
+        { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
+        { route: 'settings', label: 'Школа', icon: 'gear' },
+        { route: 'closures', label: 'Форс-мажор', icon: 'alert' },
+        { route: 'audit', label: 'Журнал', icon: 'history' },
+        { route: 'ops', label: 'Операции', icon: 'chart' },
+        { route: 'updates', label: 'Обновления', icon: 'download' },
+        { route: 'feedback', label: 'Ошибки', icon: 'alert' }
+      ]
+    }
+  ],
+  admin: [
+    {
+      label: 'Работа',
+      items: [
+        { route: 'students', label: 'Ученики', icon: 'child' },
+        { route: 'parents', label: 'Родители', icon: 'users' }
+      ]
+    },
+    {
+      label: 'Деньги',
+      items: [
+        { route: 'payments', label: 'Платежи', icon: 'card' },
+        { route: 'subscriptions', label: 'Абонементы', icon: 'tag' },
+        { route: 'invoices', label: 'Счета', icon: 'receipt' },
+        { route: 'debtors', label: 'Должники', icon: 'alert' },
+        { route: 'requests', label: 'Заявки', icon: 'inbox' }
+      ]
+    },
+    {
+      label: 'Школа',
+      items: [
+        { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
+        { route: 'ops', label: 'Операции', icon: 'chart' }
+      ]
+    }
+  ],
+  trainer: [
+    {
+      items: [
+        { route: 'dashboard', label: 'Панель', icon: 'home' },
+        { route: 'calendar', label: 'Мои занятия', icon: 'calendar' },
+        { route: 'trainer-students', label: 'Мои ученики', icon: 'users' },
+        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' }
+      ]
+    }
+  ],
+  student: [
+    {
+      items: [
+        { route: 'me', label: 'Главная', icon: 'home' },
+        { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
+        { route: 'me-subscriptions', label: 'Абонемент', icon: 'tag' },
+        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+      ]
+    }
+  ],
+  parent: [
+    {
+      items: [
+        { route: 'me', label: 'Главная', icon: 'home' },
+        { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
+        { route: 'me-subscriptions', label: 'Абонементы', icon: 'tag' },
+        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+      ]
+    }
+  ]
+};
+
+function defaultRoute() {
+  if (state.user?.role === 'owner' || state.user?.role === 'trainer') return 'dashboard';
+  if (state.user?.role === 'admin') return 'students';
+  return 'me';
+}
+
+/* ---------- вход ---------- */
+function renderLogin() {
+  const app = document.getElementById('app');
+  const school = state.meta?.school || {};
+  app.innerHTML = `
+    <div class="login-wrap">
+      <section class="login-art">
+        <div>
+          <div class="brand">
+            ${logo(46)}
+            <div>
+              <div class="brand-name" style="font-size:26px">ТриадА</div>
+              <div class="brand-sub">${esc(school.school_tagline || 'Школа танцев и ударного искусства')}</div>
+            </div>
+          </div>
+          <h2 style="margin-top:56px">Твой зал.<br>Твоё расписание.<br>Твой абонемент.</h2>
+          <p class="lead">Breaking и Drumming, High heels и цифровое граффити. Личный кабинет для учеников, родителей, преподавателей, администратора и владельца школы.</p>
+        </div>
+        <div>
+          <div class="addresses">
+            ${(state.meta?.locations || []).map((l) => `<div>${esc(l.name)}${l.address ? ' · ' + esc(l.address) : ''}</div>`).join('')}
+            ${(state.meta?.locations || []).length === 0 ? '<div>Адреса уточните у администратора школы</div>' : ''}
+            <div style="margin-top:8px">${esc(school.phone || '+7 (977) 930-30-06')} · ${esc(school.site || '')}</div>
+          </div>
+        </div>
+      </section>
+      <section class="login-form">
+        <div class="login-card">
+          <div class="brand">${logo(40)}<div><div class="brand-name">ТриадА</div><div class="brand-sub">Личный кабинет</div></div></div>
+          <h1>Вход</h1>
+          <div class="sub">Логин и пароль выдаёт школа</div>
+          <form id="login-form" autocomplete="on">
+            ${field({ name: 'login', label: 'Логин', placeholder: 'например, ageeva', required: true })}
+            ${field({ name: 'password', label: 'Пароль', type: 'password', placeholder: '••••••••', required: true })}
+            <div id="login-error"></div>
+            <button class="btn btn-primary btn-block" type="submit" data-act="login">Войти</button>
+          </form>
+        </div>
+      </section>
+    </div>`;
+
+  const form = app.querySelector('#login-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const values = formValues(form);
+    const btn = form.querySelector('[data-act="login"]');
+    const errorBox = form.querySelector('#login-error');
+    errorBox.innerHTML = '';
+    btn.disabled = true;
+    btn.textContent = 'Входим…';
+    try {
+      state.user = await api.post('/api/auth/login', { login: values.login, password: values.password });
+      if (state.user.isDeveloper && !localStorage.getItem('triada.viewRole'))
+        localStorage.setItem('triada.viewRole', 'owner');
+      await loadMeta();
+      await boot();
+      toast(`Здравствуйте, ${state.user.name.split(' ')[0]}!`, 'good');
+    } catch (err) {
+      errorBox.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${esc(err.message)}</div>`;
+      btn.disabled = false;
+      btn.textContent = 'Войти';
+    }
+  });
+  form.querySelector('input[name="login"]').focus();
+}
+
+/* ---------- обязательная смена временного пароля ---------- */
+function renderPasswordChange() {
+  const app = document.getElementById('app');
+  const school = state.meta?.school || {};
+  app.innerHTML = `
+    <div class="login-wrap">
+      <section class="login-art">
+        <div>
+          <div class="brand">
+            ${logo(46)}
+            <div>
+              <div class="brand-name" style="font-size:26px">ТриадА</div>
+              <div class="brand-sub">${esc(school.school_tagline || 'Школа танцев и ударного искусства')}</div>
+            </div>
+          </div>
+          <h2 style="margin-top:56px">Свой пароль.<br>Только ваш вход.</h2>
+          <p class="lead">Вы вошли с временным паролем, который знают все, кому его выдали. Придумайте свой — после этого кабинет откроется.</p>
+        </div>
+        <div>
+          <div class="addresses">
+            ${(state.meta?.locations || []).map((l) => `<div>${esc(l.name)}${l.address ? ' · ' + esc(l.address) : ''}</div>`).join('')}
+            <div style="margin-top:8px">${esc(school.phone || '+7 (977) 930-30-06')} · ${esc(school.site || '')}</div>
+          </div>
+        </div>
+      </section>
+      <section class="login-form">
+        <div class="login-card">
+          <div class="brand">${logo(40)}<div><div class="brand-name">ТриадА</div><div class="brand-sub">Личный кабинет</div></div></div>
+          <h1>Смените пароль</h1>
+          <div class="sub">${esc(state.user.name)} · ${esc(state.user.login)}</div>
+          <form id="password-form" autocomplete="off">
+            ${field({ name: 'current', label: 'Текущий (временный) пароль', type: 'password', required: true })}
+            ${field({ name: 'next', label: 'Новый пароль', type: 'password', required: true, hint: 'Минимум 6 символов' })}
+            ${field({ name: 'repeat', label: 'Повторите новый пароль', type: 'password', required: true })}
+            <div id="password-error"></div>
+            <button class="btn btn-primary btn-block" type="submit" data-act="change">Сменить пароль и продолжить</button>
+            <button class="btn btn-ghost btn-block" type="button" data-act="logout" style="margin-top:8px">Выйти</button>
+          </form>
+        </div>
+      </section>
+    </div>`;
+
+  const form = app.querySelector('#password-form');
+  const errorBox = form.querySelector('#password-error');
+  const submit = form.querySelector('[data-act="change"]');
+  app.querySelector('[data-act="logout"]').onclick = logout;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = formValues(form);
+    errorBox.innerHTML = '';
+    if (String(v.next || '').length < 6) {
+      errorBox.innerHTML = '<div class="notice bad" style="margin-bottom:14px">Новый пароль должен быть не короче 6 символов</div>';
+      return;
+    }
+    if (v.next !== v.repeat) {
+      errorBox.innerHTML = '<div class="notice bad" style="margin-bottom:14px">Пароли не совпадают</div>';
+      return;
+    }
+    submit.disabled = true;
+    submit.textContent = 'Сохраняем…';
+    try {
+      await api.post('/api/auth/password', { current: v.current, next: v.next });
+      state.user.mustChangePassword = false;
+      toast('Пароль изменён — добро пожаловать!', 'good');
+      await boot();
+    } catch (err) {
+      errorBox.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${esc(err.message)}</div>`;
+      submit.disabled = false;
+      submit.textContent = 'Сменить пароль и продолжить';
+    }
+  });
+  form.querySelector('input[name="current"]').focus();
+}
+
+/* ---------- оболочка ---------- */
+function hasTrainerProfile() {
+  return (state.meta?.trainers || []).some((t) => Number(t.id) === Number(state.user?.id));
+}
+
+function renderShell() {
+  let nav = (NAV[state.user.role] || NAV.student).map((group) => ({ ...group, items: [...group.items] }));
+  // Администратор с профилем преподавателя сохраняет доступ к своим занятиям и зарплате.
+  if (state.user.role === 'admin' && hasTrainerProfile()) {
+    nav.unshift({
+      label: 'Преподавание',
+      items: [
+        { route: 'calendar', label: 'Мои занятия', icon: 'calendar' },
+        { route: 'trainer-students', label: 'Мои ученики', icon: 'users' },
+        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' }
+      ]
+    });
+  }
+  const dev = !!state.user.isDeveloper;
+  const viewOptions = [
+    ['owner', 'Владелец'], ['admin', 'Администратор'], ['trainer', 'Преподаватель'],
+    ['student', 'Ученик'], ['parent', 'Родитель']
+  ];
+  const navHtml = nav.map((group) => `
+    ${group.label ? `<div class="nav-label">${esc(group.label)}</div>` : ''}
+    ${group.items.map((item) => `
+      <button class="nav-item" data-route="${item.route}" type="button">
+        ${icon(item.icon)}<span>${esc(item.label)}</span>
+      </button>`).join('')}
+  `).join('');
+
+  document.getElementById('app').innerHTML = `
+    <div class="shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          ${logo(38)}
+          <div><div class="brand-name">ТриадА</div><div class="brand-sub">личный кабинет</div></div>
+        </div>
+        ${dev ? `<div class="dev-panel">
+          <div class="dev-panel-title">Разработчик · просмотр данных</div>
+          <label class="dev-panel-label">Интерфейс
+            <select class="select" id="view-role">
+              ${viewOptions.map(([value, label]) => `<option value="${value}"${value === state.user.role ? ' selected' : ''}>${label}</option>`).join('')}
+            </select>
+          </label>
+        </div>` : ''}
+        <nav class="nav">${navHtml}</nav>
+        <div class="sidebar-foot">
+          <div class="user-mini">
+            ${avatar(state.user.name)}
+            <div><div class="nm">${esc(state.user.name)}</div><div class="rl">${esc(dev ? `Разработчик · ${roleLabel(state.user.role)}` : roleLabel(state.user.role))}</div></div>
+          </div>
+          <button class="btn btn-sm btn-block" data-act="help" type="button">Инструкция</button>
+          <button class="btn btn-sm btn-block" data-act="bug" type="button" style="margin-top:6px">Сообщить об ошибке</button>
+          <button class="btn btn-sm btn-block" data-act="profile" type="button" style="margin-top:6px">Пароль и профиль</button>
+          <button class="btn btn-sm btn-block" data-act="install" type="button" style="margin-top:6px" hidden>Установить приложение</button>
+          <button class="btn btn-ghost btn-sm btn-block" data-act="logout" type="button" style="margin-top:6px">Выйти</button>
+        </div>
+      </aside>
+      <div class="scrim" id="scrim" hidden></div>
+      <div class="main">
+        <header class="topbar">
+          <button class="icon-btn burger" id="burger" type="button" aria-label="Меню">${icon('menu')}</button>
+          <div class="title" id="page-title"></div>
+          <div class="spacer"></div>
+          ${['owner', 'admin', 'trainer'].includes(state.user.role) ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
+          <span class="badge" id="today-badge">${esc(fmtDateFull(todayISO()))}</span>
+          <button class="icon-btn" data-act="profile" type="button" aria-label="Профиль">${avatar(state.user.name, 26)}</button>
+        </header>
+        <main class="content" id="view"></main>
+      </div>
+    </div>`;
+
+  document.querySelectorAll('[data-route]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      location.hash = '#/' + btn.dataset.route;
+      closeSidebar();
+    });
+  });
+  document.querySelectorAll('[data-act="profile"]').forEach((b) => b.addEventListener('click', openProfile));
+  document.querySelectorAll('[data-act="search"]').forEach((b) => b.addEventListener('click', openSearch));
+  setupInstallButton();
+  document.querySelectorAll('[data-act="bug"]').forEach((b) => b.addEventListener('click', openBugReport));
+  document.querySelectorAll('[data-act="help"]').forEach((b) => b.addEventListener('click', openHelp));
+  document.querySelectorAll('[data-act="logout"]').forEach((b) => b.addEventListener('click', logout));
+  document.getElementById('view-role')?.addEventListener('change', (e) => {
+    localStorage.setItem('triada.viewRole', e.target.value);
+    // выбранный ранее пользователь относится к другой роли — сбрасываем его
+    localStorage.removeItem('triada.viewUser');
+    // у разных ролей разные стартовые страницы; убираем старый маршрут
+    location.href = location.pathname + location.search;
+  });
+
+  const burger = document.getElementById('burger');
+  burger.addEventListener('click', () => {
+    const sidebar = document.getElementById('sidebar');
+    const open = sidebar.classList.toggle('open');
+    document.getElementById('scrim').hidden = !open;
+  });
+  document.getElementById('scrim').addEventListener('click', closeSidebar);
+}
+
+function closeSidebar() {
+  document.getElementById('sidebar')?.classList.remove('open');
+  const scrim = document.getElementById('scrim');
+  if (scrim) scrim.hidden = true;
+}
+
+/* ---------- инструкция ---------- */
+function openHelp() {
+  const role = state.user?.role || 'student';
+  const common = `
+    <p class="small muted">Кнопка «Инструкция» всегда доступна внизу слева. Если что-то не получается — нажмите «Сообщить об ошибке».</p>`;
+  const sections = {
+    owner: [
+      ['Панель', 'Показывает занятия на сегодня, доход и расходы за месяц, долги, новые заявки и неотмеченные посещения. Начинайте день с неё.'],
+      ['Расписание и посещения', 'Создавайте занятия вручную или по шаблонам. В карточке занятия отмечайте посещения, меняйте тему и комментарий для учеников.'],
+      ['Ученики и группы', 'Создавайте учеников, родителей и преподавателей. В группах назначайте нескольких преподавателей и состав учеников.'],
+      ['Деньги', 'Принимайте оплату, оформляйте абонементы, подтверждайте заявки, следите за должниками и зарплатами.'],
+      ['Настройки и копии', 'В разделе «Школа» настраивайте контакты, площадки и автоматическую скидку. Регулярно проверяйте автокопии и скачивайте базу.'],
+      ['Форс-мажор', 'Приостановка блокирует будущие занятия выбранной площадки. После возобновления будущие комментарии к занятиям очищаются автоматически.'],
+      ['Инструкция', 'Показывает эту памятку. Раздел «Журнал» помогает понять, кто и когда изменил данные.']
+    ],
+    admin: [
+      ['Ученики и родители', 'Добавляйте учеников, привязывайте родителей к детям и указывайте площадку. Доступ ограничен выбранными площадками.'],
+      ['Оплаты', 'Принимайте оплату, оформляйте абонементы и подтверждайте заявки учеников и родителей.'],
+      ['Заявки', 'Проверяйте сумму и способ оплаты. После подтверждения создаётся платёж, а для нового абонемента — запись абонемента.'],
+      ['Объявления', 'Публикуйте изменения для учеников, родителей или преподавателей.'],
+      ['Помощь', 'Если данных нет на экране — проверьте выбранную площадку и обновите страницу. О проблеме сообщите владельцу.' ]
+    ],
+    trainer: [
+      ['Мои занятия', 'В календаре видны занятия, где вы основной или дополнительный преподаватель. Нажмите на занятие, чтобы отметить посещения.'],
+      ['Посещения', '«Был» и «Опоздал» списывают занятие с абонемента. «Уважительная» не списывает. «Прогул» зависит от настройки школы.'],
+      ['Мои ученики', 'Показывает учеников ваших групп, контакты и статистику посещений.'],
+      ['Зарплата', 'Показывает начисление, выплаты и остаток за выбранный месяц. Если цифры не совпадают — сообщите владельцу.'],
+      ['Помощь', 'Расписание на месяц открывается в разделе «Мои занятия». Если занятие не видно — проверьте, что вас добавили в преподаватели группы.' ]
+    ],
+    student: [
+      ['Главная', 'Ближайшее занятие, остаток абонемента, долг и посещения за месяц.'],
+      ['Расписание', 'Смотрите свои занятия и подтверждайте участие: «Буду», «Не буду», «Опоздаю» или «Болею».'],
+      ['Абонементы', 'Проверяйте срок, остаток занятий, скидку и долг.'],
+      ['Оплата', 'Выберите абонемент и группу до оплаты. Если абонемент уже действует, новый начнётся после его окончания. После перевода отправьте заявку.'],
+      ['Помощь', 'Пароль и телефон можно изменить в профиле. Если не видите группу или абонемент — обратитесь к администратору.' ]
+    ],
+    parent: [
+      ['Дети', 'На главной и в разделах оплаты переключайтесь между детьми.' ],
+      ['Расписание', 'Смотрите занятия ребёнка и подтверждайте участие.' ],
+      ['Абонементы', 'Проверяйте остаток, срок, скидку и задолженность по каждому ребёнку.' ],
+      ['Оплата', 'Выберите абонемент и группу ребёнка до оплаты. Если по группе уже есть действующий абонемент, новый станет продлением.' ],
+      ['Помощь', 'Если ребёнок не привязан к вашему профилю — попросите администратора школы добавить его.' ]
+    ]
+  };
+  const rows = sections[role] || sections.student;
+  const m = openModal({
+    title: `Инструкция · ${roleLabel(role)}`,
+    wide: true,
+    content: `${common}<div style="display:flex;flex-direction:column;gap:12px">${rows.map(([title, text]) => `
+      <div><div class="strong">${esc(title)}</div><div class="small muted" style="margin-top:3px">${esc(text)}</div></div>`).join('')}</div>`,
+    footer: '<button class="btn btn-primary" data-act="close" type="button">Понятно</button>'
+  });
+  m.root.querySelector('[data-act="close"]').onclick = () => m.close();
+}
+
+/* ---------- профиль ---------- */
+function openProfile() {
+  const m = openModal({
+    title: 'Профиль и пароль',
+    content: `
+      <div class="kv"><span class="k">ФИО</span><span>${esc(state.user.name)}</span></div>
+      <div class="kv"><span class="k">Роль</span><span>${esc(roleLabel(state.user.role))}</span></div>
+      <div class="kv"><span class="k">Логин</span><span class="mono">${esc(state.user.login)}</span></div>
+      ${isDeveloper() ? `<div class="section-title">Интерфейс пользователя</div>
+      <div id="dev-view-box"><div class="empty">Загрузка…</div></div>` : ''}
+      <div class="section-title">Контакты</div>
+      <div class="form-row">
+        ${field({ name: 'phone', label: 'Телефон', value: state.user.phone || '' })}
+        ${field({ name: 'email', label: 'Email', type: 'email', value: state.user.email || '' })}
+      </div>
+      <button class="btn" data-act="save-contacts" type="button">Сохранить контакты</button>
+      <div class="section-title">Смена пароля</div>
+      <div class="form-row">
+        ${field({ name: 'current', label: 'Текущий пароль', type: 'password', required: true })}
+        ${field({ name: 'next', label: 'Новый пароль', type: 'password', required: true })}
+      </div>
+      <button class="btn" data-act="change-password" type="button">Сменить пароль</button>`
+  });
+  const root = m.root;
+  const devBox = root.querySelector('#dev-view-box');
+  if (devBox) mountDeveloperView(devBox);
+  root.querySelector('[data-act="save-contacts"]').onclick = async () => {
+    const v = formValues(root);
+    try {
+      await api.put('/api/me/profile', { phone: v.phone, email: v.email });
+      state.user.phone = v.phone;
+      state.user.email = v.email;
+      toast('Контакты сохранены', 'good');
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  root.querySelector('[data-act="change-password"]').onclick = async () => {
+    const v = formValues(root);
+    try {
+      await api.post('/api/auth/password', { current: v.current, next: v.next });
+      toast('Пароль изменён', 'good');
+      m.close();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* Переключение на интерфейс конкретного пользователя (режим разработчика). */
+async function mountDeveloperView(box) {
+  let users = [];
+  try {
+    users = await api.get('/api/dev/users');
+  } catch (e) {
+    box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    return;
+  }
+  const stored = Number(localStorage.getItem('triada.viewUser')) || 0;
+  const current = users.find((u) => Number(u.id) === stored);
+  const groups = [
+    ['owner', 'Владельцы'], ['admin', 'Администраторы'], ['trainer', 'Преподаватели'],
+    ['parent', 'Родители'], ['student', 'Ученики']
+  ];
+  const options = groups.map(([role, label]) => {
+    const list = users.filter((u) => u.role === role);
+    if (!list.length) return '';
+    return `<optgroup label="${esc(label)}">${list.map((u) =>
+      `<option value="${Number(u.id)}"${Number(u.id) === stored ? ' selected' : ''}>${esc(u.full_name)} · ${esc(u.login)}</option>`).join('')}</optgroup>`;
+  }).join('');
+
+  box.innerHTML = `
+    <div class="field">
+      <label>Открыть кабинет как</label>
+      <select class="select" id="dev-view-user">
+        <option value="">— по роли: ${esc(roleLabel(state.user.role))} —</option>
+        ${options}
+      </select>
+      <div class="form-hint" style="margin-top:0">Выбранный пользователь видит только свои данные. Школьные данные в режиме разработчика только для чтения; доступны обновление и откат сборки и базы.</div>
+    </div>
+    <div class="small muted" style="margin-bottom:12px">Сейчас: ${current
+      ? `<b>${esc(current.full_name)}</b> · ${esc(roleLabel(current.role))}`
+      : `интерфейс роли «${esc(roleLabel(state.user.role))}»`}</div>`;
+
+  box.querySelector('#dev-view-user').onchange = (e) => {
+    const user = users.find((u) => Number(u.id) === Number(e.target.value));
+    if (user) {
+      localStorage.setItem('triada.viewUser', String(user.id));
+      localStorage.setItem('triada.viewRole', user.role);
+    } else {
+      localStorage.removeItem('triada.viewUser');
+    }
+    location.href = location.pathname + location.search;
+  };
+}
+
+async function logout() {
+  try { await api.post('/api/auth/logout'); } catch { /* ignore */ }
+  state.user = null;
+  state.meta = null;
+  location.hash = '';
+  document.getElementById('app').innerHTML = '';
+  await boot();
+}
+
+/* ---------- маршрутизация ---------- */
+function setActive(route) {
+  document.querySelectorAll('.nav-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.route === route);
+  });
+}
+
+async function renderRoute() {
+  if (!state.user) return;
+  const route = (location.hash.replace(/^#\/?/, '').split('?')[0] || defaultRoute());
+  let def = ROUTES[route];
+  if (!def || (def.owner && !isOwner()) || (def.staff && !canManage())) {
+    location.hash = '#/' + defaultRoute();
+    return;
+  }
+  closeSidebar();
+  setActive(route);
+  const title = typeof def.title === 'function' ? def.title() : def.title;
+  document.getElementById('page-title').textContent = title;
+  const view = document.getElementById('view');
+  view.innerHTML = '<div class="empty">Загрузка…</div>';
+  try {
+    await def.render(view);
+  } catch (e) {
+    view.innerHTML = `<div class="notice bad">${esc(e.message || 'Не удалось загрузить раздел')}</div>`;
+  }
+  window.scrollTo(0, 0);
+}
+
+async function boot() {
+  try {
+    state.user = await api.get('/api/auth/me');
+  } catch {
+    state.user = null;
+  }
+  if (!state.user) {
+    if (!state.meta) {
+      try { await loadMeta(); } catch { /* сервер недоступен */ }
+    }
+    renderLogin();
+    return;
+  }
+  if (!state.meta) await loadMeta();
+  if (state.user.mustChangePassword) {
+    renderPasswordChange();
+    return;
+  }
+  if (!document.getElementById('view')) renderShell();
+  if (!location.hash) location.hash = '#/' + defaultRoute();
+  else await renderRoute();
+}
+
+window.addEventListener('triada:unauthorized', () => {
+  if (!state.user) return;
+  state.user = null;
+  state.meta = null;
+  toast('Сессия истекла, войдите снова', 'bad');
+  document.getElementById('app').innerHTML = '';
+  boot();
+});
+
+window.addEventListener('hashchange', renderRoute);
+
+/* ---------- связь и установка приложения ---------- */
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  const btn = document.querySelector('[data-act="install"]');
+  if (btn) btn.hidden = !['student', 'parent', 'trainer'].includes(state.user?.role);
+});
+
+function isIos() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+}
+
+function setupInstallButton() {
+  const btn = document.querySelector('[data-act="install"]');
+  if (!btn) return;
+  const role = state.user?.role;
+  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
+  if (!['student', 'parent', 'trainer'].includes(role) || standalone) { btn.hidden = true; return; }
+  // до установки Chrome/Edge присылают beforeinstallprompt; в Safari его нет — даём инструкцию
+  btn.hidden = !installPrompt && !isIos();
+  btn.onclick = async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      try { await installPrompt.userChoice; } catch { /* пользователь мог закрыть */ }
+      installPrompt = null;
+      btn.hidden = true;
+      return;
+    }
+    const m = openModal({
+      title: 'Установить приложение',
+      content: `<p class="muted">В Safari нажмите «Поделиться» <b>⎋</b> внизу экрана и выберите «На экран „Домой“». В Chrome откройте меню ⋮ и выберите «Установить приложение».</p>
+        <p class="small muted">Адрес для телефона показан в окне сервера: http://192.168.x.x:5080. Для установки нужен HTTPS или localhost; в локальной сети пользуйтесь ярлыком на главном экране.</p>`,
+      footer: '<button class="btn btn-primary" data-act="close" type="button">Понятно</button>'
+    });
+    m.root.querySelector('[data-act="close"]').onclick = () => m.close();
+  };
+}
+
+function setupConnectivity() {
+  const banner = document.createElement('div');
+  banner.id = 'net-banner';
+  banner.className = 'net-banner';
+  banner.hidden = true;
+  banner.textContent = 'Нет связи с сервером. Проверьте, что компьютер школы включён, — данные появятся автоматически.';
+  document.body.appendChild(banner);
+  const set = (online) => { banner.hidden = online; };
+  window.addEventListener('online', () => set(true));
+  window.addEventListener('offline', () => set(false));
+  window.addEventListener('triada:online', () => set(true));
+  window.addEventListener('triada:offline', () => set(false));
+  set(navigator.onLine);
+}
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || String(e.key).toLowerCase() !== 'k') return;
+  if (!state.user || !['owner', 'admin', 'trainer'].includes(state.user.role)) return;
+  e.preventDefault();
+  openSearch();
+});
+setupConnectivity();
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+boot();

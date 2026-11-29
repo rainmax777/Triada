@@ -1,0 +1,294 @@
+using Triada.Data;
+
+namespace Triada.Api;
+
+public static class DashboardApi
+{
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/api/announcements", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            var audience = user.Role switch
+            {
+                "owner" => new[] { "all", "trainers", "students", "parents" },
+                "trainer" => new[] { "all", "trainers" },
+                "student" => new[] { "all", "students" },
+                _ => new[] { "all", "students", "parents" }
+            };
+            var roleAudience = user.Role switch { "trainer" => "trainers", "student" => "students", "parent" => "parents", _ => "all" };
+            var rows = c.Rows("""
+                SELECT a.*, u.full_name AS author, g.name AS group_name
+                FROM announcements a
+                LEFT JOIN users u ON u.id=a.created_by
+                LEFT JOIN groups g ON g.id=a.group_id
+                WHERE a.audience IN (@all, @role) OR a.audience='group'
+                ORDER BY a.pinned DESC, a.created_at DESC LIMIT 30
+                """, ("@all", "all"), ("@role", roleAudience));
+
+            if (user.Role is "student" or "parent")
+            {
+                var groupIds = c.Rows("""
+                    SELECT e.group_id FROM enrollments e WHERE e.active=1 AND e.student_id IN (
+                        SELECT @s
+                        UNION SELECT student_id FROM parent_links WHERE parent_id=@s)
+                    """, ("@s", user.Id)).Select(r => Convert.ToInt64(r["group_id"])).ToHashSet();
+                rows = rows.Where(r =>
+                    (string?)r["audience"] != "group" ||
+                    (r["group_id"] is not null && groupIds.Contains(Convert.ToInt64(r["group_id"])))).ToList();
+            }
+            return Api.Ok(rows);
+        });
+
+        app.MapGet("/api/dashboard", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            var month = DateTime.Now.ToString("yyyy-MM");
+            var today = Db.Today();
+
+            if (user.Role == "owner")
+            {
+                var income = c.Num("SELECT COALESCE(SUM(amount),0) FROM payments WHERE paid_on LIKE @m", ("@m", month + "%"));
+                var expenses = c.Num("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE spent_on LIKE @m", ("@m", month + "%"));
+                var debtRows = Debtors(c);
+                var debt = debtRows.Sum(r => Convert.ToDouble(r["total_debt"]));
+                var todayLessons = c.Rows("""
+                    SELECT l.*, g.name AS group_name, d.color AS direction_color, u.full_name AS trainer_name,
+                           COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
+                               FROM users tu WHERE instr(',' || l.trainer_ids || ',', ',' || tu.id || ',') > 0), ''), u.full_name) AS trainer_names,
+                           loc.name AS location_name,
+                           (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count
+                    FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
+                    LEFT JOIN users u ON u.id=l.trainer_id LEFT JOIN locations loc ON loc.id=l.location_id
+                    WHERE l.starts_at LIKE @d ORDER BY l.starts_at
+                    """, ("@d", today + "%"));
+                var recentPayments = c.Rows("""
+                    SELECT p.*, u.full_name AS student_name FROM payments p JOIN users u ON u.id=p.student_id
+                    ORDER BY p.paid_on DESC, p.id DESC LIMIT 6
+                    """);
+                return Api.Ok(new
+                {
+                    role = "owner",
+                    stats = new
+                    {
+                        students = c.Long("SELECT COUNT(*) FROM users WHERE role='student' AND active=1"),
+                        groups = c.Long("SELECT COUNT(*) FROM groups WHERE active=1"),
+                        lessons_today = todayLessons.Count,
+                        lessons_week = c.Long("SELECT COUNT(*) FROM lessons WHERE starts_at >= @a AND starts_at < @b",
+                            ("@a", today), ("@b", DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"))),
+                        income_month = Math.Round(income, 2),
+                        expenses_month = Math.Round(expenses, 2),
+                        profit_month = Math.Round(income - expenses, 2),
+                        debt_total = Math.Round(debt, 2),
+                        debtors_count = debtRows.Count,
+                        requests_new = c.Long("SELECT COUNT(*) FROM payment_requests WHERE status='new'"),
+                        unmarked = c.Long("SELECT COUNT(*) FROM lessons WHERE status='planned' AND starts_at < @n",
+                            ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")))
+                    },
+                    today_lessons = todayLessons,
+                    recent_payments = recentPayments,
+                    debtors = debtRows.Take(5)
+                });
+            }
+
+            if (user.Role == "trainer")
+            {
+                var todayLessons = c.Rows("""
+                    SELECT l.*, g.name AS group_name, d.color AS direction_color, loc.name AS location_name,
+                           COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
+                               FROM users tu WHERE instr(',' || l.trainer_ids || ',', ',' || tu.id || ',') > 0), ''),
+                               (SELECT full_name FROM users WHERE id=l.trainer_id)) AS trainer_names,
+                           (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count,
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id) AS marked_count
+                    FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
+                    LEFT JOIN locations loc ON loc.id=l.location_id
+                    WHERE (l.trainer_id=@t OR instr(',' || l.trainer_ids || ',', ',' || @t || ',') > 0)
+                      AND l.starts_at LIKE @d ORDER BY l.starts_at
+                    """, ("@t", user.Id), ("@d", today + "%"));
+                var salary = Salary.ForTrainer(c, user.Id, month);
+                return Api.Ok(new
+                {
+                    role = "trainer",
+                    stats = new
+                    {
+                        lessons_today = todayLessons.Count,
+                        lessons_week = c.Long("""
+                            SELECT COUNT(*) FROM lessons WHERE (trainer_id=@t OR instr(',' || trainer_ids || ',', ',' || @t || ',') > 0)
+                              AND starts_at >= @a AND starts_at < @b
+                            """, ("@t", user.Id), ("@a", today), ("@b", DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"))),
+                        students = c.Long("""
+                            SELECT COUNT(DISTINCT e.student_id) FROM enrollments e JOIN groups g ON g.id=e.group_id
+                            WHERE (g.trainer_id=@t OR instr(',' || g.trainer_ids || ',', ',' || @t || ',') > 0) AND e.active=1
+                            """, ("@t", user.Id)),
+                        unmarked = c.Long("""
+                            SELECT COUNT(*) FROM lessons WHERE (trainer_id=@t OR instr(',' || trainer_ids || ',', ',' || @t || ',') > 0)
+                              AND status='planned' AND starts_at < @n
+                            """, ("@t", user.Id), ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm"))),
+                        accrued = salary.GetValueOrDefault("accrued"),
+                        paid = salary.GetValueOrDefault("paid")
+                    },
+                    today_lessons = todayLessons
+                });
+            }
+
+            // ученик или родитель
+            var studentIds = new List<long>();
+            if (user.Role == "student") studentIds.Add(user.Id);
+            else studentIds.AddRange(c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", user.Id))
+                .Select(r => Convert.ToInt64(r["student_id"])));
+
+                        var children = studentIds.Select(id => StudentSummary(c, id)).ToList();
+            var announcementsCount = c.Long("SELECT COUNT(*) FROM announcements WHERE audience IN ('all', @r)", ("@r", user.Role == "student" ? "students" : "parents"));
+            Dictionary<string, object?>? closure = null;
+            if (studentIds.Count > 0)
+            {
+                var closureArgs = new List<(string Name, object? Value)>();
+                var studentIn = AdminScope.InClause(studentIds.Distinct(), "closureStu", closureArgs);
+                closure = c.Row($"""
+                    SELECT sc.starts_on, sc.reason, sc.location_id, loc.name AS location_name
+                    FROM school_closures sc LEFT JOIN locations loc ON loc.id=sc.location_id
+                    WHERE sc.status='active' AND (
+                        sc.location_id IS NULL
+                        OR sc.location_id IN (
+                            SELECT st.location_id FROM students st
+                            WHERE st.user_id IN ({studentIn}) AND st.location_id IS NOT NULL)
+                        OR sc.location_id IN (
+                            SELECT g.location_id FROM enrollments e JOIN groups g ON g.id=e.group_id
+                            WHERE e.student_id IN ({studentIn}) AND e.active=1 AND g.location_id IS NOT NULL)
+                    )
+                    ORDER BY sc.id DESC LIMIT 1
+                    """, closureArgs.ToArray());
+            }
+
+            return Api.Ok(new
+            {
+                role = user.Role,
+                stats = new
+                {
+                    upcoming = children.Sum(ch => Convert.ToInt64(ch.GetValueOrDefault("upcoming_count") ?? 0L)),
+                    debt = children.Sum(ch => Convert.ToDouble(ch.GetValueOrDefault("debt") ?? 0d)),
+                    announcements = announcementsCount,
+                    active_subscriptions = children.Count(ch => ch.GetValueOrDefault("active_subscription") is not null)
+                },
+                closure,
+                children
+            });
+        });
+    }
+
+    public static Dictionary<string, object?> StudentSummary(Microsoft.Data.Sqlite.SqliteConnection c, long studentId)
+    {
+        var u = c.Row("SELECT id, full_name, phone, email FROM users WHERE id=@id", ("@id", studentId));
+        var next = c.Row("""
+            SELECT l.*, g.name AS group_name, d.color AS direction_color, d.name AS direction_name,
+                   tu.full_name AS trainer_name,
+                   COALESCE(NULLIF((SELECT GROUP_CONCAT(tu2.full_name, ', ')
+                       FROM users tu2 WHERE instr(',' || l.trainer_ids || ',', ',' || tu2.id || ',') > 0), ''), tu.full_name) AS trainer_names,
+                   loc.name AS location_name
+            FROM lessons l
+            JOIN enrollments e ON e.group_id=l.group_id AND e.student_id=@s AND e.active=1
+            LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
+            LEFT JOIN users tu ON tu.id=l.trainer_id LEFT JOIN locations loc ON loc.id=l.location_id
+            WHERE l.status='planned' AND l.starts_at >= @now
+            ORDER BY l.starts_at LIMIT 1
+            """, ("@s", studentId), ("@now", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")));
+
+        var sub = c.Row("""
+            SELECT s.*, t.name AS tariff_name FROM subscriptions s LEFT JOIN tariffs t ON t.id=s.tariff_id
+            WHERE s.student_id=@s AND s.status IN ('active','frozen')
+            ORDER BY s.ends_on DESC LIMIT 1
+            """, ("@s", studentId));
+
+        var subDebt = c.Num("SELECT COALESCE(SUM(MAX(price-amount_paid,0)),0) FROM subscriptions WHERE student_id=@s AND status IN ('active','frozen','finished')", ("@s", studentId));
+        var invDebt = c.Num("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE student_id=@s AND status='open'", ("@s", studentId));
+        var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM-dd");
+        var attended = c.Long("""
+            SELECT COUNT(*) FROM attendance a JOIN lessons l ON l.id=a.lesson_id
+            WHERE a.student_id=@s AND a.status IN ('present','late') AND substr(l.starts_at,1,10) >= @f
+            """, ("@s", studentId), ("@f", monthStart));
+        var missed = c.Long("""
+            SELECT COUNT(*) FROM attendance a JOIN lessons l ON l.id=a.lesson_id
+            WHERE a.student_id=@s AND a.status IN ('absent') AND substr(l.starts_at,1,10) >= @f
+            """, ("@s", studentId), ("@f", monthStart));
+
+        var groups = c.Rows("""
+            SELECT g.id, g.name, d.name AS direction_name, d.color AS direction_color
+            FROM enrollments e JOIN groups g ON g.id=e.group_id LEFT JOIN directions d ON d.id=g.direction_id
+            WHERE e.student_id=@s AND e.active=1
+            """, ("@s", studentId));
+
+        return new Dictionary<string, object?>
+        {
+            ["id"] = studentId,
+            ["full_name"] = u?["full_name"] ?? "",
+            ["phone"] = u?["phone"] ?? "",
+            ["email"] = u?["email"] ?? "",
+            ["next_lesson"] = next,
+            ["upcoming_count"] = c.Long("""
+                SELECT COUNT(*) FROM lessons l JOIN enrollments e ON e.group_id=l.group_id AND e.active=1 AND e.student_id=@s
+                WHERE l.status='planned' AND l.starts_at >= @now
+                """, ("@s", studentId), ("@now", DateTime.Now.ToString("yyyy-MM-ddTHH:mm"))),
+            ["active_subscription"] = sub,
+            ["debt"] = Math.Round(subDebt + invDebt, 2),
+            ["attended_month"] = attended,
+            ["missed_month"] = missed,
+            ["groups"] = groups
+        };
+    }
+
+    public static List<Dictionary<string, object?>> Debtors(Microsoft.Data.Sqlite.SqliteConnection c,
+        HashSet<long>? allowedLocations = null)
+    {
+        var args = new List<(string, object?)>();
+        var scope = "";
+        if (allowedLocations is not null)
+        {
+            var inClause = AdminScope.InClause(allowedLocations, "debt", args);
+            scope = $"""
+                 AND ((EXISTS (SELECT 1 FROM students st WHERE st.user_id=u.id AND st.location_id IN ({inClause})))
+                      OR (EXISTS (SELECT 1 FROM enrollments de JOIN groups dg ON dg.id=de.group_id
+                                  WHERE de.student_id=u.id AND dg.location_id IN ({inClause}))))
+                """;
+        }
+        var rows = c.Rows($"""
+            SELECT u.id, u.full_name, u.phone,
+              (SELECT COALESCE(SUM(MAX(s.price - s.amount_paid, 0)),0) FROM subscriptions s
+                 WHERE s.student_id=u.id AND s.status IN ('active','frozen','finished')) AS sub_debt,
+              (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.student_id=u.id AND i.status='open') AS inv_debt,
+              (SELECT COUNT(*) FROM attendance a JOIN lessons l ON l.id=a.lesson_id
+                 WHERE a.student_id=u.id AND a.subscription_id IS NULL
+                   AND a.status IN ('present','late') AND l.status<>'cancelled') AS unpaid_lessons,
+              (SELECT COALESCE(SUM(i.amount),0) FROM invoices i
+                 WHERE i.student_id=u.id AND i.status='open' AND i.lesson_id IS NOT NULL) AS unpaid_amount,
+              (SELECT MIN(s.ends_on) FROM subscriptions s WHERE s.student_id=u.id AND s.status='active') AS sub_ends
+            FROM users u WHERE u.role='student' AND u.active=1{scope}
+            """, args.ToArray());
+        var result = new List<Dictionary<string, object?>>();
+        foreach (var r in rows)
+        {
+            var subDebt = Convert.ToDouble(r["sub_debt"]);
+            var invDebt = Convert.ToDouble(r["inv_debt"]);
+            var lessons = Convert.ToInt64(r["unpaid_lessons"]);
+            var unpaidAmount = Math.Round(Convert.ToDouble(r["unpaid_amount"]), 2);
+            var total = subDebt + invDebt;
+            if (total <= 0.01) continue;
+            result.Add(new Dictionary<string, object?>
+            {
+                ["id"] = r["id"],
+                ["full_name"] = r["full_name"],
+                ["phone"] = r["phone"],
+                ["sub_debt"] = Math.Round(subDebt, 2),
+                ["invoice_debt"] = Math.Round(invDebt, 2),
+                ["unpaid_lessons"] = lessons,
+                ["unpaid_lessons_amount"] = unpaidAmount,
+                ["total_debt"] = Math.Round(total, 2),
+                ["sub_ends"] = r["sub_ends"]
+            });
+        }
+        return result.OrderByDescending(r => Convert.ToDouble(r["total_debt"])).ToList();
+    }
+}

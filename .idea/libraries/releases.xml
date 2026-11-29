@@ -1,0 +1,13 @@
+<component name="libraryTable">
+  <library name="releases">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/dist/releases/Triada-1.1.23.zip!/" />
+      <root url="jar://$PROJECT_DIR$/dist/releases/Triada-1.1.22.zip!/" />
+      <root url="jar://$PROJECT_DIR$/dist/releases/Triada-1.1.24.zip!/" />
+      <root url="jar://$PROJECT_DIR$/dist/releases/Triada-1.1.26.zip!/" />
+      <root url="jar://$PROJECT_DIR$/dist/releases/Triada-1.1.25.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

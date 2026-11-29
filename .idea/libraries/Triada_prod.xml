@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="Triada-prod">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/dist/Triada-prod.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

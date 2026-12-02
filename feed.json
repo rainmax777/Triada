@@ -1,6 +1,6 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-02T08:35:26Z",
+    "generatedAt":  "2026-12-02T08:36:00Z",
     "latest":  "1.1.28",
     "releases":  [
                      {
@@ -11,6 +11,15 @@
                          "sizeBytes":  91564120,
                          "sha256":  "D6D1037B438DCE84D1442FFFE290113E73736F3F05BE498083E55A89ECDBBE52",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.28/Triada-1.1.28.zip"
+                     },
+                     {
+                         "version":  "1.1.24",
+                         "releasedAt":  "2026-11-28",
+                         "notes":  "Каталог релизов сервера обновлений перенесён в data\\releases — пакеты больше не лежат в папке сборки и не попадают в резервные копии и откат.\nСтарый каталог releases рядом с Triada.dll переносится в data\\releases автоматически при первом запуске (или объединяется с ним).\nПуть в настройках менеджера по умолчанию — data\\releases; относительный путь считается от папки программы.",
+                         "file":  "Triada-1.1.24.zip",
+                         "sizeBytes":  91549358,
+                         "sha256":  "40B2DD7C4940A9F33F05CFA3F49B5E68FE6514EF6E92E6D5664216F05125D1B0",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.24/Triada-1.1.24.zip"
                      }
                  ]
 }

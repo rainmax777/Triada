@@ -1,6 +1,6 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-02T08:36:25Z",
+    "generatedAt":  "2026-12-02T08:36:50Z",
     "latest":  "1.1.28",
     "releases":  [
                      {
@@ -11,6 +11,15 @@
                          "sizeBytes":  91564120,
                          "sha256":  "D6D1037B438DCE84D1442FFFE290113E73736F3F05BE498083E55A89ECDBBE52",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.28/Triada-1.1.28.zip"
+                     },
+                     {
+                         "version":  "1.1.26",
+                         "releasedAt":  "2026-11-29",
+                         "notes":  "Отложенная замена менеджера стала надёжнее: Triada.Manager.exe.pending кладётся атомарно (сначала временный файл, затем переименование), поэтому оборванная копия не может подменить рабочий exe. Временные .old-* получают уникальные имена, недокопированные .pending.tmp убираются при запуске, а сбой сохранения копии менеджера пишется в журнал установки.",
+                         "file":  "Triada-1.1.26.zip",
+                         "sizeBytes":  91557210,
+                         "sha256":  "2DECB6808D20FB48A0E4B7FCCD2A82656A819797445D840CB9ADCB1B16EE5094",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.26/Triada-1.1.26.zip"
                      },
                      {
                          "version":  "1.1.25",

@@ -1,9 +1,6 @@
 name: Release Triada
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       version:

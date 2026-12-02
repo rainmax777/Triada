@@ -182,7 +182,23 @@ if (-not $SkipGitHub) {
                 }
             }
 
-            # Merge with the feed that is already published so history is not lost.
+                        # Feed must describe the uploaded asset, not a local rebuild of the same version.
+            $assetSize = $Size
+            $assetSha = $Sha
+            $relInfo = & gh api ("repos/" + $Repo + "/releases/tags/" + $tag) 2>&1
+            if ($LASTEXITCODE -eq 0 -and $relInfo) {
+                try {
+                    $rel = (($relInfo | Out-String) | ConvertFrom-Json)
+                    $asset = @($rel.assets | Where-Object { [string]$_.name -eq $assetName }) | Select-Object -First 1
+                    if ($asset) {
+                        $assetSize = [long]$asset.size
+                        if ([string]$asset.digest -like "sha256:*") { $assetSha = ([string]$asset.digest).Substring(7).ToUpperInvariant() }
+                        if ($assetSize -ne $Size -or $assetSha -ne $Sha) { Write-Warning "  github: asset differs from local zip, feed uses the asset" }
+                    }
+                } catch { }
+            }
+
+# Merge with the feed that is already published so history is not lost.
             $feed = $null
             $remote = & gh api ("repos/" + $Repo + "/contents/feed.json?ref=releases") 2>&1
             if ($LASTEXITCODE -eq 0 -and $remote) {
@@ -205,8 +221,8 @@ if (-not $SkipGitHub) {
                 releasedAt = $ReleasedAt
                 notes      = $Notes
                 file       = $assetName
-                sizeBytes  = $Size
-                sha256     = $Sha
+                sizeBytes  = $assetSize
+                sha256     = $assetSha
                 url        = "https://github.com/" + $Repo + "/releases/download/" + $tag + "/" + $assetName
             }
 

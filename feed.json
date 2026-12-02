@@ -1,52 +1,52 @@
 {
-  "name": "Triada",
-  "generatedAt": "2026-12-02T08:38:40Z",
-  "latest": "1.1.28",
-  "releases": [
-    {
-      "version": "1.1.28",
-      "releasedAt": "2026-11-30",
-      "notes": "- Сервер обновлений можно выключить: галочка «Запускать сервер обновлений» на вкладке «Релизы»; адрес и ключ при этом сохраняются.\n- Статус сервера обновлений честный: отдельно показывается «выключен в настройках», «служба ещё слушает порт» и «порт не слушается», плюс пометка о несохранённых изменениях.\n- После сохранения настроек менеджер предлагает перезапустить службу, чтобы изменения применились сразу.\n- Triada.Manager.exe --version печатает версию сборки без запуска службы и окна.",
-      "file": "Triada-1.1.28.zip",
-      "sizeBytes": 91564120,
-      "sha256": "D6D1037B438DCE84D1442FFFE290113E73736F3F05BE498083E55A89ECDBBE52",
-      "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.28/Triada-1.1.28.zip"
-    },
-    {
-      "version": "1.1.27",
-      "releasedAt": "2026-12-02",
-      "notes": "",
-      "file": "Triada-1.1.27.zip",
-      "sizeBytes": 94657338,
-      "sha256": "3DBE9CBD4CC469319BA3583FCEF3B81C34F74C0896D376F1FA461C57ED69C178",
-      "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.27/Triada-1.1.27.zip"
-    },
-    {
-      "version": "1.1.26",
-      "releasedAt": "2026-12-02",
-      "notes": "",
-      "file": "Triada-1.1.26.zip",
-      "sizeBytes": 94657339,
-      "sha256": "9B5754C7BF7B506A2BB328F57AB8EAEE8DC9646181B23005FD30411D7CCAA632",
-      "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.26/Triada-1.1.26.zip"
-    },
-    {
-      "version": "1.1.25",
-      "releasedAt": "2026-12-02",
-      "notes": "",
-      "file": "Triada-1.1.25.zip",
-      "sizeBytes": 94657291,
-      "sha256": "499735BF4B66873BFB180DD19AA5B5C1CB52DF84B4EF6ACB808F953A24F4F6F2",
-      "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.25/Triada-1.1.25.zip"
-    },
-    {
-      "version": "1.1.24",
-      "releasedAt": "2026-12-02",
-      "notes": "",
-      "file": "Triada-1.1.24.zip",
-      "sizeBytes": 94657347,
-      "sha256": "FAD643F9C8F9FFF106DA0129E1D6BC0DBC163AB1C69B5102E2969BE2480DD087",
-      "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.24/Triada-1.1.24.zip"
-    }
-  ]
+    "name":  "Triada",
+    "generatedAt":  "2026-12-02T08:40:45Z",
+    "latest":  "1.1.28",
+    "releases":  [
+                     {
+                         "version":  "1.1.28",
+                         "releasedAt":  "2026-11-30",
+                         "notes":  "- Сервер обновлений можно выключить: галочка «Запускать сервер обновлений» на вкладке «Релизы»; адрес и ключ при этом сохраняются.\n- Статус сервера обновлений честный: отдельно показывается «выключен в настройках», «служба ещё слушает порт» и «порт не слушается», плюс пометка о несохранённых изменениях.\n- После сохранения настроек менеджер предлагает перезапустить службу, чтобы изменения применились сразу.\n- Triada.Manager.exe --version печатает версию сборки без запуска службы и окна.",
+                         "file":  "Triada-1.1.28.zip",
+                         "sizeBytes":  91564120,
+                         "sha256":  "D6D1037B438DCE84D1442FFFE290113E73736F3F05BE498083E55A89ECDBBE52",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.28/Triada-1.1.28.zip"
+                     },
+                     {
+                         "version":  "1.1.27",
+                         "releasedAt":  "2026-12-02",
+                         "notes":  "",
+                         "file":  "Triada-1.1.27.zip",
+                         "sizeBytes":  94657338,
+                         "sha256":  "3DBE9CBD4CC469319BA3583FCEF3B81C34F74C0896D376F1FA461C57ED69C178",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.27/Triada-1.1.27.zip"
+                     },
+                     {
+                         "version":  "1.1.26",
+                         "releasedAt":  "2026-12-02",
+                         "notes":  "",
+                         "file":  "Triada-1.1.26.zip",
+                         "sizeBytes":  94657339,
+                         "sha256":  "9B5754C7BF7B506A2BB328F57AB8EAEE8DC9646181B23005FD30411D7CCAA632",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.26/Triada-1.1.26.zip"
+                     },
+                     {
+                         "version":  "1.1.25",
+                         "releasedAt":  "2026-12-02",
+                         "notes":  "",
+                         "file":  "Triada-1.1.25.zip",
+                         "sizeBytes":  94657291,
+                         "sha256":  "499735BF4B66873BFB180DD19AA5B5C1CB52DF84B4EF6ACB808F953A24F4F6F2",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.25/Triada-1.1.25.zip"
+                     },
+                     {
+                         "version":  "1.1.24",
+                         "releasedAt":  "2026-11-28",
+                         "notes":  "Каталог релизов сервера обновлений перенесён в data\\releases — пакеты больше не лежат в папке сборки и не попадают в резервные копии и откат.\nСтарый каталог releases рядом с Triada.dll переносится в data\\releases автоматически при первом запуске (или объединяется с ним).\nПуть в настройках менеджера по умолчанию — data\\releases; относительный путь считается от папки программы.",
+                         "file":  "Triada-1.1.24.zip",
+                         "sizeBytes":  91549358,
+                         "sha256":  "40B2DD7C4940A9F33F05CFA3F49B5E68FE6514EF6E92E6D5664216F05125D1B0",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.24/Triada-1.1.24.zip"
+                     }
+                 ]
 }

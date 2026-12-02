@@ -1,6 +1,6 @@
 {
   "name": "Triada",
-  "generatedAt": "2026-12-02T08:37:56Z",
+  "generatedAt": "2026-12-02T08:38:40Z",
   "latest": "1.1.28",
   "releases": [
     {
@@ -14,11 +14,11 @@
     },
     {
       "version": "1.1.27",
-      "releasedAt": "2026-11-30",
-      "notes": "Менеджер обновляется безопасно: отложенная копия Triada.Manager.exe.pending ставится на место только после остановки службы, когда работающий exe уже не нужен. Подмена на старте убрана — переименованный single-file exe не находил свои сборки и падал. Предыдущая версия сохраняется как уникальный .old-*, недокопированные .pending.tmp убираются, сбой сохранения копии пишется в журнал установки.",
+      "releasedAt": "2026-12-02",
+      "notes": "",
       "file": "Triada-1.1.27.zip",
-      "sizeBytes": 91558753,
-      "sha256": "13069D28F97F8406AED2A0AD049E2490FC19E5EF51D930553877AE1B7F3BB0DD",
+      "sizeBytes": 94657338,
+      "sha256": "3DBE9CBD4CC469319BA3583FCEF3B81C34F74C0896D376F1FA461C57ED69C178",
       "url": "https://github.com/rainmax777/Triada/releases/download/v1.1.27/Triada-1.1.27.zip"
     },
     {

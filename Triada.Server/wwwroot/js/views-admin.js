@@ -2284,9 +2284,9 @@ async function ReleaseServerCard(root) {
     <p class="small muted">Сервер проверяет ленту релизов и скачивает пакеты по https. Пакет принимается
       только при совпадении SHA256 из ленты, затем идёт обычная установка с резервной копией и откатом.</p>
     <div class="grid grid-2" style="gap:10px">
-      <label class="small">Адрес ленты
-        <input class="input" id="rel-feed" type="url" value="${esc(s.feed_url || '')}"
-          placeholder="https://p1.tail300d9b.ts.net/releases/feed.json"></label>
+      <label class="small">Адреса ленты (по одному в строке)
+        <textarea class="input" id="rel-feed" rows="3"
+          placeholder="https://p1.tail300d9b.ts.net/releases/feed.json&#10;http://127.0.0.1:5081/releases/feed.json">${esc(s.feed_urls || s.feed_url || '')}</textarea></label>
       <label class="small">Ключ доступа
         <input class="input" id="rel-token" type="text" value="${esc(s.token || '')}"
           placeholder="ключ с сервера обновлений"></label>
@@ -2320,7 +2320,7 @@ async function ReleaseServerCard(root) {
     save.disabled = true;
     try {
       await api.post('/api/admin/releases/settings', {
-        feed_url: card.querySelector('#rel-feed').value.trim(),
+        feed_urls: card.querySelector('#rel-feed').value.trim(),
         token: card.querySelector('#rel-token').value.trim(),
         auto_check: card.querySelector('#rel-auto').checked,
         auto_install: card.querySelector('#rel-install').checked,

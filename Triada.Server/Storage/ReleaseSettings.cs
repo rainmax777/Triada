@@ -13,6 +13,10 @@ public sealed class ReleaseSettings
     public bool Enabled { get; set; } = true;
     /// <summary>Адрес фида: https://host/releases/feed.json (или https://host/releases).</summary>
     public string FeedUrl { get; set; } = "";
+    /// <summary>Дополнительные адреса фида: проверяются, если основной недоступен.</summary>
+    public List<string> FeedUrls { get; set; } = new();
+    /// <summary>Адрес, с которого фид прочитался последним: проверяется первым.</summary>
+    public string LastGoodFeedUrl { get; set; } = "";
     /// <summary>Ключ доступа, выданный сервером обновлений.</summary>
     public string Token { get; set; } = "";
     public bool AutoCheck { get; set; } = true;
@@ -39,6 +43,7 @@ public sealed class ReleaseSettings
             var loaded = JsonSerializer.Deserialize<ReleaseSettings>(File.ReadAllText(path), ReleaseJson.Options);
             if (loaded is null) return new();
             loaded.Cache ??= new List<ReleaseEntry>();
+            loaded.FeedUrls ??= new List<string>();
             return loaded;
         }
         catch { return new(); }

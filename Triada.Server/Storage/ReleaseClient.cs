@@ -47,13 +47,62 @@ public static class ReleaseClient
             : trimmed;
     }
 
+    /// <summary>Адреса фида из настроек: основной и дополнительные, без повторов.</summary>
+    public static List<string> ConfiguredFeedUrls(ReleaseSettings settings)
+    {
+        var list = new List<string>();
+        Add(NormalizeFeedUrl(settings.FeedUrl));
+        foreach (var extra in settings.FeedUrls ?? new List<string>()) Add(NormalizeFeedUrl(extra));
+        return list;
+
+        void Add(string url)
+        {
+            if (url.Length == 0) return;
+            if (!list.Contains(url, StringComparer.OrdinalIgnoreCase)) list.Add(url);
+        }
+    }
+
+    /// <summary>Порядок проверки: адрес, сработавший в прошлый раз, затем остальные.</summary>
+    public static List<string> FeedCandidates(ReleaseSettings settings)
+    {
+        var list = ConfiguredFeedUrls(settings);
+        var last = NormalizeFeedUrl(settings.LastGoodFeedUrl);
+        if (last.Length > 0 && list.Contains(last, StringComparer.OrdinalIgnoreCase))
+        {
+            list.RemoveAll(x => string.Equals(x, last, StringComparison.OrdinalIgnoreCase));
+            list.Insert(0, last);
+        }
+        return list;
+    }
+
     public static async Task<(ReleaseFeed? feed, string error)> FetchAsync(ReleaseSettings settings, CancellationToken ct)
     {
-        var url = NormalizeFeedUrl(settings.FeedUrl);
-        if (url.Length == 0) return (null, "Не задан адрес сервера обновлений");
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsAllowedUrl(uri))
-            return (null, "Адрес сервера обновлений должен быть https (http допустим только для 127.0.0.1)");
+        var candidates = FeedCandidates(settings);
+        if (candidates.Count == 0) return (null, "Не задан адрес сервера обновлений");
 
+        var errors = new List<string>();
+        foreach (var url in candidates)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsAllowedUrl(uri))
+            {
+                errors.Add(url + ": нужен https (http допустим только для 127.0.0.1)");
+                continue;
+            }
+
+            var (feed, error) = await FetchOneAsync(uri, settings, ct);
+            if (feed is not null)
+            {
+                settings.LastGoodFeedUrl = url;
+                return (feed, "");
+            }
+            errors.Add(candidates.Count > 1 ? $"{uri.Host}: {error}" : error);
+        }
+        return (null, errors.Count > 0 ? string.Join("; ", errors) : "Не задан адрес сервера обновлений");
+    }
+
+    private static async Task<(ReleaseFeed? feed, string error)> FetchOneAsync(
+        Uri uri, ReleaseSettings settings, CancellationToken ct)
+    {
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -90,7 +139,13 @@ public static class ReleaseClient
             feed.Latest = feed.Releases[0].Version;
             return (feed, "");
         }
-        catch (OperationCanceledException) { throw; }
+        // Отмена самим клиентом — не ошибка фида, её пробрасываем. Таймаут HttpClient
+        // приходит тем же исключением, и его надо вернуть текстом: иначе /check отдаёт 500.
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            return (null, "Сервер обновлений не ответил вовремя");
+        }
         catch (Exception ex)
         {
             return (null, "Не удалось связаться с сервером обновлений: " + ex.Message);
@@ -98,8 +153,10 @@ public static class ReleaseClient
     }
 
     /// <summary>Скачивает пакет и проверяет SHA256 из фида; без суммы загрузка отклоняется.</summary>
+    /// <param name="timeout">Срок на всю загрузку; по умолчанию 30 минут, как у HttpClient.</param>
     public static async Task<(string? path, long bytes, string error)> DownloadAsync(
-        ReleaseSettings settings, ReleaseEntry entry, string targetDir, CancellationToken ct)
+        ReleaseSettings settings, ReleaseEntry entry, string targetDir, CancellationToken ct,
+        TimeSpan? timeout = null)
     {
         if (!Uri.TryCreate(entry.Url ?? "", UriKind.Absolute, out var uri) || !IsAllowedUrl(uri))
             return (null, 0, "В фиде некорректная ссылка на пакет");
@@ -110,13 +167,20 @@ public static class ReleaseClient
 
         Directory.CreateDirectory(targetDir);
         var path = Path.Combine(targetDir, "release-" + Guid.NewGuid().ToString("N") + ".zip");
+
+        // Свой срок на загрузку: истёкший таймаут — обычная ошибка (текст в ответе /install),
+        // а отмена вызывающим (закрыли вкладку, остановка службы) по-прежнему исключение.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout ?? TimeSpan.FromMinutes(30));
+        var token = limit.Token;
+
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             if (settings.Token.Length > 0)
                 request.Headers.TryAddWithoutValidation("X-Release-Token", settings.Token);
 
-            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
                 return (null, 0, response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                     ? "Сервер обновлений не отдал пакет: неверный ключ доступа"
@@ -127,12 +191,12 @@ public static class ReleaseClient
 
             long total = 0;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (var source = await response.Content.ReadAsStreamAsync(ct))
+            await using (var source = await response.Content.ReadAsStreamAsync(token))
             await using (var file = File.Create(path))
             {
                 var buffer = new byte[128 * 1024];
                 int read;
-                while ((read = await source.ReadAsync(buffer, ct)) > 0)
+                while ((read = await source.ReadAsync(buffer, token)) > 0)
                 {
                     total += read;
                     if (total > MaxPackageBytes)
@@ -142,7 +206,7 @@ public static class ReleaseClient
                         return (null, 0, "Пакет больше 400 МБ — установка отменена");
                     }
                     hash.AppendData(buffer, 0, read);
-                    await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                    await file.WriteAsync(buffer.AsMemory(0, read), token);
                 }
             }
 
@@ -159,10 +223,15 @@ public static class ReleaseClient
             }
             return (path, total, "");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             TryDelete(path);
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            TryDelete(path);
+            return (null, 0, "Скачивание пакета прервано: сервер обновлений не ответил вовремя");
         }
         catch (Exception ex)
         {

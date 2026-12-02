@@ -21,6 +21,7 @@ internal partial class MainForm
             _txtReleasesToken.Text = ReleaseServerRuntime.NewToken();
             _lblReleasesHint.Text = "Ключ создан. Нажмите «Сохранить и применить» и передайте ключ на удалённый сервер.";
         };
+        _chkReleasesEnabled.CheckedChanged += (_, _) => ReleaseEnabledUi();
         _btnReleasesSave.Click += async (_, _) => await RunBusyAsync("Сервер обновлений", SaveReleaseSettingsAsync);
         _btnReleasesCopy.Click += (_, _) => CopyReleaseInstructions();
         _listReleases.SelectedIndexChanged += (_, _) => ReleaseSelectionUi();
@@ -37,7 +38,21 @@ internal partial class MainForm
             ? ReleaseServerRuntime.DefaultPublicUrl(_settings.ReleasesPort)
             : _settings.ReleasesPublicUrl;
         _txtReleasesToken.Text = _settings.ReleasesToken;
+        _chkReleasesEnabled.Checked = _settings.ReleasesEnabled;
+        ReleaseEnabledUi();
         RefreshReleases();
+    }
+
+    /// <summary>Выключенный сервер не слушает порт: адрес и ключ остаются, но поля неактивны.</summary>
+    private void ReleaseEnabledUi()
+    {
+        var on = _chkReleasesEnabled.Checked;
+        _txtReleasesPort.Enabled = on;
+        _txtReleasesUrl.Enabled = on;
+        _txtReleasesToken.Enabled = on;
+        _btnReleasesTokenNew.Enabled = on;
+        _btnReleasesCopy.Enabled = on;
+        ReleaseStateUi();
     }
 
     private void RefreshReleases()
@@ -105,6 +120,10 @@ internal partial class MainForm
     private string PublicReleaseUrl() =>
         (_txtReleasesUrl.Text.Trim().TrimEnd('/') is { Length: > 0 } url ? url : ReleaseServerRuntime.DefaultPublicUrl(_settings.ReleasesPort));
 
+    /// <summary>
+    /// Спрашиваем живой сервер даже при выключенной настройке: пока служба не перезапущена,
+    /// она продолжает слушать порт, и статус не должен выдавать её за выключенную.
+    /// </summary>
     private async Task CheckReleaseHealthAsync()
     {
         var port = _settings.ReleasesPort;
@@ -118,18 +137,40 @@ internal partial class MainForm
     {
         if (IsDisposed) return;
         var port = _settings.ReleasesPort;
-        if (_releaseHealth.Ok)
+        var savedOn = _settings.ReleasesEnabled;
+        var listening = _releaseHealth.Ok;
+
+        if (savedOn)
         {
-            var latest = _releaseHealth.Latest.Length > 0 ? _releaseHealth.Latest : "нет";
+            if (listening)
+            {
+                var latest = _releaseHealth.Latest.Length > 0 ? _releaseHealth.Latest : "нет";
+                _lblReleasesState.Text =
+                    $"Сервер обновлений: работает · последний релиз {latest} · {_releaseHealth.Count} шт. · 127.0.0.1:{port}";
+                _lblReleasesState.ForeColor = Green;
+            }
+            else
+            {
+                _lblReleasesState.Text = $"Сервер обновлений: включён в настройках, но не отвечает на 127.0.0.1:{port} · запускается службой";
+                _lblReleasesState.ForeColor = Gray;
+            }
+        }
+        else if (listening)
+        {
             _lblReleasesState.Text =
-                $"Сервер обновлений: работает (служба) · последний релиз {latest} · {_releaseHealth.Count} шт. · 127.0.0.1:{port}";
-            _lblReleasesState.ForeColor = Green;
+                $"Сервер обновлений: выключен в настройках, но служба ещё слушает 127.0.0.1:{port} · перезапустите службу";
+            _lblReleasesState.ForeColor = Orange;
         }
         else
         {
-            _lblReleasesState.Text = $"Сервер обновлений: не отвечает на 127.0.0.1:{port} · запускается службой";
+            _lblReleasesState.Text = $"Сервер обновлений: отключён · 127.0.0.1:{port} не слушается";
             _lblReleasesState.ForeColor = Gray;
         }
+
+        if (_chkReleasesEnabled.Checked != savedOn)
+            _lblReleasesState.Text += _chkReleasesEnabled.Checked
+                ? " · включение не сохранено"
+                : " · отключение не сохранено";
     }
 
     private async Task SaveReleaseSettingsAsync()
@@ -140,37 +181,92 @@ internal partial class MainForm
             return;
         }
 
+        var enabled = _chkReleasesEnabled.Checked;
         var url = _txtReleasesUrl.Text.Trim().TrimEnd('/');
-        if (url.Length > 0 &&
-            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-            !url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase))
-        {
-            ShowError("Публичный адрес должен начинаться с https:// — например https://p1.tail300d9b.ts.net/releases");
-            return;
-        }
-
         var token = _txtReleasesToken.Text.Trim();
-        if (token.Length < 16)
+        // ключ доступа не используется — в буфер копируется только адрес фида (https, без токена).
+        var beforeEnabled = _settings.ReleasesEnabled;
+        var beforePort = _settings.ReleasesPort;
+        var beforeUrl = _settings.ReleasesPublicUrl;
+        var beforeToken = _settings.ReleasesToken;
+
+        // у выключенного сервера незаполненные адрес и ключ не мешают сохранению
+        if (enabled)
         {
-            ShowError("Ключ доступа слишком короткий — нажмите «Создать ключ».");
-            return;
+            if (url.Length > 0 &&
+                !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                !url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            {
+                ShowError("Публичный адрес должен начинаться с https:// — например https://p1.tail300d9b.ts.net/releases");
+                return;
+            }
+
+            if (token.Length < 16)
+            {
+                ShowError("Ключ доступа слишком короткий — нажмите «Создать ключ».");
+                return;
+            }
         }
 
         _settings.ReleasesPort = port;
         _settings.ReleasesPublicUrl = url;
         _settings.ReleasesToken = token;
-        _settings.ReleasesEnabled = true;
+        _settings.ReleasesEnabled = enabled;
         _settings.Save();
 
         var root = ReleaseCatalog.Dir(_settings.ReleasesDir);
         try { Directory.CreateDirectory(root); } catch { }
 
-        ManagerLog.Write($"releases: сохранены настройки, порт {port} (запускает служба)");
-        _lblReleasesHint.Text =
-            "Настройки сохранены. Сервер обновлений запускает служба — перезапустите её, чтобы применить порт и ключ. " +
-            "В Tailscale Funnel адрес /releases должен вести на 127.0.0.1:" + port + ".";
+        ManagerLog.Write(enabled
+            ? $"releases: сохранены настройки, порт {port} (запускает служба)"
+            : "releases: сервер обновлений отключён");
         await CheckReleaseHealthAsync();
         RefreshReleases();
+        var listening = _releaseHealth.Ok;
+        _lblReleasesHint.Text = enabled
+            ? (listening
+                ? "Настройки сохранены: сервер обновлений слушает 127.0.0.1:" + port + "."
+                : "Настройки сохранены. Сервер обновлений запускает служба — перезапустите её, чтобы применить порт и ключ. " +
+                  "В Tailscale Funnel адрес /releases должен вести на 127.0.0.1:" + port + ".")
+            : (listening
+                ? "Сервер обновлений сохранён выключенным, но служба ещё слушает 127.0.0.1:" + port +
+                  ": до перезапуска службы удалённые серверы продолжают получать фид. Перезапустите службу, чтобы освободить порт."
+                : "Сервер обновлений выключен и не слушает 127.0.0.1:" + port +
+                  ". Удалённые серверы продолжат работать с прежним адресом фида и обновляться перестанут.");
+
+        var changed = beforeEnabled != enabled || beforePort != port ||
+                      !string.Equals(beforeUrl, url, StringComparison.Ordinal) ||
+                      !string.Equals(beforeToken, token, StringComparison.Ordinal);
+        // настройки могли быть сохранены и раньше, а служба так и не перезапущена:
+        // «Сохранить» должно давать способ применить их, даже если поля не менялись
+        if (!changed && enabled == listening) return;
+
+        if (!ServiceInfo.Installed)
+        {
+            _lblReleasesHint.Text += " Служба не установлена — сервер обновлений поднимет только она.";
+            return;
+        }
+        if (!ServiceInfo.Running || !Elevation.IsAdmin)
+        {
+            _lblReleasesHint.Text += " Перезапустите службу на вкладке «Сервер», чтобы применить изменения" +
+                                     (Elevation.IsAdmin ? "." : " (нужны права администратора).");
+            return;
+        }
+
+        var restart = MessageBox.Show(this,
+            (enabled
+                ? "Настройки сохранены. Служба применит их только после перезапуска."
+                : "Сервер обновлений сохранён выключенным, но служба ещё слушает порт " + port + " и отдаёт фид.") +
+            "\r\n\r\nПерезапустить службу сейчас? Сервер на несколько секунд станет недоступен.",
+            "Сервер обновлений", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (restart != DialogResult.Yes) return;
+
+        await RestartServerAsync();
+        await CheckReleaseHealthAsync();
+        RefreshReleases();
+        _lblReleasesHint.Text = _releaseHealth.Ok
+            ? "Служба перезапущена: сервер обновлений слушает 127.0.0.1:" + port + "."
+            : "Служба перезапущена: сервер обновлений не слушает 127.0.0.1:" + port + ", фид больше не отдаётся.";
     }
 
     private async Task PublishReleaseAsync()
@@ -263,19 +359,23 @@ internal partial class MainForm
     private void CopyReleaseInstructions()
     {
         var url = PublicReleaseUrl();
-        var token = _txtReleasesToken.Text.Trim();
+        var localUrl = $"http://127.0.0.1:{_settings.ReleasesPort}/releases";
         var text =
             "Сервер обновлений Триады" + Environment.NewLine +
-            "Адрес фида: " + url + "/feed.json" + Environment.NewLine +
-            "Ключ доступа: " + (token.Length > 0 ? token : "(не задан)") + Environment.NewLine +
+            "Адрес фида (внешний): " + url + "/feed.json" + Environment.NewLine +
+            "Второй адрес для сервера на этой машине: " + localUrl + "/feed.json" + Environment.NewLine +
             "Страница изменений: " + url + Environment.NewLine + Environment.NewLine +
-            "В менеджере удалённого сервера: «Обновления» → «Сервер обновлений» — вставьте адрес и ключ, " +
-            "включите автопроверку (и при необходимости автоустановку)." + Environment.NewLine +
+            "В менеджере удалённого сервера: «Обновления» → «Сервер обновлений» — вставьте адрес, " + Environment.NewLine +
+            "включите автопроверку (и при необходимости автоустановку). Адресов может быть несколько, " + Environment.NewLine +
+            "по одному в строке: сервер проверит их по очереди и запомнит рабочий. " + Environment.NewLine +
             "Соединение только по https, пакеты проверяются по SHA256 из фида.";
+        var pinnedUrl = "https://raw.githubusercontent.com/rainmax777/Triada/releases/feed.json";
+        var hint = "Настройки скопированы в буфер обмена — вставьте их на удалённом сервере." +
+            Environment.NewLine + "Пример публичного фида (GitHub): " + pinnedUrl;
         try
         {
             Clipboard.SetText(text);
-            _lblReleasesHint.Text = "Настройки скопированы в буфер обмена — вставьте их на удалённом сервере.";
+            _lblReleasesHint.Text = hint;
         }
         catch (Exception ex)
         {

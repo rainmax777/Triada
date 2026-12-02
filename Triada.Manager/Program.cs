@@ -1,4 +1,4 @@
-using System.ServiceProcess;
+﻿using System.ServiceProcess;
 using Triada.Data;
 
 namespace Triada.Manager;
@@ -10,10 +10,18 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // версия сборки без запуска службы и окна (используется проверками обновления)
+        if (args.Any(a => string.Equals(a, "--version", StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.WriteLine(typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
+            ApplyPendingManagerOnExit();
+            return;
+        }
+
         // сервер обновлений: слушает только 127.0.0.1, наружу его публикует Tailscale Funnel
         if (args.Any(a => string.Equals(a, "--releases", StringComparison.OrdinalIgnoreCase)))
         {
-            ReleaseServerRuntime.AutoStart();
+            ReleaseServerRuntime.AutoStart(force: true);
             Thread.Sleep(Timeout.Infinite);
             return;
         }

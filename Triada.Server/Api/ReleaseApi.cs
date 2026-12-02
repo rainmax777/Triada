@@ -38,7 +38,6 @@ public static class ReleaseApi
             var dataDir = DataDir(db);
             var settings = ReleaseSettings.Load(dataDir);
 
-            if (body.ContainsKey("feed_url")) settings.FeedUrl = body.Str("feed_url").Trim();
             if (body.ContainsKey("token")) settings.Token = body.Str("token").Trim();
             if (body.ContainsKey("auto_check")) settings.AutoCheck = body.Bool("auto_check", settings.AutoCheck);
             if (body.ContainsKey("auto_install")) settings.AutoInstall = body.Bool("auto_install", settings.AutoInstall);
@@ -46,12 +45,25 @@ public static class ReleaseApi
             if (body.ContainsKey("check_hours"))
                 settings.CheckHours = (int)Math.Clamp(body.Lng("check_hours", settings.CheckHours), 1, 168);
 
-            if (settings.FeedUrl.Length > 0)
+            // адресов может быть несколько: по одному в строке (или через ; )
+            if (body.ContainsKey("feed_urls") || body.ContainsKey("feed_url"))
             {
-                var url = ReleaseClient.NormalizeFeedUrl(settings.FeedUrl);
-                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ReleaseClient.IsAllowedUrl(uri))
-                    return Api.Fail("Адрес сервера обновлений должен быть https (http — только 127.0.0.1)");
-                settings.FeedUrl = url;
+                var raw = body.ContainsKey("feed_urls") ? body.Str("feed_urls") : body.Str("feed_url");
+                var urls = raw
+                    .Split(new[] { '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(ReleaseClient.NormalizeFeedUrl)
+                    .Where(url => url.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                foreach (var url in urls)
+                {
+                    if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ReleaseClient.IsAllowedUrl(uri))
+                        return Api.Fail($"Адрес «{url}» не подходит: нужен https (http — только 127.0.0.1)");
+                }
+                settings.FeedUrl = urls.Count > 0 ? urls[0] : "";
+                settings.FeedUrls = urls.Skip(1).ToList();
+                if (!urls.Contains(settings.LastGoodFeedUrl, StringComparer.OrdinalIgnoreCase))
+                    settings.LastGoodFeedUrl = "";
             }
             // автоустановка без автопроверки не имеет смысла
             if (settings.AutoInstall) settings.AutoCheck = true;
@@ -156,6 +168,7 @@ public static class ReleaseApi
     {
         enabled = s.Enabled,
         feed_url = s.FeedUrl,
+        feed_urls = string.Join("\n", ReleaseClient.ConfiguredFeedUrls(s)),
         token = s.Token,
         auto_check = s.AutoCheck,
         auto_install = s.AutoInstall,

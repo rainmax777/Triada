@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -46,12 +46,12 @@ internal static class ReleaseServerRuntime
     }
 
     /// <summary>Запуск сервера обновлений. Вызывается только службой (и режимом --releases).</summary>
-    public static void AutoStart()
+    public static void AutoStart(bool force = false)
     {
         try
         {
             var settings = ManagerSettings.Load();
-            if (!settings.ReleasesEnabled) return;
+            if (!settings.ReleasesEnabled && !force) return;
             if (string.IsNullOrWhiteSpace(settings.ReleasesToken))
             {
                 settings.ReleasesToken = NewToken();
@@ -230,7 +230,8 @@ internal static class ReleaseServerRuntime
         if (route.Length == 0) route = "/";
 
         string root, token, publicUrl;
-        lock (Gate) { root = _root; token = _token; publicUrl = _publicUrl; }
+        int port;
+        lock (Gate) { root = _root; token = _token; publicUrl = _publicUrl; port = _port; }
 
         if (route is "/health")
         {
@@ -249,7 +250,7 @@ internal static class ReleaseServerRuntime
         if (route is "/" or "/index.html")
         {
             Send(stream, 200, "text/html; charset=utf-8",
-                Encoding.UTF8.GetBytes(ChangelogPage(root, publicUrl)), method);
+                Encoding.UTF8.GetBytes(ChangelogPage(root, publicUrl, port)), method);
             return;
         }
 
@@ -265,7 +266,8 @@ internal static class ReleaseServerRuntime
         {
             if (!Authorized(stream, token, headers, method)) return;
             var feed = ReleaseCatalog.Load(root);
-            foreach (var release in feed.Releases) release.Url = FileUrl(publicUrl, release.File);
+            var baseUrl = FeedBaseForRequest(headers, publicUrl);
+            foreach (var release in feed.Releases) release.Url = FileUrl(baseUrl, release.File);
             SendJson(stream, feed, method);
             return;
         }
@@ -294,6 +296,19 @@ internal static class ReleaseServerRuntime
 
     private static string FileUrl(string publicUrl, string file) =>
         (string.IsNullOrWhiteSpace(publicUrl) ? "" : publicUrl.TrimEnd('/')) + "/files/" + Uri.EscapeDataString(file);
+
+    /// <summary>
+    /// Адрес пакетов для конкретного запроса: локальный клиент (127.0.0.1) получает ссылки
+    /// на loopback, остальные — публичный адрес. Сервер на этой же машине обновляется
+    /// без выхода в интернет, даже когда публичный адрес недоступен (например, из-за VPN).
+    /// </summary>
+    private static string FeedBaseForRequest(Dictionary<string, string> headers, string publicUrl)
+    {
+        if (headers.TryGetValue("Host", out var host) && host.Length > 0 &&
+            Uri.TryCreate("http://" + host, UriKind.Absolute, out var uri) && uri.IsLoopback)
+            return $"http://{host}/releases";
+        return publicUrl;
+    }
 
     private static bool Authorized(NetworkStream stream, string expected,
         Dictionary<string, string> headers, string method)
@@ -404,7 +419,7 @@ internal static class ReleaseServerRuntime
         return null;
     }
 
-    private static string ChangelogPage(string root, string publicUrl)
+    private static string ChangelogPage(string root, string publicUrl, int port)
     {
         var feed = ReleaseCatalog.Load(root);
         var sb = new StringBuilder();
@@ -427,6 +442,12 @@ internal static class ReleaseServerRuntime
         {
             sb.Append("<div class=\"muted\">Список изменений: <code>")
               .Append(WebUtility.HtmlEncode(publicUrl)).Append("</code></div>");
+        }
+        if (port is >= 1024 and <= 65535)
+        {
+            sb.Append("<div class=\"muted\">Второй, локальный адрес (сервер на этой же машине): <code>")
+              .Append(WebUtility.HtmlEncode($"http://127.0.0.1:{port}/releases/feed.json"))
+              .Append("</code></div>");
         }
         sb.Append("<div class=\"card\"><b>Подключение</b><div class=\"muted\" style=\"margin-top:6px\">");
         sb.Append("В менеджере Триады откройте «Обновления» → «Сервер обновлений», укажите этот адрес и ключ доступа. ");

@@ -77,6 +77,7 @@ public sealed class ReleaseWorker : BackgroundService
             var available = ReleaseVersion.Newer(latest.Version, current);
             fresh.AvailableVersion = latest.Version;
             fresh.AvailableNotes = latest.Notes;
+            fresh.LastGoodFeedUrl = settings.LastGoodFeedUrl;
             fresh.LastError = "";
             fresh.LastResult = available ? "update_available" : "up_to_date";
             fresh.Save(dataDir);

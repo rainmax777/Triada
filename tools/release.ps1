@@ -2,7 +2,8 @@
     [string]$Version,
     [int]$Keep = 5,
     [string]$Notes = "",
-    [switch]$CleanOnly
+    [switch]$CleanOnly,
+    [switch]$NoPublish
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,6 +117,14 @@ if (-not (Test-Path -LiteralPath $managerExe)) { throw "Менеджер не с
 Copy-Item -LiteralPath $managerExe -Destination (Join-Path $stage 'Triada.Manager.exe') -Force
 Remove-ProjectPath $managerStage
 
+# Файлы запуска установки. Без server.cmd (и config.cmd, без которого он сразу
+# выходит) чистая установка из ZIP не может поставить и запустить службу.
+foreach ($name in @('server.cmd', 'config.cmd', 'releases.cmd', 'releases.ps1')) {
+    $source = Join-Path $PSScriptRoot $name
+    if (-not (Test-Path -LiteralPath $source)) { throw "Нет файла запуска: " + $source }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $stage $name) -Force
+}
+
 Set-Content -LiteralPath (Join-Path $stage 'build.json') -Value ('{"version":"' + $Version + '"}') -Encoding ascii
 
 Write-Host ("4/5  архив dist\releases\Triada-" + $Version + ".zip ...")
@@ -132,6 +141,11 @@ if ($Notes -and $Notes.Trim().Length -gt 0) {
 Write-Host "5/5  очистка сцены и старых версий..."
 Remove-ProjectPath $stage
 $pruned = Invoke-PruneReleases $Keep
+
+if (-not $NoPublish) {
+    Write-Host "6/6  публикация: локальный каталог и GitHub..."
+    & (Join-Path $PSScriptRoot publish.ps1) -Version $Version -Notes $Notes
+}
 
 $size = [math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)
 Write-Host ""

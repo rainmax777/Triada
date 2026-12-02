@@ -37,6 +37,7 @@ partial class MainForm
     private Button _btnReleasesTokenNew;
     private Label _lblReleasesHint;
     private FlowLayoutPanel releasesSettingsFlow;
+    private CheckBox _chkReleasesEnabled;
     private Button _btnReleasesSave;
     private Button _btnReleasesCopy;
     private ListView _listReleases;
@@ -194,6 +195,7 @@ partial class MainForm
         _btnReleasesTokenNew = new Button();
         _lblReleasesHint = new Label();
         releasesSettingsFlow = new FlowLayoutPanel();
+        _chkReleasesEnabled = new CheckBox();
         _btnReleasesSave = new Button();
         _btnReleasesCopy = new Button();
         _listReleases = new ListView();
@@ -857,14 +859,20 @@ partial class MainForm
         _lblReleasesHint.Font = new Font("Segoe UI", 8.5F);
         _lblReleasesHint.ForeColor = Color.FromArgb(95, 95, 105);
         _lblReleasesHint.Text = "Сервер обновлений запускает только служба: окно менеджера порт не занимает и показывает состояние через health. " +
-                                "Слушает он только 127.0.0.1, а в интернет его публикует Tailscale Funnel по адресу https://хвост.ts.net/releases.\r\n" +
+                                "Слушает он только 127.0.0.1, а в интернет его публикует Tailscale Funnel по адресу https://хвост.ts.net/releases. " +
+                                "Второй адрес — http://127.0.0.1:порт/releases — работает для сервера на этой же машине без интернета.\r\n" +
                                 "Пакеты лежат в data\\releases (вне папки сборки, в резервные копии не попадают). " +
                                 "Ключ нужен для фида и пакетов; страница со списком изменений открыта всем. Пакеты проверяются по SHA256.";
+        releasesSettingsFlow.Controls.Add(_chkReleasesEnabled);
         releasesSettingsFlow.Controls.Add(_btnReleasesSave);
         releasesSettingsFlow.Controls.Add(_btnReleasesCopy);
         releasesSettingsFlow.Dock = DockStyle.Fill;
         releasesSettingsFlow.Margin = new Padding(0);
         releasesSettingsFlow.WrapContents = false;
+        _chkReleasesEnabled.AutoSize = true;
+        _chkReleasesEnabled.Margin = new Padding(0, 7, 18, 0);
+        _chkReleasesEnabled.Text = "Запускать сервер обновлений";
+        _chkReleasesEnabled.UseVisualStyleBackColor = true;
         _btnReleasesSave.Height = 30;
         _btnReleasesSave.Margin = new Padding(0, 2, 6, 0);
         _btnReleasesSave.Text = "Сохранить и применить";

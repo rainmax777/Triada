@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -47,6 +48,7 @@ var tests = new (string Name, Action Body)[]
     ("Обновления: версия в result.json не подменяет предыдущую запись", UpdateResultVersionRepair),
     ("Обновления: сбой копирования возвращает прежнюю сборку", UpdateInterruptedCopyRestoresBackup),
     ("Обновления: менеджер ставится через .pending после остановки", UpdateManagerPendingOnExit),
+    ("Обновления: .pending с другой сборкой применяется при остановке процесса", UpdateManagerPendingDifferentBuild),
     ("Обновления: зависшее задание снимается только на своей версии", UpdateStaleJobCancel),
     ("Права разработчика: обслуживание разрешено, школьные данные — нет", DeveloperWriteAllowlist),
     ("Журнал обслуживания: записи переживают замену базы", MaintenanceAuditSurvivesDatabaseReplace),
@@ -54,6 +56,8 @@ var tests = new (string Name, Action Body)[]
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
     ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
+    ("Сервер обновлений: сетевая ошибка возвращается текстом, а не исключением", ReleaseNetworkErrors),
+    ("Сервер обновлений: таймаут скачивания возвращается текстом, а не исключением", ReleaseDownloadNetworkErrors),
 };
 
 var passed = 0;
@@ -1492,6 +1496,100 @@ static void UpdateManagerPendingOnExit()
     finally { TryDeleteDir(dir); }
 }
 
+static void UpdateManagerPendingDifferentBuild()
+{
+    var dir = TempDir("update-manager-swap");
+    try
+    {
+        // настоящие разные сборки: тот же исходник, разные версии
+        var current = Path.Combine(dir, "build-current");
+        var next = Path.Combine(dir, "build-next");
+        PublishManager("1.0.1", current);
+        PublishManager("1.0.2", next);
+
+        var appDir = Path.Combine(dir, "app");
+        Directory.CreateDirectory(appDir);
+        var exe = Path.Combine(appDir, UpdateApply.ManagerExeName);
+        File.Copy(Path.Combine(current, UpdateApply.ManagerExeName), exe);
+        var pending = Path.Combine(appDir, UpdateApply.PendingManagerName);
+        File.Copy(Path.Combine(next, UpdateApply.ManagerExeName), pending);
+
+        // остановка процесса: не падает и ставит новую сборку на место
+        var stopped = RunManager(exe, "--version");
+        Check.Same(0, stopped.Code, "остановка процесса без падения: " + stopped.Output);
+        Check.Same("1.0.1", stopped.Output, "до подмены запускалась прежняя версия");
+        Check.True(!File.Exists(pending), ".pending после остановки применён");
+        Check.Same(Sha256(Path.Combine(next, UpdateApply.ManagerExeName)), Sha256(exe),
+            "на диске exe из новой сборки");
+        Check.Same(1, Directory.GetFiles(appDir, UpdateApply.ManagerExeName + ".old-*").Length,
+            "прежний exe отложен как уникальный .old-*");
+
+        // следующий запуск — уже новая сборка
+        var started = RunManager(exe, "--version");
+        Check.Same(0, started.Code, "новая сборка запускается: " + started.Output);
+        Check.Same("1.0.2", started.Output, "следующий запуск сообщает новую версию");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+/// <summary>Корень проекта: по нему ищется Triada.Manager.csproj для проверочных сборок.</summary>
+static string RepoRoot()
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Triada.Manager", "Triada.Manager.csproj")))
+        dir = dir.Parent;
+    return dir?.FullName ?? throw new InvalidOperationException("Не найден корень с Triada.Manager.csproj");
+}
+
+/// <summary>Собирает отдельную single-file сборку менеджера заданной версии.</summary>
+static void PublishManager(string version, string output)
+{
+    Directory.CreateDirectory(output);
+    var psi = new ProcessStartInfo("dotnet")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false
+    };
+    foreach (var arg in new[]
+             {
+                 "publish", Path.Combine(RepoRoot(), "Triada.Manager", "Triada.Manager.csproj"),
+                 "-c", "Release", "-r", "win-x64", "--self-contained", "false",
+                 "-p:PublishSingleFile=true", "-p:Version=" + version,
+                 "-p:DebugType=None", "-p:DebugSymbols=false",
+                 "-o", output, "--nologo", "-v", "q"
+             })
+        psi.ArgumentList.Add(arg);
+    using var p = Process.Start(psi)!;
+    if (!p.WaitForExit(180_000) || p.ExitCode != 0)
+        throw new InvalidOperationException(
+            $"Не удалось собрать менеджер {version}: {p.StandardError.ReadToEnd()}{p.StandardOutput.ReadToEnd()}");
+}
+
+static (int Code, string Output) RunManager(string exe, string arguments)
+{
+    var psi = new ProcessStartInfo(exe, arguments)
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        WorkingDirectory = Path.GetDirectoryName(exe)!
+    };
+    using var p = Process.Start(psi)!;
+    if (!p.WaitForExit(60_000))
+    {
+        try { p.Kill(true); } catch { }
+        throw new InvalidOperationException("Менеджер не завершился за минуту");
+    }
+    return (p.ExitCode, (p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()).Trim());
+}
+
+static string Sha256(string path)
+{
+    using var stream = File.OpenRead(path);
+    return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+}
+
 static void WriteFiles(string root, (string Path, string Text)[] files)
 {
     foreach (var (path, text) in files)
@@ -1716,6 +1814,28 @@ static void ReleaseSettingsAndChangelog()
         Check.True(ReleaseClient.IsAllowedUrl(new Uri("http://127.0.0.1:5081/releases/feed.json")),
             "локальная проверка по http допустима");
 
+        var many = new ReleaseSettings
+        {
+            FeedUrl = "https://main.test/releases",
+            FeedUrls = new List<string>
+            {
+                "http://127.0.0.1:5081/releases",
+                "https://main.test/releases/feed.json",
+                ""
+            },
+            LastGoodFeedUrl = "http://127.0.0.1:5081/releases/feed.json"
+        };
+        var configured = ReleaseClient.ConfiguredFeedUrls(many);
+        Check.Same(2, configured.Count, "адреса фида без повторов");
+        Check.Same("https://main.test/releases/feed.json", configured[0], "основной адрес идёт первым");
+        Check.Same("http://127.0.0.1:5081/releases/feed.json", configured[1], "дополнительный адрес сохраняется");
+
+        var candidates = ReleaseClient.FeedCandidates(many);
+        Check.Same("http://127.0.0.1:5081/releases/feed.json", candidates[0],
+            "адрес, сработавший в прошлый раз, проверяется первым");
+        Check.Same("https://main.test/releases/feed.json", candidates[1], "остальные адреса идут следом");
+        Check.Same(2, candidates.Count, "лишние адреса не добавляются");
+
         var changelog = ReleaseChangelog.Text(new ReleaseFeed
         {
             Releases = new List<ReleaseEntry>
@@ -1733,6 +1853,117 @@ static void ReleaseSettingsAndChangelog()
     {
         try { Directory.Delete(dir, true); } catch { }
     }
+}
+
+static void ReleaseNetworkErrors()
+{
+    // свободный порт, который сразу закрываем: подключение к нему отклоняется
+    var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    probe.Start();
+    var port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
+
+    var settings = new ReleaseSettings
+    {
+        FeedUrl = $"http://127.0.0.1:{port}/releases/feed.json"
+    };
+    var (feed, error) = ReleaseClient.FetchAsync(settings, CancellationToken.None).GetAwaiter().GetResult();
+    Check.True(feed is null, "недоступный фид не возвращает релизы");
+    Check.True(error.Contains("Не удалось связаться", StringComparison.Ordinal),
+        "сетевая ошибка возвращается текстом: " + error);
+
+    // отмена самим клиентом по-прежнему пробрасывается — это не ошибка фида
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    var cancelledThrown = false;
+    try
+    {
+        ReleaseClient.FetchAsync(settings, cancelled.Token).GetAwaiter().GetResult();
+    }
+    catch (OperationCanceledException)
+    {
+        cancelledThrown = true;
+    }
+    Check.True(cancelledThrown, "отмена клиентом не превращается в ошибку сервера обновлений");
+}
+
+static void ReleaseDownloadNetworkErrors()
+{
+    var dir = Path.Combine(Path.GetTempPath(), "triada-dl-" + Guid.NewGuid().ToString("N"));
+    var entry = new ReleaseEntry
+    {
+        Version = "9.9.9",
+        File = "Triada-9.9.9.zip",
+        Sha256 = new string('A', 64)
+    };
+    var settings = new ReleaseSettings();
+
+    // 1. Сервер принимает соединение и молчит: загрузка упирается в свой срок (а не в отмену клиентом).
+    var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    using var stop = new CancellationTokenSource();
+    var accepted = new List<System.Net.Sockets.TcpClient>();
+    var acceptor = Task.Run(async () =>
+    {
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(stop.Token);
+                lock (accepted) accepted.Add(client);
+            }
+        }
+        catch { }
+    });
+
+    try
+    {
+        entry.Url = $"http://127.0.0.1:{port}/Triada-9.9.9.zip";
+        var (path, _, error) = ReleaseClient.DownloadAsync(settings, entry, dir,
+            CancellationToken.None, TimeSpan.FromMilliseconds(700)).GetAwaiter().GetResult();
+        Check.True(path is null, "таймаут скачивания не отдаёт файл");
+        Check.True(error.Contains("не ответил вовремя", StringComparison.Ordinal),
+            "таймаут скачивания возвращается текстом: " + error);
+        Check.True(!Directory.Exists(dir) || Directory.GetFiles(dir).Length == 0,
+            "недокачанный пакет удалён");
+    }
+    finally
+    {
+        stop.Cancel();
+        listener.Stop();
+        lock (accepted) foreach (var client in accepted) client.Dispose();
+        try { acceptor.Wait(TimeSpan.FromSeconds(5)); } catch { }
+    }
+
+    // 2. Отмена самим клиентом по-прежнему пробрасывается — это не таймаут.
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    var cancelledThrown = false;
+    try
+    {
+        ReleaseClient.DownloadAsync(settings, entry, dir, cancelled.Token).GetAwaiter().GetResult();
+    }
+    catch (OperationCanceledException)
+    {
+        cancelledThrown = true;
+    }
+    Check.True(cancelledThrown, "отмена клиентом при скачивании не превращается в ошибку сервера обновлений");
+
+    // 3. Обычная сетевая ошибка (порт закрыт) — текст, а не исключение.
+    var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    probe.Start();
+    var closedPort = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
+
+    entry.Url = $"http://127.0.0.1:{closedPort}/Triada-9.9.9.zip";
+    var (failedPath, _, failedError) = ReleaseClient.DownloadAsync(settings, entry, dir,
+        CancellationToken.None, TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+    Check.True(failedPath is null, "недоступный пакет не скачивается");
+    Check.True(failedError.StartsWith("Не удалось скачать пакет", StringComparison.Ordinal),
+        "сетевая ошибка скачивания возвращается текстом: " + failedError);
+
+    try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
 }
 
 static class Check

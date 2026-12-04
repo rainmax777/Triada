@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-03T07:54:05Z",
-    "latest":  "1.1.29",
+    "generatedAt":  "2026-12-04T09:22:48Z",
+    "latest":  "1.1.30",
     "releases":  [
+                     {
+                         "version":  "1.1.30",
+                         "releasedAt":  "2026-12-04",
+                         "notes":  "Иерархия ролей: администратор получает права преподавателя во всех разделах. Папку данных можно вынести из папки сборки через TRIADA_DATA_DIR.",
+                         "file":  "Triada-1.1.30.zip",
+                         "sizeBytes":  91569288,
+                         "sha256":  "2775FC9A114B3150C1780CA163E5B514BF5995F1B6E541094FC4D32CCDBA100F",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.30/Triada-1.1.30.zip"
+                     },
                      {
                          "version":  "1.1.29",
                          "releasedAt":  "2026-12-03",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91557210,
                          "sha256":  "2DECB6808D20FB48A0E4B7FCCD2A82656A819797445D840CB9ADCB1B16EE5094",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.26/Triada-1.1.26.zip"
-                     },
-                     {
-                         "version":  "1.1.25",
-                         "releasedAt":  "2026-11-29",
-                         "notes":  "Показ зависшего задания обновления и безопасное снятие: в менеджере и в разделе «Обновления» видно update-job.json, снять его можно только когда сервер уже работает на версии задания; действие пишется в журнал и аудит. Служба больше не подменяет свой работающий exe при установке — новый ставится при следующем запуске.",
-                         "file":  "Triada-1.1.25.zip",
-                         "sizeBytes":  91556499,
-                         "sha256":  "BA6B50EECB3E715376C2AAFF02C45A9FE936E94D94A37BBE29D6B50E07F568CE",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.25/Triada-1.1.25.zip"
                      }
                  ]
 }

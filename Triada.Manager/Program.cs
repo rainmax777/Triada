@@ -18,11 +18,34 @@ internal static class Program
             return;
         }
 
+        // проверка здоровья для скриптов и CI: 0 — сервер отвечает, 1 — нет
+        if (args.Any(a => string.Equals(a, "--health", StringComparison.OrdinalIgnoreCase)))
+        {
+            var cfg = ConfigData.Load();
+            var health = ServerControl.CheckHealthAsync(cfg.Port).GetAwaiter().GetResult();
+            if (health.Ok)
+                Console.WriteLine($"ok version={health.Version} running={health.Running} pid={health.Pid} port={cfg.Port}");
+            else
+                Console.Error.WriteLine($"failed port={cfg.Port}: {health.Detail}");
+            Environment.ExitCode = health.Ok ? 0 : 1;
+            return;
+        }
+
+        // пути видны в manager.log: какая папка данных, настроек и релизов выбрана
+        LogPaths();
+
         // сервер обновлений: слушает только 127.0.0.1, наружу его публикует Tailscale Funnel
         if (args.Any(a => string.Equals(a, "--releases", StringComparison.OrdinalIgnoreCase)))
         {
-            ReleaseServerRuntime.AutoStart(force: true);
-            Thread.Sleep(Timeout.Infinite);
+            if (ReleaseServerRuntime.AutoStart(force: true))
+            {
+                Thread.Sleep(Timeout.Infinite);
+            }
+            else
+            {
+                Console.Error.WriteLine("Release server failed to start: " + ReleaseServerRuntime.Error);
+                Environment.ExitCode = 1;
+            }
             return;
         }
         // сервер обновлений поднимает только служба (и режим --releases выше):
@@ -69,6 +92,24 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new MainForm());
         ApplyPendingManagerOnExit();
+    }
+
+    /// <summary>
+    /// Записывает в manager.log пути, с которыми работает этот процесс. По строке
+    /// видно, какую папку данных и каталог релизов видит служба.
+    /// </summary>
+    private static void LogPaths()
+    {
+        try
+        {
+            var settings = ManagerSettings.Load();
+            ManagerLog.Write($"paths: app={AppPaths.Dir} data={AppPaths.DataDir} " +
+                $"settings={AppPaths.SettingsFile} releases={ReleaseCatalog.Dir(settings.ReleasesDir)}");
+        }
+        catch (Exception ex)
+        {
+            ManagerLog.Write("paths: " + ex.Message);
+        }
     }
 
     /// <summary>

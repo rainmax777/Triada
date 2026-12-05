@@ -12,7 +12,8 @@ call "%~dp0config.cmd"
 if not defined TRIADA_PORT set "TRIADA_PORT=5080"
 if not defined TRIADA_OWNER_LOGIN set "TRIADA_OWNER_LOGIN=owner"
 
-if not exist "%~dp0data" mkdir "%~dp0data"
+rem Папка данных: заранее заданная TRIADA_DATA_DIR или <папка>\data (сервер создаст её сам).
+if not defined TRIADA_DATA_DIR set "TRIADA_DATA_DIR=%~dp0data"
 
 rem Owner password is created once and travels with the folder.
 set "TRIADA_PW_FILE=%~dp0owner-password.txt"
@@ -38,7 +39,6 @@ if defined COMPUTERNAME set "TRIADA_ALLOWED_HOSTS=!TRIADA_ALLOWED_HOSTS!;%COMPUT
 if defined TRIADA_EXTERNAL_HOST set "TRIADA_ALLOWED_HOSTS=!TRIADA_ALLOWED_HOSTS!;%TRIADA_EXTERNAL_HOST%"
 
 set "ASPNETCORE_ENVIRONMENT=Production"
-set "TRIADA_DATA_DIR=%~dp0data"
 set "TRIADA_SEED=none"
 set "TRIADA_URLS=http://127.0.0.1:%TRIADA_PORT%"
 set "TRIADA_TRUST_PROXY=1"

@@ -1,0 +1,28 @@
+name: Check tools and feed
+
+on:
+  push:
+    branches: [main, releases]
+  pull_request:
+
+jobs:
+  tools:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Tool scripts
+        shell: pwsh
+        run: ./tools/tests/run-tests.ps1
+
+  feed:
+    if: github.ref == 'refs/heads/releases'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Release feed
+        shell: pwsh
+        run: ./tools/verify-feed.ps1 -Path ./feed.json

@@ -13,7 +13,7 @@ internal static class ReleaseCatalog
 {
     public const string CatalogFileName = "releases.json";
 
-    /// <summary>Каталог релизов по умолчанию: data/releases, вне папки сборки.</summary>
+    /// <summary>Каталог релизов по умолчанию: <папка данных>/releases (TRIADA_DATA_DIR).</summary>
     public static string DefaultDir => Path.Combine(AppPaths.DataDir, "releases");
 
     private static bool _legacyChecked;

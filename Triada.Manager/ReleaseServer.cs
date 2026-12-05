@@ -45,13 +45,17 @@ internal static class ReleaseServerRuntime
             : $"http://127.0.0.1:{port}/releases";
     }
 
-    /// <summary>Запуск сервера обновлений. Вызывается только службой (и режимом --releases).</summary>
-    public static void AutoStart(bool force = false)
+    /// <summary>
+    /// Запуск сервера обновлений. Вызывается службой (и режимом --releases).
+    /// false - сервер не запущен: режим --releases выходит с кодом 1, а не висит
+    /// молча, когда порт занят другим экземпляром.
+    /// </summary>
+    public static bool AutoStart(bool force = false)
     {
         try
         {
             var settings = ManagerSettings.Load();
-            if (!settings.ReleasesEnabled && !force) return;
+            if (!settings.ReleasesEnabled && !force) return false;
             if (string.IsNullOrWhiteSpace(settings.ReleasesToken))
             {
                 settings.ReleasesToken = NewToken();
@@ -62,11 +66,16 @@ internal static class ReleaseServerRuntime
                 ? DefaultPublicUrl(settings.ReleasesPort)
                 : settings.ReleasesPublicUrl.Trim();
             if (!Bind(settings.ReleasesPort, settings.ReleasesToken, root, url))
+            {
                 ManagerLog.Write("releases: не удалось запустить сервер: " + Error);
+                return false;
+            }
+            return true;
         }
         catch (Exception ex)
         {
             ManagerLog.Write("releases: autostart " + ex.Message);
+            return false;
         }
     }
 
@@ -171,10 +180,21 @@ internal static class ReleaseServerRuntime
         }
     }
 
+    private static int _active;
+
     private static void Handle(TcpClient client)
     {
+        var active = Interlocked.Increment(ref _active);
         try
         {
+            // Сервер локальный (за прокси): больше 32 одновременных соединений
+            // не нужно, а медленный клиент не должен занимать очередь целиком.
+            if (active > 32)
+            {
+                RejectBusy(client);
+                return;
+            }
+
             using (client)
             {
                 client.ReceiveTimeout = 15000;
@@ -212,6 +232,23 @@ internal static class ReleaseServerRuntime
         {
             ManagerLog.Write("releases: " + ex.Message);
         }
+        finally
+        {
+            Interlocked.Decrement(ref _active);
+        }
+    }
+
+    private static void RejectBusy(TcpClient client)
+    {
+        try
+        {
+            using (client)
+            {
+                client.SendTimeout = 5000;
+                Send(client.GetStream(), 503, "text/plain; charset=utf-8", Text("Сервер занят"), "GET");
+            }
+        }
+        catch { }
     }
 
     private static void Route(NetworkStream stream, string method, string path,
@@ -240,8 +277,10 @@ internal static class ReleaseServerRuntime
             {
                 ok = true,
                 name = "Triada",
+                version = typeof(ReleaseServerRuntime).Assembly.GetName().Version?.ToString(3) ?? "0.0.0",
                 latest = feed.Latest,
                 count = feed.Releases.Count,
+                dir = root,
                 time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
             }, method);
             return;
@@ -370,6 +409,7 @@ internal static class ReleaseServerRuntime
             404 => "Not Found",
             405 => "Method Not Allowed",
             429 => "Too Many Requests",
+            503 => "Service Unavailable",
             _ => "Error"
         }).Append("\r\n");
         sb.Append("Content-Type: ").Append(contentType).Append("\r\n");
@@ -377,6 +417,10 @@ internal static class ReleaseServerRuntime
         sb.Append("Cache-Control: ").Append(cache).Append("\r\n");
         sb.Append("X-Content-Type-Options: nosniff\r\n");
         sb.Append("Referrer-Policy: no-referrer\r\n");
+        sb.Append("X-Frame-Options: DENY\r\n");
+        sb.Append("Cross-Origin-Resource-Policy: same-origin\r\n");
+        sb.Append("X-Robots-Tag: noindex\r\n");
+        sb.Append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\r\n");
         if (disposition is not null) sb.Append("Content-Disposition: ").Append(disposition).Append("\r\n");
         if (allow is not null) sb.Append("Allow: ").Append(allow).Append("\r\n");
         sb.Append("Connection: close\r\n\r\n");

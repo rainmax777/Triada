@@ -35,9 +35,9 @@ internal static class UpdateApplier
     private static readonly JsonSerializerOptions WriteJson =
         new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    public static string DataDir => Path.Combine(AppPaths.Dir, "data");
-    private static string RootDir => Path.Combine(DataDir, "updates");
-    private static string JobPath => Path.Combine(DataDir, "update-job.json");
+    // то же место, где задание сохранил сервер: <папка данных>\update-job.json
+    private static string RootDir => Path.Combine(AppPaths.DataDir, "updates");
+    private static string JobPath => Path.Combine(AppPaths.DataDir, "update-job.json");
     private static string StampDir(string stamp) => Path.Combine(RootDir, stamp);
 
     /// <summary>Забирает задание, созданное сервером (файл удаляется после завершения).</summary>
@@ -80,12 +80,12 @@ internal static class UpdateApplier
                 outcome = UpdateApply.Rollback(
                     Path.Combine(dir, "backup", "app"),
                     Path.Combine(dir, "backup", "db", "triada.db"),
-                    AppPaths.Dir, DataDir, job.Stamp, out error);
+                    AppPaths.Dir, AppPaths.DataDir, job.Stamp, out error);
             }
             else
             {
                 Log(job, "копирую новую сборку");
-                outcome = UpdateApply.Install(Path.Combine(dir, "pkg"), AppPaths.Dir, DataDir, dir,
+                outcome = UpdateApply.Install(Path.Combine(dir, "pkg"), AppPaths.Dir, AppPaths.DataDir, dir,
                     job.Stamp, out error, out restored, message => Log(job, message));
             }
 

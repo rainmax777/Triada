@@ -16,7 +16,16 @@ $Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $Dist = Join-Path $Root "dist"
 $RelDir = Join-Path $Dist "releases"
 $Prod = Join-Path $Dist "Triada-prod"
-$CatalogDir = Join-Path $Prod "data\releases"
+. (Join-Path $PSScriptRoot "lib\triada.ps1")
+$DataDir = Resolve-TriadaDataDir $Prod
+# Fail fast: a data folder set by TRIADA_DATA_DIR must exist; only the default
+# <prod>\data may be created. Otherwise the catalog would land in the wrong place.
+$configuredData = Get-TriadaMachineDataDir
+if (-not $configuredData) { $configuredData = $env:TRIADA_DATA_DIR }
+if ($configuredData -and -not (Test-Path -LiteralPath $DataDir)) {
+    throw "Data folder from TRIADA_DATA_DIR not found: $DataDir"
+}
+$CatalogDir = Join-Path $DataDir "releases"
 $FilesDir = Join-Path $CatalogDir "files"
 $CatalogPath = Join-Path $CatalogDir "releases.json"
 $Zip = Join-Path $RelDir ("Triada-" + $Version + ".zip")
@@ -135,6 +144,19 @@ if (-not $SkipLocal) {
     $cat.generatedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     Write-JsonFile $CatalogPath $cat
     Write-Host ("  local: " + $entries.Count + " releases in " + $CatalogPath + ", latest " + $cat.latest)
+
+    # The catalog must describe real files: the release server trusts it.
+    $integrity = Test-TriadaCatalog $CatalogDir
+    if ($integrity.Missing.Count -gt 0) {
+        Write-Warning ("Local catalog has missing files: " + ($integrity.Missing -join ", "))
+    }
+    if ($integrity.Mismatched.Count -gt 0) {
+        throw ("Local catalog has wrong size or checksum: " + ($integrity.Mismatched -join ", "))
+    }
+    if ($integrity.Orphans.Count -gt 0) {
+        Write-Warning ("Local catalog has archives not listed in releases.json: " + ($integrity.Orphans -join ", "))
+    }
+    Write-Host ("  local: data folder " + $DataDir)
 }
 
 # ---------------------------------------------------------------- GitHub

@@ -19,7 +19,15 @@ internal static class AppPaths
     public static string SettingsFile => Path.Combine(Dir, "manager.settings.json");
     public static string StopFlag => Path.Combine(Dir, "stop.flag");
     public static string TunnelOffFlag => Path.Combine(Dir, "tunnel.off");
-    public static string DataDir => Path.Combine(Dir, "data");
+    /// <summary>Папка данных: TRIADA_DATA_DIR (уровень компьютера) или <папка приложения>\data.</summary>
+    public static string DataDir
+    {
+        get
+        {
+            var dir = Environment.GetEnvironmentVariable("TRIADA_DATA_DIR")?.Trim();
+            return string.IsNullOrEmpty(dir) ? Path.Combine(Dir, "data") : Path.GetFullPath(dir);
+        }
+    }
     public static string ManagerExe => Path.Combine(Dir, "Triada.Manager.exe");
 }
 
@@ -196,14 +204,19 @@ internal sealed class ManagerSettings
     public int ReleasesPort { get; set; } = 5081;
     public string ReleasesPublicUrl { get; set; } = "";
     public string ReleasesToken { get; set; } = "";
-    public string ReleasesDir { get; set; } = "data\releases";
+    /// <summary>Пусто — <папка данных>\releases; иначе путь от папки приложения.</summary>
+    public string ReleasesDir { get; set; } = "";
 
     public static ManagerSettings Load()
     {
         try
         {
-            if (File.Exists(AppPaths.SettingsFile))
-                return JsonSerializer.Deserialize<ManagerSettings>(File.ReadAllText(AppPaths.SettingsFile)) ?? new();
+            if (!File.Exists(AppPaths.SettingsFile)) return new();
+            var settings = JsonSerializer.Deserialize<ManagerSettings>(File.ReadAllText(AppPaths.SettingsFile)) ?? new();
+            // прежнее значение «data\releases» привязано к папке сборки: пусто — <папка данных>\releases
+            var dir = (settings.ReleasesDir ?? "").Trim().Replace('/', '\\');
+            if (dir.Equals("data\\releases", StringComparison.OrdinalIgnoreCase)) settings.ReleasesDir = "";
+            return settings;
         }
         catch { }
         return new();
@@ -215,6 +228,39 @@ internal sealed class ManagerSettings
         {
             File.WriteAllText(AppPaths.SettingsFile,
                 JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            // в файле лежит ключ сервера обновлений: читать его могут только
+            // SYSTEM, администраторы и пользователь, который работает с менеджером
+            Secrets.Protect(AppPaths.SettingsFile);
+        }
+        catch { }
+    }
+}
+
+/// <summary>
+/// Доступ к файлу с ключом сервера обновлений. Пользователь, который сейчас
+/// работает с менеджером, сохраняет доступ, чтобы окно не теряло настройки;
+/// остальные пользователи машины файл прочитать не могут.
+/// </summary>
+internal static class Secrets
+{
+    public static void Protect(string path)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows() || !File.Exists(path)) return;
+            var args = new List<string>
+            {
+                path, "/inheritance:r",
+                "/grant:r", "*S-1-5-18:(F)",     // SYSTEM
+                "/grant:r", "*S-1-5-32-544:(F)" // Administrators
+            };
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (user is not null && user.Value is not ("S-1-5-18" or "S-1-5-32-544"))
+            {
+                args.Add("/grant:r");
+                args.Add($"*{user.Value}:(F)");
+            }
+            ProcessRunner.Run("icacls.exe", args, 5000);
         }
         catch { }
     }

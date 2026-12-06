@@ -170,11 +170,56 @@ public static class Api
     /// <summary>Свободный текст с персональными данными (адрес, медицинская заметка).</summary>
     public static string MaskText(string? value) => string.IsNullOrWhiteSpace(value) ? "" : "•••";
 
-    /// <summary>Скрывает телефон и email в строке ответа для режима разработчика.</summary>
+    /// <summary>
+    /// Скрывает контакты человека в ответе разработчику: телефон, email и
+    /// телефоны родителей, которые приходят строкой «Имя · телефон; …».
+    /// </summary>
     public static void MaskContacts(Dictionary<string, object?> row)
     {
-        if (row.ContainsKey("phone")) row["phone"] = MaskPhone(Convert.ToString(row["phone"]));
-        if (row.ContainsKey("email")) row["email"] = MaskEmail(Convert.ToString(row["email"]));
+        foreach (var key in row.Keys.ToList())
+        {
+            if (key.EndsWith("phone", StringComparison.OrdinalIgnoreCase))
+                row[key] = MaskPhone(Convert.ToString(row[key]));
+            else if (key.EndsWith("email", StringComparison.OrdinalIgnoreCase))
+                row[key] = MaskEmail(Convert.ToString(row[key]));
+            else if (key == "parents")
+                row[key] = MaskParentList(Convert.ToString(row[key]));
+        }
+    }
+
+    /// <summary>Список «Имя · телефон; …»: телефоны родителей тоже скрываются.</summary>
+    public static string MaskParentList(string? value)
+    {
+        var items = (value ?? "").Split("; ", StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < items.Length; i++)
+        {
+            var cut = items[i].LastIndexOf(" · ", StringComparison.Ordinal);
+            if (cut > 0) items[i] = items[i][..(cut + 3)] + MaskPhone(items[i][(cut + 3)..]);
+        }
+        return string.Join("; ", items);
+    }
+
+    /// <summary>Контакты и данные ученика: адрес и медицинская заметка.</summary>
+    public static void MaskPersonal(Dictionary<string, object?> row)
+    {
+        MaskContacts(row);
+        foreach (var key in new[] { "address", "medical_note" })
+            if (row.ContainsKey(key)) row[key] = MaskText(Convert.ToString(row[key]));
+    }
+
+    /// <summary>Строка ответа: у разработчика из неё убираются контакты.</summary>
+    public static Dictionary<string, object?> MaskFor(CurrentUser user, Dictionary<string, object?> row)
+    {
+        if (user.IsDeveloper) MaskContacts(row);
+        return row;
+    }
+
+    /// <summary>Строки ответа: у разработчика из них убираются контакты.</summary>
+    public static List<Dictionary<string, object?>> MaskFor(CurrentUser user,
+        List<Dictionary<string, object?>> rows)
+    {
+        if (user.IsDeveloper) foreach (var row in rows) MaskContacts(row);
+        return rows;
     }
 }
 

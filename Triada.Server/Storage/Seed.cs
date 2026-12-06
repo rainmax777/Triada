@@ -19,21 +19,22 @@ public static class Seed
 
         var login = Db.Env("TRIADA_OWNER_LOGIN", "owner").Trim().ToLowerInvariant();
         var pass = Db.Env("TRIADA_OWNER_PASSWORD", "triada2026");
+        var byDefault = pass == "triada2026";
         var name = Db.Env("TRIADA_OWNER_NAME", "Владелец школы");
         var (hash, salt) = AuthService.HashPassword(pass);
         c.Insert("users", new Dictionary<string, object?>
         {
             ["role"] = "owner", ["full_name"] = name, ["login"] = login,
             ["password_hash"] = hash, ["password_salt"] = salt,
-            ["active"] = 1, ["created_at"] = Db.Now()
+            ["active"] = 1, ["created_at"] = Db.Now(),
+            // пароль по умолчанию опубликован в README: первый вход — его смена
+            ["must_change_password"] = byDefault ? 1 : 0
         });
 
         Console.WriteLine();
         Console.WriteLine($"  Создан владелец: логин «{login}».");
-        if (pass == "triada2026")
-            Console.WriteLine("  ВНИМАНИЕ: пароль по умолчанию triada2026 — смените его после первого входа!");
-        else
-            Console.WriteLine("  Пароль задан переменной TRIADA_OWNER_PASSWORD.");
+        // о пароле по умолчанию предупредит ForceDefaultChange: сообщение одно
+        if (!byDefault) Console.WriteLine("  Пароль задан переменной TRIADA_OWNER_PASSWORD.");
         Console.WriteLine();
     }
 
@@ -48,6 +49,7 @@ public static class Seed
 
         var login = Db.Env("TRIADA_ADMIN_LOGIN", "admin").Trim().ToLowerInvariant();
         var pass = Db.Env("TRIADA_ADMIN_PASSWORD", "admin2026");
+        var byDefault = pass == "admin2026";
         var name = Db.Env("TRIADA_ADMIN_NAME", "Администратор школы");
         if (c.Long("SELECT COUNT(*) FROM users WHERE lower(login)=lower(@l)", ("@l", login)) > 0)
         {
@@ -60,45 +62,92 @@ public static class Seed
         {
             ["role"] = "admin", ["full_name"] = name, ["login"] = login,
             ["password_hash"] = hash, ["password_salt"] = salt,
-            ["active"] = 1, ["note"] = "Администратор школы", ["created_at"] = Db.Now()
+            ["active"] = 1, ["note"] = "Администратор школы", ["created_at"] = Db.Now(),
+            // пароль по умолчанию опубликован в README: первый вход — его смена
+            ["must_change_password"] = byDefault ? 1 : 0
         });
 
         Console.WriteLine();
         Console.WriteLine($"  Создан администратор: логин «{login}».");
-        if (pass == "admin2026")
-            Console.WriteLine("  ВНИМАНИЕ: пароль по умолчанию admin2026 — смените его после первого входа!");
-        else
-            Console.WriteLine("  Пароль администратора задан переменной TRIADA_ADMIN_PASSWORD.");
+        // о пароле по умолчанию предупредит ForceDefaultChange: сообщение одно
+        if (!byDefault) Console.WriteLine("  Пароль администратора задан переменной TRIADA_ADMIN_PASSWORD.");
         Console.WriteLine();
+    }
+
+    /// <summary>
+    /// Владелец и администратор с опубликованным паролем по умолчанию обязаны
+    /// сменить его при первом входе; сам пароль в журнал не печатается.
+    /// </summary>
+    public static void ForceDefaultChange(SqliteConnection c)
+    {
+        WarnDefault(c, "owner", "triada2026", "владельца");
+        WarnDefault(c, "admin", "admin2026", "администратора");
+    }
+
+    /// <summary>Предупреждение «пароль по умолчанию» — без самого пароля, в консоль и журнал.</summary>
+    private static void WarnDefault(SqliteConnection c, string role, string known, string who)
+    {
+        if (!RequiresDefaultChange(c, role, known)) return;
+        Console.WriteLine();
+        Console.WriteLine($"  ВНИМАНИЕ: у {who} пароль по умолчанию — при первом входе он обязан его сменить.");
+        Console.WriteLine();
+    }
+
+    /// <summary>
+    /// Стоит ли у учётки ещё пароль по умолчанию: вход тогда требует смены.
+    /// Возвращает true, если пароль совпал, и ставит пометку смены.
+    /// </summary>
+    private static bool RequiresDefaultChange(SqliteConnection c, string role, string known)
+    {
+        var row = c.Row("SELECT id, password_hash, password_salt FROM users WHERE role=@r ORDER BY id LIMIT 1",
+            ("@r", role));
+        if (row is null || !AuthService.Verify(known,
+                (string)row["password_hash"]!, (string)row["password_salt"]!)) return false;
+        if (c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", row["id"])) == 0)
+            c.Exec("UPDATE users SET must_change_password=1 WHERE id=@id", ("@id", row["id"]));
+        return true;
     }
 
     /// <summary>
     /// Учётная запись разработчика: просмотр интерфейсов без права изменения
     /// школьных данных. Создаётся на уже заполненной базе, если её ещё нет.
+    /// Одноразовый пароль кладётся в файл папки данных, а не в консоль: вывод
+    /// сервера попадает в manager.log, и пароль оказался бы в журнале.
     /// </summary>
-    public static void EnsureDeveloper(SqliteConnection c)
+    public static void EnsureDeveloper(SqliteConnection c, string dataDir)
     {
+        var file = Path.Combine(dataDir, "developer-password.txt");
         // пароль «developer2026» известен всем: если он ещё стоит, вход требует смены
-        var weak = c.Row("SELECT id, password_hash, password_salt FROM users WHERE role='developer' ORDER BY id LIMIT 1");
-        if (weak is not null && AuthService.Verify("developer2026",
-                (string)weak["password_hash"]!, (string)weak["password_salt"]!))
-        {
-            c.Exec("UPDATE users SET must_change_password=1 WHERE id=@id", ("@id", weak["id"]));
-            Console.WriteLine();
-            Console.WriteLine("  ВНИМАНИЕ: у разработчика пароль по умолчанию — при входе он обязан его сменить.");
-            Console.WriteLine();
-        }
+        WarnDefault(c, "developer", "developer2026", "разработчика");
 
-        if (c.Long("SELECT COUNT(*) FROM users WHERE role='developer'") > 0) return;
+        var existing = c.Row("SELECT must_change_password FROM users WHERE role='developer' ORDER BY id LIMIT 1");
+        if (existing is not null)
+        {
+            // временный пароль уже сменён: файл с ним больше не нужен
+            if ((long)existing["must_change_password"]! == 0) TryDelete(file);
+            return;
+        }
+        // файл остался от удалённой учётки: его пароль больше никому не подходит
+        TryDelete(file);
 
         var login = Db.Env("TRIADA_DEVELOPER_LOGIN", "developer").Trim().ToLowerInvariant();
         var configured = Db.Env("TRIADA_DEVELOPER_PASSWORD", "").Trim();
-        // без заданного пароля создаём случайный и показываем его один раз в консоли
+        // без заданного пароля создаём случайный и записываем его в отдельный файл
         var pass = configured.Length > 0 ? configured : GeneratedPassword();
         var name = Db.Env("TRIADA_DEVELOPER_NAME", "Разработчик");
         if (c.Long("SELECT COUNT(*) FROM users WHERE lower(login)=lower(@l)", ("@l", login)) > 0)
         {
             Console.WriteLine($"  Разработчик не создан: логин «{login}» уже занят другим пользователем.");
+            return;
+        }
+
+        // пароль без ограниченного доступа не сохраняем: тогда нужен TRIADA_DEVELOPER_PASSWORD
+        if (configured.Length == 0 && !WritePasswordFile(file, login, pass))
+        {
+            Console.WriteLine();
+            Console.WriteLine("  Разработчик не создан: не удалось сохранить одноразовый пароль в отдельном файле.");
+            Console.WriteLine("  Задайте TRIADA_DEVELOPER_PASSWORD и перезапустите сервер.");
+            Console.WriteLine();
             return;
         }
 
@@ -114,13 +163,91 @@ public static class Seed
         Console.WriteLine();
         Console.WriteLine($"  Создан разработчик: логин «{login}».");
         if (configured.Length == 0)
-            Console.WriteLine($"  Одноразовый пароль: {pass} — смените его после первого входа!");
+        {
+            Console.WriteLine($"  Одноразовый пароль записан в файл {file} (файл закрыт от общего доступа).");
+            Console.WriteLine("  Смените его при первом входе — файл удалится при следующем запуске.");
+        }
         else
             Console.WriteLine("  Пароль разработчика задан переменной TRIADA_DEVELOPER_PASSWORD и требует смены.");
         Console.WriteLine();
     }
 
-    /// <summary>Случайный пароль без похожих букв: печатается один раз при создании.</summary>
+    /// <summary>Одноразовый пароль в файле папки данных: в консоль и журнал не попадает.</summary>
+    private static bool WritePasswordFile(string path, string login, string password)
+    {
+        var text = $"Логин: {login}{Environment.NewLine}" +
+                   $"Одноразовый пароль: {password}{Environment.NewLine}" +
+                   $"Смените пароль при первом входе — файл удалится при следующем запуске.{Environment.NewLine}";
+        try
+        {
+            // на Unix файл сразу создаётся закрытым, без короткого окна с общим доступом
+            var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(path, options))
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(text));
+
+            if (!OperatingSystem.IsWindows() || Protect(path)) return true;
+            TryDelete(path);
+            return false;
+        }
+        catch
+        {
+            TryDelete(path);
+            return false;
+        }
+    }
+
+    /// <summary>Удаление файла с паролем — лучшая попытка: он больше не нужен.</summary>
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
+
+    /// <summary>
+    /// Доступ к файлу с паролем: SYSTEM, администраторы и текущий пользователь.
+    /// Только Windows: на Unix файл создаётся закрытым сразу.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool Protect(string path)
+    {
+        try
+        {
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            var args = new List<string>
+            {
+                path, "/inheritance:r",
+                "/grant:r", "*S-1-5-18:(F)",     // SYSTEM
+                "/grant:r", "*S-1-5-32-544:(F)"  // Администраторы
+            };
+            if (user is not null && user.Value is not ("S-1-5-18" or "S-1-5-32-544"))
+            {
+                args.Add("/grant:r");
+                args.Add($"*{user.Value}:(F)");
+            }
+            var info = new System.Diagnostics.ProcessStartInfo("icacls.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var arg in args) info.ArgumentList.Add(arg);
+            using var p = System.Diagnostics.Process.Start(info);
+            if (p is null || !p.WaitForExit(5000))
+            {
+                try { p?.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Случайный пароль без похожих букв: записывается в файл при создании.</summary>
     private static string GeneratedPassword()
     {
         const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";

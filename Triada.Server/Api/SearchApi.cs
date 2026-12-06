@@ -92,11 +92,9 @@ public static class SearchApi
 
             // телефоны и почта в выдаче разработчика скрыты
             if (user.IsDeveloper)
-            {
-                foreach (var r in students) Api.MaskContacts(r);
-                foreach (var r in parents.OfType<Dictionary<string, object?>>()) Api.MaskContacts(r);
-                foreach (var r in trainers.OfType<Dictionary<string, object?>>()) Api.MaskContacts(r);
-            }
+                foreach (var r in students.Concat(parents).Concat(trainers)
+                             .OfType<Dictionary<string, object?>>())
+                    Api.MaskContacts(r);
             return Api.Ok(new { students, parents, trainers });
         });
 
@@ -116,12 +114,7 @@ public static class SearchApi
                 WHERE u.id=@id
                 """, ("@id", id));
             if (student is null) return Api.Fail("Ученик не найден", 404);
-            if (user.IsDeveloper)
-            {
-                Api.MaskContacts(student);
-                student["address"] = Api.MaskText(Convert.ToString(student["address"]));
-                student["medical_note"] = Api.MaskText(Convert.ToString(student["medical_note"]));
-            }
+            if (user.IsDeveloper) Api.MaskPersonal(student);
 
             var groups = c.Rows("""
                 SELECT g.id, g.name, d.name AS direction_name

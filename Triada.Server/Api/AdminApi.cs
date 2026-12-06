@@ -124,7 +124,9 @@ public static class AdminApi
             if (user.IsAdmin && role is not ("student" or "parent"))
                 return Api.Fail("Администратор может просматривать только учеников и родителей", 403);
             using var c = db.Open();
-            var sql = """
+            // телефон разработчику не ищется: в поиске по школе он тоже выключен
+            var phoneMatch = user.IsDeveloper ? "" : " OR u.phone LIKE @like";
+            var sql = $"""
                 SELECT u.id, u.role, u.full_name, u.login, u.phone, u.email, u.active, u.note, u.created_at,
                        s.birth_date, s.status AS student_status, s.address, s.source, s.trial_date, s.medical_note,
                        s.location_id, loc.name AS location_name,
@@ -150,7 +152,7 @@ public static class AdminApi
                 WHERE (@role='' OR u.role=@role
                        -- преподаватель с доступом администратора остаётся в списке преподавателей
                        OR (@role='trainer' AND t.user_id IS NOT NULL))
-                  AND (@q='' OR u.full_name LIKE @like OR u.login LIKE @like OR u.phone LIKE @like)
+                  AND (@q='' OR u.full_name LIKE @like OR u.login LIKE @like{phoneMatch})
                 """;
             var args = new List<(string Name, object? Value)>
             {
@@ -164,8 +166,8 @@ public static class AdminApi
             // порядок не зависит от роли: строка не перескакивает после выдачи доступа
             sql += " ORDER BY u.full_name COLLATE ru, u.id";
             var rows = c.Rows(sql, args.ToArray());
-            // разработчику данные видны и без телефонов с почтой: он только читает
-            if (user.IsDeveloper) foreach (var row in rows) Api.MaskContacts(row);
+            // разработчику данные видны без контактов, адреса и медицинской заметки
+            if (user.IsDeveloper) foreach (var row in rows) Api.MaskPersonal(row);
             return Api.Ok(rows);
         });
 
@@ -528,7 +530,7 @@ public static class AdminApi
                 sql += AdminScope.LocationFilter(user, c, "scope_row.location_id", "annLoc", args);
             sql += $" ORDER BY {res.OrderBy} LIMIT {res.Limit}";
 
-            return Api.Ok(c.Rows(sql, args.ToArray()));
+            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
         });
 
         app.MapPost("/api/admin/res/{resource}", async (HttpContext ctx, Db db, string resource) =>

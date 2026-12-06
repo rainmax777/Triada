@@ -79,7 +79,7 @@ public static class AuthApi
             var user = ctx.RequireSession();
             var body = await Api.Body(ctx);
             using var c = db.Open();
-            var token = ctx.Request.Cookies[AuthService.CookieName];
+            var token = ctx.Request.Cookies[AuthService.CookieName] ?? "";
             var error = ChangeOwnPassword(c, user, body.Str("current"), body.Str("next"), token);
             return error is null ? Api.Ok(new { ok = true }) : Api.Fail(error);
         }).AllowDeveloperWrite();
@@ -87,7 +87,7 @@ public static class AuthApi
 
     /// <summary>Смена своего пароля; снимает признак временного пароля. null — успех.</summary>
     public static string? ChangeOwnPassword(SqliteConnection c, CurrentUser user, string current, string next,
-        string? keepToken = null)
+        string keepToken)
     {
         if (next.Length < 6) return "Новый пароль должен быть не короче 6 символов";
         if (next.Length > 256) return "Пароль слишком длинный";
@@ -105,13 +105,9 @@ public static class AuthApi
         c.Exec("UPDATE users SET password_hash=@h, password_salt=@s, must_change_password=0 WHERE id=@id",
             ("@h", hash), ("@s", salt), ("@id", id));
         // смена пароля закрывает остальные входы: текущее устройство остаётся в системе
-        if (!string.IsNullOrEmpty(keepToken))
-            c.Exec("DELETE FROM sessions WHERE user_id=@id AND token<>@t",
-                ("@id", id), ("@t", keepToken));
-        else
-            c.Exec("DELETE FROM sessions WHERE user_id=@id", ("@id", id));
-        Audit.Write(c, id, "password_change", "user", id,
-            string.IsNullOrEmpty(keepToken) ? "все сеансы закрыты" : "остальные сеансы закрыты");
+        c.Exec("DELETE FROM sessions WHERE user_id=@id AND token<>@t",
+            ("@id", id), ("@t", keepToken));
+        Audit.Write(c, id, "password_change", "user", id, "остальные сеансы закрыты");
         return null;
     }
 }

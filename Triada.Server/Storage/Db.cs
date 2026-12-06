@@ -63,7 +63,8 @@ public sealed class Db
         if (Env("TRIADA_SEED", "demo") != "none") Seed.Apply(c);
         Seed.EnsureOwner(c);
         Seed.EnsureAdmin(c);
-        Seed.EnsureDeveloper(c);
+        Seed.ForceDefaultChange(c);
+        Seed.EnsureDeveloper(c, dir);
     }
 
     private static string ResolveDataDir(IWebHostEnvironment env)

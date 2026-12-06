@@ -75,6 +75,11 @@ public static class MetaApi
                 """, scopeArgs.ToArray());
             var parents = c.Rows($"SELECT id, full_name, phone, email FROM users u WHERE u.role='parent' AND u.active=1{parentWhere} ORDER BY u.full_name COLLATE ru", scopeArgs.ToArray());
 
+            // контакты пользователей в режиме разработчика скрыты
+            Api.MaskFor(user, trainers);
+            Api.MaskFor(user, students);
+            Api.MaskFor(user, parents);
+
             return Api.Ok(new
             {
                 school,

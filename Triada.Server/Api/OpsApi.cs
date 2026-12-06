@@ -78,9 +78,9 @@ public static class OpsApi
         // ---------- лист ожидания ----------
         app.MapGet("/api/ops/waitlist", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner", "admin");
+            var user = ctx.Require("owner", "admin");
             using var c = db.Open();
-            return Api.Ok(c.Rows("""
+            return Api.Ok(Api.MaskFor(user, c.Rows("""
                 SELECT w.*, u.full_name AS student_name, u.phone AS student_phone,
                        g.name AS group_name, g.capacity,
                        (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=g.id AND e.active=1) AS enrolled,
@@ -90,7 +90,7 @@ public static class OpsApi
                 JOIN groups g ON g.id=w.group_id
                 LEFT JOIN locations l ON l.id=g.location_id
                 ORDER BY CASE w.status WHEN 'waiting' THEN 0 WHEN 'offered' THEN 1 ELSE 2 END, w.id
-                """));
+                """)));
         });
 
         app.MapPost("/api/ops/waitlist", async (HttpContext ctx, Db db) =>
@@ -171,9 +171,9 @@ public static class OpsApi
         // ---------- воронка пробных ----------
         app.MapGet("/api/ops/trials", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner", "admin");
+            var user = ctx.Require("owner", "admin");
             using var c = db.Open();
-            var items = c.Rows("""
+            var items = Api.MaskFor(user, c.Rows("""
                 SELECT t.*, d.name AS direction_name, d.color AS direction_color,
                        l.name AS location_name, u.full_name AS student_name
                 FROM trials t
@@ -182,7 +182,7 @@ public static class OpsApi
                 LEFT JOIN users u ON u.id=t.student_id
                 ORDER BY CASE t.status WHEN 'new' THEN 0 WHEN 'scheduled' THEN 1 WHEN 'attended' THEN 2 ELSE 3 END,
                          t.scheduled_at DESC, t.id DESC
-                """);
+                """));
             var funnel = new[] { "new", "scheduled", "attended", "converted", "declined" }
                 .Select(s => new
                 {

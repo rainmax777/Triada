@@ -154,7 +154,7 @@ public static class FinanceApi
             };
             sql += AdminScope.StudentFilter(user, c, "s.student_id", "sub", args);
             sql += " ORDER BY s.starts_on DESC, s.id DESC LIMIT 500";
-            return Api.Ok(c.Rows(sql, args.ToArray()));
+            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
         });
 
         app.MapPost("/api/admin/subscriptions", async (HttpContext ctx, Db db) =>
@@ -321,7 +321,7 @@ public static class FinanceApi
                 """;
             sql += AdminScope.StudentFilter(user, c, "pr.student_id", "req", args);
             sql += " ORDER BY pr.created_at DESC LIMIT 200";
-            return Api.Ok(c.Rows(sql, args.ToArray()));
+            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
         });
 
         app.MapPost("/api/admin/requests/{id:long}/confirm", async (HttpContext ctx, Db db, long id) =>
@@ -430,7 +430,7 @@ public static class FinanceApi
         {
             var user = ctx.Require("owner", "admin");
             using var c = db.Open();
-            return Api.Ok(DashboardApi.Debtors(c, AdminScope.LocationIds(user, c)));
+            return Api.Ok(Api.MaskFor(user, DashboardApi.Debtors(c, AdminScope.LocationIds(user, c))));
         });
 
         app.MapGet("/api/admin/salary", (HttpContext ctx, Db db) =>

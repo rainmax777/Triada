@@ -53,6 +53,7 @@ public static class DashboardApi
                 var income = c.Num("SELECT COALESCE(SUM(amount),0) FROM payments WHERE paid_on LIKE @m", ("@m", month + "%"));
                 var expenses = c.Num("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE spent_on LIKE @m", ("@m", month + "%"));
                 var debtRows = Debtors(c);
+                Api.MaskFor(user, debtRows);
                 var debt = debtRows.Sum(r => Convert.ToDouble(r["total_debt"]));
                 var todayLessons = c.Rows("""
                     SELECT l.*, g.name AS group_name, d.color AS direction_color, u.full_name AS trainer_name,
@@ -142,6 +143,7 @@ public static class DashboardApi
                 .Select(r => Convert.ToInt64(r["student_id"])));
 
                         var children = studentIds.Select(id => StudentSummary(c, id)).ToList();
+            Api.MaskFor(user, children);
             var announcementsCount = c.Long("SELECT COUNT(*) FROM announcements WHERE audience IN ('all', @r)", ("@r", user.Role == "student" ? "students" : "parents"));
             Dictionary<string, object?>? closure = null;
             if (studentIds.Count > 0)

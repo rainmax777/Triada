@@ -38,12 +38,12 @@ public static class MeApi
         {
             var user = ctx.Require();
             using var c = db.Open();
-            if (user.IsStudent) return Api.Ok(new[] { DashboardApi.StudentSummary(c, user.Id) });
+            if (user.IsStudent) return Api.Ok(new[] { Api.MaskFor(user, DashboardApi.StudentSummary(c, user.Id)) });
             if (user.IsParent)
             {
                 var ids = c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", user.Id))
                     .Select(r => Convert.ToInt64(r["student_id"]));
-                return Api.Ok(ids.Select(id => DashboardApi.StudentSummary(c, id)).ToList());
+                return Api.Ok(ids.Select(id => Api.MaskFor(user, DashboardApi.StudentSummary(c, id))).ToList());
             }
             return Api.Ok(Array.Empty<object>());
         });
@@ -60,16 +60,6 @@ public static class MeApi
                 SELECT u.id, u.full_name, pl.relation FROM parent_links pl JOIN users u ON u.id=pl.student_id
                 WHERE pl.parent_id=@id ORDER BY u.full_name COLLATE ru
                 """, ("@id", id));
-            // разработчик открывает только чтение и не видит лишних персональных данных
-            if (user.IsDeveloper && id != user.RealId)
-            {
-                if (row is not null) Api.MaskContacts(row);
-                if (student is not null)
-                {
-                    student["address"] = Api.MaskText(Convert.ToString(student["address"]));
-                    student["medical_note"] = Api.MaskText(Convert.ToString(student["medical_note"]));
-                }
-            }
             return Api.Ok(new { user = row, student, children });
         });
 
@@ -84,7 +74,7 @@ public static class MeApi
                 ("@p", body.Str("phone")), ("@e", body.Str("email")), ("@id", id));
             Audit.Write(c, id, "profile_update", "user", id, "");
             return Api.Ok(new { ok = true });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapGet("/api/me/lessons", (HttpContext ctx, Db db) =>
         {

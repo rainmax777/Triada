@@ -11,6 +11,9 @@ db/*.db-wal
 *.db-shm
 *.db-wal
 
+# одноразовый пароль разработчика
+ developer-password.txt
+
 # локальные настройки и логи
 *.user
 *.suo

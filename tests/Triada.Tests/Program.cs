@@ -56,6 +56,8 @@ var tests = new (string Name, Action Body)[]
     ("Разработчик: временный пароль тоже требует смены", DeveloperTemporaryPassword),
     ("Разработчик: кабинет читается от выбранного пользователя", DeveloperViewKeepsRealId),
     ("Разработчик: выгрузки данных запрещены", DeveloperExportDenied),
+    ("Разработчик: контакты, адрес и мед. заметка скрыты", DeveloperMasking),
+    ("Пароли по умолчанию: первый вход требует смены", DefaultPasswordsForceChange),
     ("Разработчик: журнал просмотра без повторов", DeveloperViewAuditOnce),
     ("Пароль: смена закрывает остальные сессии", PasswordChangeEndsOtherSessions),
     ("Журнал обслуживания: записи переживают замену базы", MaintenanceAuditSurvivesDatabaseReplace),
@@ -448,12 +450,12 @@ static void TemporaryPasswordMustChange()
     Check.True(first.User!.MustChangePassword, "вход сообщает о необходимости смены");
     var user = first.User!;
 
-    Check.Same("Текущий пароль неверный", AuthApi.ChangeOwnPassword(c, user, "wrong", "newpass123"),
+    Check.Same("Текущий пароль неверный", AuthApi.ChangeOwnPassword(c, user, "wrong", "newpass123", ""),
         "неверный текущий пароль не даёт сменить");
     Check.Same("Новый пароль должен отличаться от текущего",
-        AuthApi.ChangeOwnPassword(c, user, "student2026", "student2026"),
+        AuthApi.ChangeOwnPassword(c, user, "student2026", "student2026", ""),
         "нельзя оставить временный пароль");
-    Check.Same(null, AuthApi.ChangeOwnPassword(c, user, "student2026", "newpass123"), "пароль сменён");
+    Check.Same(null, AuthApi.ChangeOwnPassword(c, user, "student2026", "newpass123", ""), "пароль сменён");
     Check.Same(0L, c.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", student)),
         "признак временного пароля снят");
 
@@ -1399,6 +1401,46 @@ static void DeveloperExportDenied()
 
     var owner = new CurrentUser(dev, "owner", "Владелец", "owner", "", "");
     Check.Same(dev, ContextWith(owner, t.Db).RequireExport("owner").Id, "владельцу выгрузка разрешена");
+}
+
+static void DefaultPasswordsForceChange()
+{
+    using var t = new TestDb();
+    var owner = Owner(t.Connection);
+    var admin = t.Connection.Long("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    Check.Same(1L, t.Connection.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", owner)),
+        "владелец с паролем по умолчанию обязан сменить его при входе");
+    Check.Same(1L, t.Connection.Long("SELECT must_change_password FROM users WHERE id=@id", ("@id", admin)),
+        "администратор с паролем по умолчанию обязан сменить его при входе");
+}
+
+static void DeveloperMasking()
+{
+    var developer = new CurrentUser(1, "owner", "Разработчик", "developer", "", "", 1, "developer");
+    var owner = new CurrentUser(1, "owner", "Владелец", "owner", "", "");
+    var row = new Dictionary<string, object?>
+    {
+        ["phone"] = "+7 (916) 200-33-44", ["email"] = "trainer@triada.local",
+        ["student_phone"] = "+7 916 555-66-77", ["address"] = "Москва",
+        ["medical_note"] = "аллергия", ["location_address"] = "Пушкино, Лесная 1",
+        ["parents"] = "Ольга Агеева · +7 (916) 777-88-99; Елена Волкова · "
+    };
+
+    Api.MaskFor(owner, row);
+    Check.Same("+7 (916) 200-33-44", row["phone"], "владельцу телефон виден");
+
+    Api.MaskFor(developer, row);
+    Check.Same("•••• 3344", row["phone"], "телефон преподавателя скрыт");
+    Check.Same("t•••@triada.local", row["email"], "email скрыт");
+    Check.Same("•••• 6677", row["student_phone"], "телефон ученика в списке скрыт");
+    // адрес и медицинская заметка скрываются только там, где это данные ученика
+    Check.Same("Москва", row["address"], "общий список адрес не трогает");
+    Api.MaskPersonal(row);
+    Check.Same("•••", row["address"], "адрес ученика скрыт");
+    Check.Same("•••", row["medical_note"], "медицинская заметка скрыта");
+    Check.Same("Пушкино, Лесная 1", row["location_address"], "адрес площадки остаётся");
+    Check.Same("Ольга Агеева · •••• 8899; Елена Волкова · ", row["parents"],
+        "телефоны родителей в списке скрыты");
 }
 
 static void DeveloperViewAuditOnce()

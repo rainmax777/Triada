@@ -68,12 +68,12 @@ public static class BackupApi
                 external_encrypted = status.ExternalEncrypted,
                 external_error = status.ExternalError
             });
-        });
+        }).AllowDeveloperWrite();
 
         // Скачивание внешней копии: зашифрованная расшифровывается на сервере для владельца.
         app.MapGet("/api/admin/backups/external/download", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             var name = ctx.Request.Query["name"].ToString();
             var dir = Db.Env("TRIADA_BACKUP_EXTERNAL_DIR", "");
             if (dir.Length == 0) return Api.Fail("Внешняя папка не настроена", 404);
@@ -101,7 +101,7 @@ public static class BackupApi
 
         app.MapGet("/api/admin/backups/download", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             var name = ctx.Request.Query["name"].ToString();
             var path = BackupStore.Find(db, name);
             if (path is null) return Api.Fail("Копия не найдена", 404);
@@ -176,7 +176,7 @@ public static class BackupApi
                 TryDelete(tempPath);
                 TryDelete(rawPath);
             }
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/backups/restore", async (HttpContext ctx, Db db,
             IHostApplicationLifetime lifetime, ILogger<BackupStoreMarker> logger) =>
@@ -198,7 +198,7 @@ public static class BackupApi
                 safety_file = result.safetyFile,
                 message = "Заявка создана. Сервер перезапускается; восстановление выполнится при запуске."
             });
-        });
+        }).AllowDeveloperWrite();
     }
 
     private static string BuildAlert(BackupStatus status)

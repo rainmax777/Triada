@@ -139,6 +139,8 @@ if (trustProxy) app.UseForwardedHeaders();
 
 app.Use(async (ctx, next) =>
 {
+    // адрес запроса попадёт в журнал действий: откуда пришло изменение
+    Audit.SetRequestIp(ctx.Connection.RemoteIpAddress?.ToString());
     var h = ctx.Response.Headers;
     h["X-Content-Type-Options"] = "nosniff";
     h["X-Frame-Options"] = "DENY";
@@ -204,14 +206,14 @@ app.Use(async (ctx, next) =>
 });
 
 // Режим разработчика: изменения школьных данных запрещены на сервере.
-// Разрешены только обращения об ошибках, вход/выход, смена пароля и обслуживание —
-// точный список маршрутов задан в Api.IsDeveloperWriteAllowed.
+// Разрешены только маршруты обслуживания, вход/выход, смена пароля и обращения
+// об ошибках — каждый помечен меткой DeveloperWrite на самом маршруте.
 app.Use(async (ctx, next) =>
 {
     if (ctx.Request.Method is "POST" or "PUT" or "PATCH" or "DELETE")
     {
         var user = ctx.User();
-        if (user?.IsDeveloper == true && !Api.IsDeveloperWriteAllowed(ctx.Request.Path))
+        if (user?.IsDeveloper == true && !Api.IsDeveloperWriteAllowed(ctx))
             throw new ApiException("Режим разработчика: сохранение данных запрещено", 403);
     }
     await next();

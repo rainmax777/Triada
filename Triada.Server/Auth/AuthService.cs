@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using Triada.Api;
 using Triada.Data;
 
 namespace Triada.Auth;
@@ -22,6 +23,20 @@ public sealed record CurrentUser(long Id, string Role, string Name, string Login
     public bool IsTrainer => Role == "trainer";
     public bool IsStudent => Role == "student";
     public bool IsParent => Role == "parent";
+
+    /// <summary>
+    /// Проверка роли с учётом иерархии: владелец включает права администратора
+    /// и преподавателя, администратор — права преподавателя. Обратное неверно:
+    /// администратор не получает доступ владельца (деньги, копии, настройки).
+    /// </summary>
+    public bool InRole(string role) => role switch
+    {
+        "developer" => IsDeveloper,
+        "owner" => IsOwner,
+        "admin" => IsOwner || IsAdmin,
+        "trainer" => IsOwner || IsAdmin || IsTrainer,
+        _ => Role == role
+    };
 }
 
 /// <summary>Пароли, сессии и проверка прав по cookie.</summary>
@@ -194,7 +209,10 @@ public sealed class AuthService
     {
         if (ctx.Items.TryGetValue("user", out var cached)) return cached as CurrentUser;
         var user = FromToken(ctx.Request.Cookies[CookieName]);
-        if (user?.IsDeveloper == true) user = ApplyDeveloperView(user, ctx);
+        if (user?.IsDeveloper == true)
+            user = ApplyDeveloperView(user, _db,
+                ctx.Request.Headers["X-Triada-View-User"].ToString(),
+                ctx.Request.Headers["X-Triada-View-Role"].ToString());
         ctx.Items["user"] = user;
         return user;
     }
@@ -202,37 +220,42 @@ public sealed class AuthService
     /// <summary>
     /// Разработчик может посмотреть интерфейс другой роли или конкретного
     /// пользователя. Он остаётся разработчиком (и не получает права на запись),
-    /// но чтение идёт от выбранного пользователя.
+    /// но чтение идёт от выбранного пользователя. Переключение на чужой кабинет
+    /// попадает в журнал не чаще раза в час: заголовки приходят на каждом запросе.
     /// </summary>
-    private CurrentUser ApplyDeveloperView(CurrentUser user, HttpContext ctx)
+    public static CurrentUser ApplyDeveloperView(CurrentUser user, Db db, string requestedUser,
+        string requestedRole)
     {
         // конкретный пользователь: X-Triada-View-User: <id>
-        var requestedUser = ctx.Request.Headers["X-Triada-View-User"].ToString().Trim();
-        if (long.TryParse(requestedUser, out var viewUserId) && viewUserId > 0)
+        if (long.TryParse(requestedUser.Trim(), out var viewUserId) && viewUserId > 0)
         {
-            using var uc = _db.Open();
+            using var uc = db.Open();
             var target = uc.Row("""
                 SELECT id, role FROM users
                 WHERE id=@id AND active=1 AND role IN ('owner','admin','trainer','student','parent')
                 """, ("@id", viewUserId));
             if (target is not null)
-                return user with
+            {
+                var viewed = user with
                 {
                     Id = Convert.ToInt64(target["id"]),
                     Role = (string)target["role"]!,
                     ActualId = user.RealId,
                     ActualRole = "developer"
                 };
+                if (viewed.Id != user.RealId) WriteViewAudit(db, user.RealId, viewed);
+                return viewed;
+            }
         }
 
-        var requested = ctx.Request.Headers["X-Triada-View-Role"].ToString().Trim().ToLowerInvariant();
+        var requested = requestedRole.Trim().ToLowerInvariant();
         var view = requested is "owner" or "admin" or "trainer" or "student" or "parent"
             ? requested
             : "owner";
         long targetId = user.RealId;
         if (view is "admin" or "trainer" or "student" or "parent")
         {
-            using var c = _db.Open();
+            using var c = db.Open();
             var sql = view switch
             {
                 "admin" => "SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY full_name COLLATE ru LIMIT 1",
@@ -243,7 +266,20 @@ public sealed class AuthService
             var found = c.Scalar(sql);
             if (found is not null) targetId = Convert.ToInt64(found);
         }
-        return user with { Id = targetId, Role = view, ActualId = user.RealId, ActualRole = "developer" };
+        var result = user with { Id = targetId, Role = view, ActualId = user.RealId, ActualRole = "developer" };
+        if (result.Id != user.RealId) WriteViewAudit(db, user.RealId, result);
+        return result;
+    }
+
+    /// <summary>Отметка «открыт чужой кабинет» в журнале: не чаще раза в час на пользователя.</summary>
+    private static void WriteViewAudit(Db db, long developerId, CurrentUser viewed)
+    {
+        using var c = db.Open();
+        var cut = DateTime.Now.AddHours(-1).ToString("yyyy-MM-dd HH:mm:ss");
+        if (c.Long("SELECT COUNT(*) FROM audit_log WHERE user_id=@u AND action='view_as' AND entity_id=@t AND at > @cut",
+                ("@u", developerId), ("@t", viewed.Id), ("@cut", cut)) > 0) return;
+        // IP добавит Audit.Write из текущего запроса
+        Audit.Write(c, developerId, "view_as", "user", viewed.Id, "кабинет: " + viewed.Role);
     }
 
     private static CurrentUser ToUser(SqliteConnection c, Dictionary<string, object?> row)

@@ -40,7 +40,7 @@ public static class PrivacyApi
         // Выгрузка всех персональных данных пользователя в JSON.
         app.MapGet("/api/admin/users/{id:long}/personal-export", (HttpContext ctx, Db db, long id) =>
         {
-            var user = ctx.Require("owner", "admin");
+            var user = ctx.RequireExport("owner", "admin");
             using var c = db.Open();
             var target = c.Row("SELECT id, role, full_name, login, phone, email, active, note, created_at, last_seen_at, last_ip FROM users WHERE id=@id",
                 ("@id", id));

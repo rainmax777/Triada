@@ -72,7 +72,7 @@ public static class ReleaseApi
             MaintenanceAuditStore.Write(dataDir, user.RealId, user.Name, user.Login,
                 "release_settings", "release", settings.FeedUrl);
             return Api.Ok(new { ok = true, settings = View(settings) });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/releases/check", async (HttpContext ctx, Db db,
             IWebHostEnvironment env, CancellationToken ct) =>
@@ -119,7 +119,7 @@ public static class ReleaseApi
                 items = Items(settings),
                 changelog = ReleaseChangelog.Text(feed)
             });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/releases/install", async (HttpContext ctx, Db db,
             IWebHostEnvironment env, IHostApplicationLifetime lifetime, CancellationToken ct) =>
@@ -161,7 +161,7 @@ public static class ReleaseApi
                 version = imported,
                 message = $"Сборка {imported} скачана и проверена. Копия сохранена, сервер переключается на новую версию…"
             });
-        });
+        }).AllowDeveloperWrite();
     }
 
     private static object View(ReleaseSettings s) => new

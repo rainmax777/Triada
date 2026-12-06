@@ -16,7 +16,7 @@ public static class SearchApi
         app.MapGet("/api/search", (HttpContext ctx, Db db) =>
         {
             var user = ctx.Require();
-            if (!user.IsOwner && !user.IsAdmin && !user.IsTrainer)
+            if (!user.IsDeveloper && !user.IsOwner && !user.IsAdmin && !user.IsTrainer)
                 return Api.Fail("Поиск доступен сотрудникам школы", 403);
             var q = ctx.Request.Query["q"].ToString().Trim();
             if (q.Length < 2) return Api.Ok(new { students = Array.Empty<object>(), parents = Array.Empty<object>(), trainers = Array.Empty<object>() });
@@ -24,6 +24,8 @@ public static class SearchApi
 
             using var c = db.Open();
             var like = "%" + q + "%";
+            // разработчик ищет кабинет по ФИО и логину: телефон — персональные данные
+            var phoneMatch = user.IsDeveloper ? "" : " OR u.phone LIKE @like";
 
             var studentArgs = new List<(string Name, object? Value)> { ("@like", like) };
             var studentWhere = "";
@@ -40,7 +42,7 @@ public static class SearchApi
                 FROM users u
                 JOIN students s ON s.user_id=u.id
                 LEFT JOIN locations l ON l.id=s.location_id
-                WHERE u.active=1 AND (u.full_name LIKE @like OR u.phone LIKE @like OR u.login LIKE @like)
+                WHERE u.active=1 AND (u.full_name LIKE @like OR u.login LIKE @like{phoneMatch})
                 {studentWhere}
                 ORDER BY u.full_name COLLATE ru LIMIT 8
                 """, studentArgs.ToArray());
@@ -57,7 +59,7 @@ public static class SearchApi
                              WHERE pl.parent_id=u.id) AS children
                     FROM users u
                     WHERE u.active=1 AND u.role='parent'
-                      AND (u.full_name LIKE @like OR u.phone LIKE @like OR u.login LIKE @like)
+                      AND (u.full_name LIKE @like OR u.login LIKE @like{phoneMatch})
                     {parentWhere}
                     ORDER BY u.full_name COLLATE ru LIMIT 8
                     """, parentArgs.ToArray()).Cast<object>().ToArray();
@@ -82,12 +84,19 @@ public static class SearchApi
                            (SELECT GROUP_CONCAT(g.name, ' · ') FROM groups g
                              WHERE g.active=1 AND (g.trainer_id=u.id OR instr(',' || g.trainer_ids || ',', ',' || u.id || ',') > 0)) AS groups
                     FROM users u JOIN trainers t ON t.user_id=u.id
-                    WHERE u.active=1 AND (u.full_name LIKE @like OR u.phone LIKE @like OR u.login LIKE @like)
+                    WHERE u.active=1 AND (u.full_name LIKE @like OR u.login LIKE @like{phoneMatch})
                     {trainerWhere}
                     ORDER BY u.full_name COLLATE ru LIMIT 8
                     """, trainerArgs.ToArray()).Cast<object>().ToArray();
             }
 
+            // телефоны и почта в выдаче разработчика скрыты
+            if (user.IsDeveloper)
+            {
+                foreach (var r in students) Api.MaskContacts(r);
+                foreach (var r in parents.OfType<Dictionary<string, object?>>()) Api.MaskContacts(r);
+                foreach (var r in trainers.OfType<Dictionary<string, object?>>()) Api.MaskContacts(r);
+            }
             return Api.Ok(new { students, parents, trainers });
         });
 
@@ -107,6 +116,12 @@ public static class SearchApi
                 WHERE u.id=@id
                 """, ("@id", id));
             if (student is null) return Api.Fail("Ученик не найден", 404);
+            if (user.IsDeveloper)
+            {
+                Api.MaskContacts(student);
+                student["address"] = Api.MaskText(Convert.ToString(student["address"]));
+                student["medical_note"] = Api.MaskText(Convert.ToString(student["medical_note"]));
+            }
 
             var groups = c.Rows("""
                 SELECT g.id, g.name, d.name AS direction_name
@@ -164,6 +179,7 @@ public static class SearchApi
 
     private static bool CanSeeStudent(CurrentUser user, SqliteConnection c, long studentId)
     {
+        if (user.IsDeveloper) return true;
         if (user.IsOwner) return true;
         if (user.IsAdmin) return AdminScope.CanAccessStudent(user, c, studentId);
         if (user.IsTrainer)

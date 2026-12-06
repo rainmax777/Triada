@@ -20,8 +20,9 @@ public static class Api
     public static CurrentUser Require(this HttpContext ctx, params string[] roles)
     {
         var user = RequireSession(ctx, roles);
-        // с временным паролем работать нельзя, пока пользователь его не сменил
-        if (user.MustChangePassword && !user.IsDeveloper)
+        // с временным паролем работать нельзя, пока пользователь его не сменил;
+        // исключения для разработчика нет — выданный ему пароль тоже временный
+        if (user.MustChangePassword)
             throw new ApiException("Сначала смените временный пароль", 403);
         return user;
     }
@@ -32,37 +33,42 @@ public static class Api
         var user = ctx.User();
         if (user is null) throw new ApiException("Нужно войти в систему", 401);
         if (user.IsDeveloper) return user;
-        if (roles.Length > 0 && !roles.Contains(user.Role)) throw new ApiException("Недостаточно прав", 403);
+        // Иерархия ролей задана в одном месте (CurrentUser.InRole): владелец может
+        // всё, администратор — то же, что преподаватель. Маршруты не должны
+        // перечислять роль администратора вручную — иначе один из них снова
+        // вернёт 403, как было в «Моих учениках».
+        if (roles.Length > 0 && !roles.Any(user.InRole)) throw new ApiException("Недостаточно прав", 403);
         return user;
     }
 
     /// <summary>
-    /// Маршруты обслуживания, на которые разработчику разрешена запись:
-    /// обновление и откат сборки, копии и восстановление базы.
-    /// Список точный — новый маршрут не получает разрешение автоматически.
-    /// Изменение школьных данных остаётся запрещённым.
+    /// Право разработчика на запись выдаётся не списком путей, а явной меткой на
+    /// самом маршруте: вход, обращения об ошибках, обновление и откат сборки,
+    /// копии и восстановление базы. Новый маршрут без метки для записи закрыт,
+    /// поэтому школьные данные и выгрузки остаются недоступны.
     /// </summary>
-    private static readonly HashSet<string> DeveloperMaintenance = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "/api/admin/update/upload",
-        "/api/admin/update/install",
-        "/api/admin/update/rollback",
-        "/api/admin/update/delete",
-        "/api/admin/releases/settings",
-        "/api/admin/releases/check",
-        "/api/admin/releases/install",
-        "/api/admin/backups/run",
-        "/api/admin/backups/upload",
-        "/api/admin/backups/restore"
-    };
+    public sealed class DeveloperWriteAttribute : Attribute { }
 
-    /// <summary>Можно ли разработчику писать по этому пути: ошибки, вход и обслуживание.</summary>
-    public static bool IsDeveloperWriteAllowed(PathString path)
-        => DeveloperMaintenance.Contains(path.Value ?? "")
-            || path.StartsWithSegments("/api/feedback")
-            || path == "/api/auth/password"
-            || path == "/api/auth/logout"
-            || path == "/api/auth/login";
+    /// <summary>Пометить маршрут обслуживания как доступный разработчику на запись.</summary>
+    public static TBuilder AllowDeveloperWrite<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+        => builder.WithMetadata(new DeveloperWriteAttribute());
+
+    /// <summary>Можно ли разработчику писать в выбранный маршрут.</summary>
+    public static bool IsDeveloperWriteAllowed(HttpContext ctx)
+        => ctx.GetEndpoint()?.Metadata.GetMetadata<DeveloperWriteAttribute>() is not null;
+
+    /// <summary>
+    /// Выгрузки базы, копий и Excel: разработчику они запрещены, даже когда он
+    /// читает школьные данные. Право выдаётся маршруту, а не роли.
+    /// </summary>
+    public static CurrentUser RequireExport(this HttpContext ctx, params string[] roles)
+    {
+        var user = RequireSession(ctx, roles);
+        if (user.IsDeveloper)
+            throw new ApiException("Режим разработчика: выгрузка данных запрещена", 403);
+        return user;
+    }
 
     public static async Task<Dictionary<string, JsonElement>> Body(HttpContext ctx)
     {
@@ -144,6 +150,32 @@ public static class Api
         JsonValueKind.String when long.TryParse(e.GetString(), out var p) && p > 0 => p,
         _ => null
     };
+
+    /// <summary>Телефон в режиме разработчика: видны только последние 4 цифры.</summary>
+    public static string MaskPhone(string? value)
+    {
+        var digits = new string((value ?? "").Where(char.IsDigit).ToArray());
+        if (digits.Length == 0) return "";
+        return "•••• " + (digits.Length > 4 ? digits[^4..] : digits);
+    }
+
+    /// <summary>Email в режиме разработчика: видно начало адреса и домен.</summary>
+    public static string MaskEmail(string? value)
+    {
+        var email = (value ?? "").Trim();
+        var at = email.IndexOf('@');
+        return at > 0 && at < email.Length - 1 ? email[0] + "•••" + email[at..] : "•••";
+    }
+
+    /// <summary>Свободный текст с персональными данными (адрес, медицинская заметка).</summary>
+    public static string MaskText(string? value) => string.IsNullOrWhiteSpace(value) ? "" : "•••";
+
+    /// <summary>Скрывает телефон и email в строке ответа для режима разработчика.</summary>
+    public static void MaskContacts(Dictionary<string, object?> row)
+    {
+        if (row.ContainsKey("phone")) row["phone"] = MaskPhone(Convert.ToString(row["phone"]));
+        if (row.ContainsKey("email")) row["email"] = MaskEmail(Convert.ToString(row["email"]));
+    }
 }
 
 public sealed class ApiException : Exception

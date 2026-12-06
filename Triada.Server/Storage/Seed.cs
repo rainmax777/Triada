@@ -78,10 +78,23 @@ public static class Seed
     /// </summary>
     public static void EnsureDeveloper(SqliteConnection c)
     {
+        // пароль «developer2026» известен всем: если он ещё стоит, вход требует смены
+        var weak = c.Row("SELECT id, password_hash, password_salt FROM users WHERE role='developer' ORDER BY id LIMIT 1");
+        if (weak is not null && AuthService.Verify("developer2026",
+                (string)weak["password_hash"]!, (string)weak["password_salt"]!))
+        {
+            c.Exec("UPDATE users SET must_change_password=1 WHERE id=@id", ("@id", weak["id"]));
+            Console.WriteLine();
+            Console.WriteLine("  ВНИМАНИЕ: у разработчика пароль по умолчанию — при входе он обязан его сменить.");
+            Console.WriteLine();
+        }
+
         if (c.Long("SELECT COUNT(*) FROM users WHERE role='developer'") > 0) return;
 
         var login = Db.Env("TRIADA_DEVELOPER_LOGIN", "developer").Trim().ToLowerInvariant();
-        var pass = Db.Env("TRIADA_DEVELOPER_PASSWORD", "developer2026");
+        var configured = Db.Env("TRIADA_DEVELOPER_PASSWORD", "").Trim();
+        // без заданного пароля создаём случайный и показываем его один раз в консоли
+        var pass = configured.Length > 0 ? configured : GeneratedPassword();
         var name = Db.Env("TRIADA_DEVELOPER_NAME", "Разработчик");
         if (c.Long("SELECT COUNT(*) FROM users WHERE lower(login)=lower(@l)", ("@l", login)) > 0)
         {
@@ -94,16 +107,27 @@ public static class Seed
         {
             ["role"] = "developer", ["full_name"] = name, ["login"] = login,
             ["password_hash"] = hash, ["password_salt"] = salt,
-            ["active"] = 1, ["note"] = "Только просмотр, без изменения данных", ["created_at"] = Db.Now()
+            ["active"] = 1, ["note"] = "Только просмотр, без изменения данных",
+            ["must_change_password"] = 1, ["created_at"] = Db.Now()
         });
 
         Console.WriteLine();
         Console.WriteLine($"  Создан разработчик: логин «{login}».");
-        if (pass == "developer2026")
-            Console.WriteLine("  ВНИМАНИЕ: пароль разработчика по умолчанию developer2026 — смените его после первого входа!");
+        if (configured.Length == 0)
+            Console.WriteLine($"  Одноразовый пароль: {pass} — смените его после первого входа!");
         else
-            Console.WriteLine("  Пароль разработчика задан переменной TRIADA_DEVELOPER_PASSWORD.");
+            Console.WriteLine("  Пароль разработчика задан переменной TRIADA_DEVELOPER_PASSWORD и требует смены.");
         Console.WriteLine();
+    }
+
+    /// <summary>Случайный пароль без похожих букв: печатается один раз при создании.</summary>
+    private static string GeneratedPassword()
+    {
+        const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+        var bytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
+        var chars = new char[bytes.Length];
+        for (var i = 0; i < bytes.Length; i++) chars[i] = alphabet[bytes[i] % alphabet.Length];
+        return new string(chars);
     }
 
     public static void Apply(SqliteConnection c)

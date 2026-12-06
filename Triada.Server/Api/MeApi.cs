@@ -52,12 +52,24 @@ public static class MeApi
         {
             var user = ctx.Require();
             using var c = db.Open();
-            var row = c.Row("SELECT id, role, full_name, login, phone, email, created_at FROM users WHERE id=@id", ("@id", user.Id));
-            var student = c.Row("SELECT * FROM students WHERE user_id=@id", ("@id", user.Id));
+            // в режиме просмотра разработчик всё равно читает свой профиль
+            var id = user.RealId;
+            var row = c.Row("SELECT id, role, full_name, login, phone, email, created_at FROM users WHERE id=@id", ("@id", id));
+            var student = c.Row("SELECT * FROM students WHERE user_id=@id", ("@id", id));
             var children = c.Rows("""
                 SELECT u.id, u.full_name, pl.relation FROM parent_links pl JOIN users u ON u.id=pl.student_id
                 WHERE pl.parent_id=@id ORDER BY u.full_name COLLATE ru
-                """, ("@id", user.Id));
+                """, ("@id", id));
+            // разработчик открывает только чтение и не видит лишних персональных данных
+            if (user.IsDeveloper && id != user.RealId)
+            {
+                if (row is not null) Api.MaskContacts(row);
+                if (student is not null)
+                {
+                    student["address"] = Api.MaskText(Convert.ToString(student["address"]));
+                    student["medical_note"] = Api.MaskText(Convert.ToString(student["medical_note"]));
+                }
+            }
             return Api.Ok(new { user = row, student, children });
         });
 
@@ -66,9 +78,11 @@ public static class MeApi
             var user = ctx.Require();
             var body = await Api.Body(ctx);
             using var c = db.Open();
+            // свои контакты, даже если открыт кабинет другого пользователя
+            var id = user.RealId;
             c.Exec("UPDATE users SET phone=@p, email=@e WHERE id=@id",
-                ("@p", body.Str("phone")), ("@e", body.Str("email")), ("@id", user.Id));
-            Audit.Write(c, user.Id, "profile_update", "user", user.Id, "");
+                ("@p", body.Str("phone")), ("@e", body.Str("email")), ("@id", id));
+            Audit.Write(c, id, "profile_update", "user", id, "");
             return Api.Ok(new { ok = true });
         });
 

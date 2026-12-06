@@ -45,7 +45,7 @@ public static class ExcelExport
     {
         app.MapGet("/api/admin/export/finance.xlsx", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             if (!TryPeriod(ctx.Request.Query["from"].ToString(), ctx.Request.Query["to"].ToString(),
                     out var from, out var to, out var error))
                 return Api.Fail(error!, 400);
@@ -59,7 +59,7 @@ public static class ExcelExport
 
         app.MapGet("/api/admin/export/database.xlsx", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             using var c = db.Open();
             var bytes = BuildSummary(c);
             return Results.File(bytes,

@@ -75,7 +75,7 @@ public static class FeedbackApi
                 ["created_at"] = Db.Now()
             });
             return Api.Ok(new { ok = true, id });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapGet("/api/feedback", (HttpContext ctx, Db db) =>
         {
@@ -158,7 +158,7 @@ public static class FeedbackApi
             if (changed == 0) return Api.Fail("Обращение не найдено", 404);
             Audit.Write(c, user.RealId, "bug_reply", "bug_report", id, "");
             return Api.Ok(new { ok = true });
-        });
+        }).AllowDeveloperWrite();
 
         // Отметка «решено» отдельно от ответа: ответ можно написать, но ещё проверять.
         app.MapPost("/api/feedback/{id:long}/resolve", async (HttpContext ctx, Db db, long id) =>
@@ -185,7 +185,7 @@ public static class FeedbackApi
                     """, ("@id", id));
             Audit.Write(c, user.RealId, resolved ? "bug_resolve" : "bug_reopen", "bug_report", id, "");
             return Api.Ok(new { ok = true, status = resolved ? "resolved" : "open" });
-        });
+        }).AllowDeveloperWrite();
 
         // Мягкое удаление: обращение уходит в корзину и может быть восстановлено.
         app.MapDelete("/api/feedback/{id:long}", (HttpContext ctx, Db db, long id) =>
@@ -204,7 +204,7 @@ public static class FeedbackApi
             if (changed == 0) return Api.Fail("Обращение уже удалено", 404);
             Audit.Write(c, user.RealId, "bug_delete", "bug_report", id, "");
             return Api.Ok(new { ok = true });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/feedback/{id:long}/restore", (HttpContext ctx, Db db, long id) =>
         {
@@ -222,7 +222,7 @@ public static class FeedbackApi
             if (changed == 0) return Api.Fail("Обращение не находится в корзине", 404);
             Audit.Write(c, user.RealId, "bug_restore", "bug_report", id, "");
             return Api.Ok(new { ok = true });
-        });
+        }).AllowDeveloperWrite();
 
         // Окончательное удаление вместе со скриншотом — только разработчик/владелец.
         app.MapDelete("/api/feedback/{id:long}/purge", (HttpContext ctx, Db db, long id) =>
@@ -238,7 +238,7 @@ public static class FeedbackApi
             Audit.Write(c, user.RealId, "bug_purge", "bug_report", id,
                 AuthService.Cut((string?)row["message"] ?? "", 120));
             return Api.Ok(new { ok = true });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapGet("/api/feedback/{id:long}/screenshot", (HttpContext ctx, Db db, long id) =>
         {

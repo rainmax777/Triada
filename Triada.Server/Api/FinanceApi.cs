@@ -456,7 +456,7 @@ public static class FinanceApi
         // ---------- экспорт CSV ----------
         app.MapGet("/api/admin/export", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             var type = ctx.Request.Query["type"].ToString();
             var from = ctx.Request.Query["from"].ToString();
             var to = ctx.Request.Query["to"].ToString();

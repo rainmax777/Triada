@@ -24,7 +24,7 @@ public static class ClosureApi
 
         app.MapGet("/api/admin/closures/export", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             using var c = db.Open();
             var rows = c.Rows("""
                 SELECT sc.*, loc.name AS location_name, u.full_name AS created_by_name

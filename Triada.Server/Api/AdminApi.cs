@@ -136,7 +136,7 @@ public static class AdminApi
                           WHERE al.user_id=u.id) AS location_ids,
                        (SELECT GROUP_CONCAT(u2.full_name, '; ') FROM parent_links pl JOIN users u2 ON u2.id=pl.parent_id
                           WHERE pl.student_id=u.id) AS parents,
-                       (SELECT GROUP_CONCAT(u2.id || ':' || u2.full_name, '; ') FROM parent_links pl JOIN users u2 ON u2.id=pl.student_id
+                       (SELECT GROUP_CONCAT(u2.full_name, '; ') FROM parent_links pl JOIN users u2 ON u2.id=pl.student_id
                           WHERE pl.parent_id=u.id) AS children,
                        (SELECT GROUP_CONCAT(g.name, '; ') FROM enrollments e JOIN groups g ON g.id=e.group_id
                           WHERE e.student_id=u.id AND e.active=1) AS groups,
@@ -163,7 +163,10 @@ public static class AdminApi
             }
             // порядок не зависит от роли: строка не перескакивает после выдачи доступа
             sql += " ORDER BY u.full_name COLLATE ru, u.id";
-            return Api.Ok(c.Rows(sql, args.ToArray()));
+            var rows = c.Rows(sql, args.ToArray());
+            // разработчику данные видны и без телефонов с почтой: он только читает
+            if (user.IsDeveloper) foreach (var row in rows) Api.MaskContacts(row);
+            return Api.Ok(rows);
         });
 
         app.MapPost("/api/admin/users", async (HttpContext ctx, Db db) =>
@@ -944,7 +947,7 @@ public static class AdminApi
 
         app.MapGet("/api/admin/backup", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            ctx.RequireExport("owner");
             var dir = Path.Combine(Path.GetTempPath(), "triada-backup");
             Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, $"triada-{DateTime.Now:yyyy-MM-dd-HHmm}.db");

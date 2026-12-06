@@ -70,7 +70,7 @@ public static class UpdateApi
                 files = item.HasPackage,
                 item
             });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/update/install", async (HttpContext ctx, Db db, IWebHostEnvironment env,
             IHostApplicationLifetime lifetime) =>
@@ -97,7 +97,7 @@ public static class UpdateApi
                 stamp,
                 message = "Сборка проверена, копия сохранена. Сервер переключается на новую версию…"
             });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/update/rollback", async (HttpContext ctx, Db db,
             IHostApplicationLifetime lifetime) =>
@@ -123,7 +123,7 @@ public static class UpdateApi
                 stamp,
                 message = "Откат запущен: сборка и база вернутся к сохранённой копии, сервер перезапускается…"
             });
-        });
+        }).AllowDeveloperWrite();
 
         app.MapPost("/api/admin/update/cancel", async (HttpContext ctx, Db db, IWebHostEnvironment env) =>
         {
@@ -171,7 +171,7 @@ public static class UpdateApi
             {
                 return Api.Fail("Не удалось удалить пакет: " + ex.Message);
             }
-        });
+        }).AllowDeveloperWrite();
 
         app.MapGet("/api/admin/update/log", (HttpContext ctx, Db db) =>
         {

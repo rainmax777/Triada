@@ -383,12 +383,14 @@ function renderShell() {
           <div><div class="brand-name">ТриадА</div><div class="brand-sub">личный кабинет</div></div>
         </div>
         ${dev ? `<div class="dev-panel">
-          <div class="dev-panel-title">Разработчик · просмотр данных</div>
+          <div class="dev-panel-title">Режим разработчика</div>
+          <div class="small muted" style="margin-bottom:6px">Только просмотр. Свой профиль — в «Пароль и профиль».</div>
           <label class="dev-panel-label">Интерфейс
             <select class="select" id="view-role">
               ${viewOptions.map(([value, label]) => `<option value="${value}"${value === state.user.role ? ' selected' : ''}>${label}</option>`).join('')}
             </select>
           </label>
+          <button class="btn btn-sm btn-block" data-act="dev-view" type="button" style="margin-top:6px">Выбрать кабинет</button>
         </div>` : ''}
         <nav class="nav">${navHtml}</nav>
         <div class="sidebar-foot">
@@ -409,7 +411,7 @@ function renderShell() {
           <button class="icon-btn burger" id="burger" type="button" aria-label="Меню">${icon('menu')}</button>
           <div class="title" id="page-title"></div>
           <div class="spacer"></div>
-          ${['owner', 'admin', 'trainer'].includes(state.user.role) ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
+          ${['owner', 'admin', 'trainer'].includes(state.user.role) || isDeveloper() ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
           <span class="badge" id="today-badge">${esc(fmtDateFull(todayISO()))}</span>
           <button class="icon-btn" data-act="profile" type="button" aria-label="Профиль">${avatar(state.user.name, 26)}</button>
         </header>
@@ -425,6 +427,7 @@ function renderShell() {
   });
   document.querySelectorAll('[data-act="profile"]').forEach((b) => b.addEventListener('click', openProfile));
   document.querySelectorAll('[data-act="search"]').forEach((b) => b.addEventListener('click', openSearch));
+  document.querySelectorAll('[data-act="dev-view"]').forEach((b) => b.addEventListener('click', openDeveloperMode));
   setupInstallButton();
   document.querySelectorAll('[data-act="bug"]').forEach((b) => b.addEventListener('click', openBugReport));
   document.querySelectorAll('[data-act="help"]').forEach((b) => b.addEventListener('click', openHelp));
@@ -508,19 +511,27 @@ function openHelp() {
 }
 
 /* ---------- профиль ---------- */
-function openProfile() {
+async function openProfile() {
+  // разработчик всегда видит и меняет свой профиль, даже в режиме просмотра
+  const dev = isDeveloper();
+  let me = state.user;
+  if (dev) {
+    const own = await api.get('/api/me/profile').then((r) => r.user).catch(() => null);
+    me = {
+      name: own?.full_name || '—', role: 'developer', login: own?.login || '—',
+      phone: own?.phone || '', email: own?.email || ''
+    };
+  }
   const m = openModal({
     title: 'Профиль и пароль',
     content: `
-      <div class="kv"><span class="k">ФИО</span><span>${esc(state.user.name)}</span></div>
-      <div class="kv"><span class="k">Роль</span><span>${esc(roleLabel(state.user.role))}</span></div>
-      <div class="kv"><span class="k">Логин</span><span class="mono">${esc(state.user.login)}</span></div>
-      ${isDeveloper() ? `<div class="section-title">Интерфейс пользователя</div>
-      <div id="dev-view-box"><div class="empty">Загрузка…</div></div>` : ''}
+      <div class="kv"><span class="k">ФИО</span><span>${esc(me.name)}</span></div>
+      <div class="kv"><span class="k">Роль</span><span>${esc(roleLabel(me.role))}</span></div>
+      <div class="kv"><span class="k">Логин</span><span class="mono">${esc(me.login)}</span></div>
       <div class="section-title">Контакты</div>
       <div class="form-row">
-        ${field({ name: 'phone', label: 'Телефон', value: state.user.phone || '' })}
-        ${field({ name: 'email', label: 'Email', type: 'email', value: state.user.email || '' })}
+        ${field({ name: 'phone', label: 'Телефон', value: me.phone || '' })}
+        ${field({ name: 'email', label: 'Email', type: 'email', value: me.email || '' })}
       </div>
       <button class="btn" data-act="save-contacts" type="button">Сохранить контакты</button>
       <div class="section-title">Смена пароля</div>
@@ -531,14 +542,13 @@ function openProfile() {
       <button class="btn" data-act="change-password" type="button">Сменить пароль</button>`
   });
   const root = m.root;
-  const devBox = root.querySelector('#dev-view-box');
-  if (devBox) mountDeveloperView(devBox);
   root.querySelector('[data-act="save-contacts"]').onclick = async () => {
     const v = formValues(root);
     try {
       await api.put('/api/me/profile', { phone: v.phone, email: v.email });
-      state.user.phone = v.phone;
-      state.user.email = v.email;
+      me.phone = v.phone;
+      me.email = v.email;
+      if (!dev) { state.user.phone = v.phone; state.user.email = v.email; }
       toast('Контакты сохранены', 'good');
     } catch (e) { toast(e.message, 'bad'); }
   };
@@ -550,6 +560,19 @@ function openProfile() {
       m.close();
     } catch (e) { toast(e.message, 'bad'); }
   };
+}
+
+/* Режим разработчика: выбор кабинета отдельно от своего профиля. */
+function openDeveloperMode() {
+  const m = openModal({
+    title: 'Режим разработчика',
+    content: `
+      <p class="small muted">Школьные данные открываются только для чтения. Свой профиль и пароль меняются в разделе «Пароль и профиль».</p>
+      <div id="dev-view-box"><div class="empty">Загрузка…</div></div>`,
+    footer: '<button class="btn btn-primary" data-act="close" type="button">Понятно</button>'
+  });
+  mountDeveloperView(m.root.querySelector('#dev-view-box'));
+  m.root.querySelector('[data-act="close"]').onclick = () => m.close();
 }
 
 /* Переключение на интерфейс конкретного пользователя (режим разработчика). */

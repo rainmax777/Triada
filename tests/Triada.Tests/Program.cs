@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Triada.Api;
 using Triada.Auth;
@@ -17,6 +18,7 @@ Environment.SetEnvironmentVariable("TRIADA_BACKUP_KEY", null);
 
 var tests = new (string Name, Action Body)[]
 {
+    ("Права: иерархия владелец → администратор → преподаватель", RoleHierarchy),
     ("Скидки: итоговая цена и допустимые проценты", DiscountMath),
     ("Абонемент: цена со скидкой, сроки и остаток занятий", SubscriptionPriceAndTerm),
     ("Абонемент: оплата при оформлении и закрытие счёта", SubscriptionPaymentAndInvoice),
@@ -51,6 +53,11 @@ var tests = new (string Name, Action Body)[]
     ("Обновления: .pending с другой сборкой применяется при остановке процесса", UpdateManagerPendingDifferentBuild),
     ("Обновления: зависшее задание снимается только на своей версии", UpdateStaleJobCancel),
     ("Права разработчика: обслуживание разрешено, школьные данные — нет", DeveloperWriteAllowlist),
+    ("Разработчик: временный пароль тоже требует смены", DeveloperTemporaryPassword),
+    ("Разработчик: кабинет читается от выбранного пользователя", DeveloperViewKeepsRealId),
+    ("Разработчик: выгрузки данных запрещены", DeveloperExportDenied),
+    ("Разработчик: журнал просмотра без повторов", DeveloperViewAuditOnce),
+    ("Пароль: смена закрывает остальные сессии", PasswordChangeEndsOtherSessions),
     ("Журнал обслуживания: записи переживают замену базы", MaintenanceAuditSurvivesDatabaseReplace),
     ("Мониторинг: время работы ПК, загрузка ЦП и память машины", MachineStatsSnapshot),
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
@@ -94,6 +101,27 @@ if (failed > 0)
 return 0;
 
 // ======================= тесты =======================
+
+static void RoleHierarchy()
+{
+    var owner = new CurrentUser(1, "owner", "Владелец", "owner", "", "");
+    var admin = new CurrentUser(2, "admin", "Администратор", "admin", "", "");
+    var trainer = new CurrentUser(3, "trainer", "Преподаватель", "trainer", "", "");
+    var parent = new CurrentUser(4, "parent", "Родитель", "parent", "", "");
+
+    Check.True(owner.InRole("owner") && owner.InRole("admin") && owner.InRole("trainer"),
+        "владелец включает все роли");
+    Check.True(admin.InRole("admin") && admin.InRole("trainer"),
+        "администратор включает преподавателя");
+    Check.True(!admin.InRole("owner"),
+        "администратор не получает права владельца");
+    Check.True(trainer.InRole("trainer"), "преподаватель — своя роль");
+    Check.True(!trainer.InRole("admin") && !trainer.InRole("owner"),
+        "преподаватель не получает чужих прав");
+    Check.True(parent.InRole("parent") && !parent.InRole("trainer"),
+        "родитель остаётся родителем");
+    Check.True(!parent.InRole("student"), "родитель не становится учеником");
+}
 
 static void DiscountMath()
 {
@@ -1301,25 +1329,119 @@ static void UpdateResultVersionRepair()
 
 static void DeveloperWriteAllowlist()
 {
-    foreach (var path in new[]
+    static HttpContext WithEndpoint(params object[] metadata)
     {
-        "/api/admin/update/upload", "/api/admin/update/install", "/api/admin/update/rollback",
-        "/api/admin/update/delete", "/api/admin/backups/run", "/api/admin/backups/upload",
-        "/api/admin/backups/restore",
-        "/api/feedback", "/api/feedback/12/reply",
-        "/api/auth/password", "/api/auth/logout", "/api/auth/login"
-    })
-        Check.True(Api.IsDeveloperWriteAllowed(new PathString(path)), "разрешено: " + path);
+        var ctx = new DefaultHttpContext();
+        ctx.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(metadata), "test"));
+        return ctx;
+    }
 
-    // школьные данные и похожие по названию пути не должны попадать под исключение
-    foreach (var path in new[]
+    Check.True(Api.IsDeveloperWriteAllowed(WithEndpoint(new Api.DeveloperWriteAttribute())),
+        "маршрут обслуживания разрешён по метке");
+    Check.True(!Api.IsDeveloperWriteAllowed(new DefaultHttpContext()),
+        "без метки запись разработчику запрещена");
+    Check.True(!Api.IsDeveloperWriteAllowed(WithEndpoint("post")),
+        "чужая метка разрешения не выдаёт");
+}
+
+static HttpContext ContextWith(CurrentUser user, Db db)
+{
+    var ctx = new DefaultHttpContext();
+    ctx.Items["user"] = user;
+    var services = new ServiceCollection();
+    services.AddSingleton(new AuthService(db));
+    ctx.RequestServices = services.BuildServiceProvider();
+    return ctx;
+}
+
+static void DeveloperTemporaryPassword()
+{
+    using var t = new TestDb();
+    var dev = AddUser(t.Connection, "developer", "Разработчик");
+    var user = new CurrentUser(dev, "developer", "Разработчик", "developer", "", "", dev, "developer",
+        MustChangePassword: true);
+
+    var ex = Check.Throws<ApiException>(() => ContextWith(user, t.Db).Require(),
+        "разработчику с временным паролем нельзя работать");
+    Check.Same(403, ex.Status, "ответ 403");
+
+    var changed = user with { MustChangePassword = false };
+    Check.Same(dev, ContextWith(changed, t.Db).Require().RealId, "после смены пароля работа открыта");
+}
+
+static void DeveloperViewKeepsRealId()
+{
+    using var t = new TestDb();
+    var dev = AddUser(t.Connection, "developer", "Разработчик");
+    var student = AddStudent(t.Connection, "Ученик Кабинетный");
+    var developer = new CurrentUser(dev, "developer", "Разработчик", "developer", "", "", dev, "developer");
+
+    var viewed = AuthService.ApplyDeveloperView(developer, t.Db, student.ToString(), "");
+    Check.True(viewed.IsDeveloper, "режим разработчика сохраняется");
+    Check.Same(dev, viewed.RealId, "свои действия остаются на RealId");
+    Check.Same(student, viewed.Id, "данные читаются от выбранного ученика");
+    Check.Same("student", viewed.Role, "роль выбранного ученика");
+
+    var roleView = AuthService.ApplyDeveloperView(developer, t.Db, "", "student");
+    Check.Same(student, roleView.Id, "интерфейс ученика открывается на первом ученике");
+    Check.Same(dev, roleView.RealId, "свой RealId сохраняется и в просмотре роли");
+}
+
+static void DeveloperExportDenied()
+{
+    using var t = new TestDb();
+    var dev = AddUser(t.Connection, "developer", "Разработчик");
+    var developer = new CurrentUser(dev, "developer", "Разработчик", "developer", "", "", dev, "developer");
+
+    var ex = Check.Throws<ApiException>(() => ContextWith(developer, t.Db).RequireExport("owner"),
+        "выгрузка данных для разработчика запрещена");
+    Check.Same(403, ex.Status, "ответ 403");
+
+    var owner = new CurrentUser(dev, "owner", "Владелец", "owner", "", "");
+    Check.Same(dev, ContextWith(owner, t.Db).RequireExport("owner").Id, "владельцу выгрузка разрешена");
+}
+
+static void DeveloperViewAuditOnce()
+{
+    using var t = new TestDb();
+    var dev = AddUser(t.Connection, "developer", "Разработчик");
+    var student = AddStudent(t.Connection, "Ученик Журнальный");
+    var developer = new CurrentUser(dev, "developer", "Разработчик", "developer", "", "", dev, "developer");
+
+    AuthService.ApplyDeveloperView(developer, t.Db, student.ToString(), "");
+    AuthService.ApplyDeveloperView(developer, t.Db, student.ToString(), "");
+    Check.Same(1L, t.Connection.Long(
+        "SELECT COUNT(*) FROM audit_log WHERE user_id=@u AND action='view_as' AND entity_id=@t",
+        ("@u", dev), ("@t", student)), "переключение на кабинет записано один раз");
+
+    var own = AuthService.ApplyDeveloperView(developer, t.Db, dev.ToString(), "");
+    Check.Same(dev, own.Id, "свой кабинет открывается без подмены");
+    Check.Same(0L, t.Connection.Long(
+        "SELECT COUNT(*) FROM audit_log WHERE user_id=@u AND action='view_as' AND entity_id=@u",
+        ("@u", dev)), "свой кабинет в журнал просмотра не пишется");
+}
+
+static void PasswordChangeEndsOtherSessions()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var (hash, salt) = AuthService.HashPassword("oldpass123");
+    var id = c.Insert("users", new Dictionary<string, object?>
     {
-        "/api/admin/users", "/api/admin/settings", "/api/admin/lessons/generate",
-        "/api/admin/backup", "/api/admin/backups", "/api/admin/backups/run/extra",
-        "/api/admin/update", "/api/admin/update/log", "/api/admin/update/installx",
-        "/api/ops/import/lessons", "/api/ops/waitlist", "/api/me/profile"
-    })
-        Check.True(!Api.IsDeveloperWriteAllowed(new PathString(path)), "запрещено: " + path);
+        ["role"] = "trainer", ["full_name"] = "Преподаватель Сессионный",
+        ["login"] = "test_" + Guid.NewGuid().ToString("N")[..10],
+        ["password_hash"] = hash, ["password_salt"] = salt, ["active"] = 1,
+        ["created_at"] = Db.Now()
+    });
+    var current = AddSession(c, id, "127.0.0.1");
+    var other = AddSession(c, id, "127.0.0.1");
+    var user = new CurrentUser(id, "trainer", "Преподаватель Сессионный", "login", "", "");
+
+    Check.Same(null, AuthApi.ChangeOwnPassword(c, user, "oldpass123", "newpass123", current), "пароль сменён");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", current)),
+        "текущая сессия остаётся");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM sessions WHERE token=@t", ("@t", other)),
+        "остальные сессии закрыты");
 }
 
 static void MaintenanceAuditSurvivesDatabaseReplace()

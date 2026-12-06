@@ -8,14 +8,18 @@ public static class TrainerApi
     {
         app.MapGet("/api/trainer/lessons", (HttpContext ctx, Db db) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             var from = ctx.Request.Query["from"].ToString();
             var to = ctx.Request.Query["to"].ToString();
             if (from.Length == 0) from = DateTime.Today.AddMonths(-2).ToString("yyyy-MM-dd");
             if (to.Length == 0) to = DateTime.Today.AddMonths(1).ToString("yyyy-MM-dd");
 
             using var c = db.Open();
-            var trainerFilter = user.IsOwner && long.TryParse(ctx.Request.Query["trainerId"], out var tid) ? tid : user.Id;
+            long trainerFilter;
+            if ((user.IsOwner || user.IsAdmin) && long.TryParse(ctx.Request.Query["trainerId"], out var tid))
+                trainerFilter = tid;
+            else
+                trainerFilter = user.Id;
             var rows = c.Rows("""
                 SELECT l.*, g.name AS group_name, d.name AS direction_name, d.color AS direction_color,
                        COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
@@ -43,9 +47,9 @@ public static class TrainerApi
 
         app.MapGet("/api/trainer/lessons/{id:long}", (HttpContext ctx, Db db, long id) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             using var c = db.Open();
-            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner);
+            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner || user.IsAdmin);
             var lesson = c.Row("""
                 SELECT l.*, g.name AS group_name, g.capacity, d.name AS direction_name, d.color AS direction_color,
                        COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
@@ -89,15 +93,16 @@ public static class TrainerApi
                 WHERE a.lesson_id=@id AND u.id NOT IN (
                     SELECT student_id FROM enrollments WHERE group_id=@g AND active=1)
                 """, ("@id", id), ("@g", lesson["group_id"] ?? 0));
+            Api.MaskFor(user, students);
             return Api.Ok(new { lesson, students });
         });
 
         app.MapPost("/api/trainer/lessons/{id:long}/attendance", async (HttpContext ctx, Db db, long id) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             var body = await Api.Body(ctx);
             using var c = db.Open();
-            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner);
+            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner || user.IsAdmin);
 
             if (!body.TryGetValue("marks", out var marksEl) || marksEl.ValueKind != System.Text.Json.JsonValueKind.Array)
                 return Api.Fail("Нужен список отметок");
@@ -129,10 +134,10 @@ public static class TrainerApi
 
         app.MapPut("/api/trainer/lessons/{id:long}", async (HttpContext ctx, Db db, long id) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             var body = await Api.Body(ctx);
             using var c = db.Open();
-            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner);
+            AttendanceService.EnsureLessonOwned(c, id, user.Id, user.IsOwner || user.IsAdmin);
             var sets = new Dictionary<string, object?>();
             if (body.ContainsKey("topic")) sets["topic"] = body.Str("topic");
             if (body.ContainsKey("note")) sets["note"] = body.Str("note");
@@ -150,8 +155,13 @@ public static class TrainerApi
 
         app.MapGet("/api/trainer/students", (HttpContext ctx, Db db) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             using var c = db.Open();
+            long trainerId;
+            if ((user.IsOwner || user.IsAdmin) && long.TryParse(ctx.Request.Query["trainerId"], out var tid))
+                trainerId = tid;
+            else
+                trainerId = user.Id;
             var rows = c.Rows("""
                 SELECT u.id, u.full_name, u.phone, u.active,
                        GROUP_CONCAT(DISTINCT g.name) AS groups,
@@ -169,15 +179,20 @@ public static class TrainerApi
                 JOIN groups g ON g.id=e.group_id AND (g.trainer_id=@t OR instr(',' || g.trainer_ids || ',', ',' || @t || ',') > 0)
                 LEFT JOIN directions d ON d.id=g.direction_id
                 GROUP BY u.id ORDER BY u.full_name COLLATE ru
-                """, ("@t", user.IsOwner && long.TryParse(ctx.Request.Query["trainerId"], out var tid) ? tid : user.Id));
+                """, ("@t", trainerId));
+            Api.MaskFor(user, rows);
             return Api.Ok(rows);
         });
 
         app.MapGet("/api/trainer/groups", (HttpContext ctx, Db db) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             using var c = db.Open();
-            var trainerId = user.IsOwner && long.TryParse(ctx.Request.Query["trainerId"], out var tid) ? tid : user.Id;
+            long trainerId;
+            if ((user.IsOwner || user.IsAdmin) && long.TryParse(ctx.Request.Query["trainerId"], out var tid))
+                trainerId = tid;
+            else
+                trainerId = user.Id;
             return Api.Ok(c.Rows("""
                 SELECT g.*, d.name AS direction_name, d.color AS direction_color, l.name AS location_name,
                        (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=g.id AND e.active=1) AS students_count
@@ -188,11 +203,15 @@ public static class TrainerApi
 
         app.MapGet("/api/trainer/salary", (HttpContext ctx, Db db) =>
         {
-            var user = ctx.Require("trainer", "owner");
+            var user = ctx.Require("trainer", "owner", "admin");
             var month = ctx.Request.Query["month"].ToString();
             if (month.Length == 0) month = DateTime.Now.ToString("yyyy-MM");
             using var c = db.Open();
-            var trainerId = user.IsOwner && long.TryParse(ctx.Request.Query["trainerId"], out var tid) ? tid : user.Id;
+            long trainerId;
+            if ((user.IsOwner || user.IsAdmin) && long.TryParse(ctx.Request.Query["trainerId"], out var tid))
+                trainerId = tid;
+            else
+                trainerId = user.Id;
             return Api.Ok(Salary.ForTrainer(c, trainerId, month));
         });
     }

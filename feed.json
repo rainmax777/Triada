@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-04T10:12:41Z",
-    "latest":  "1.1.31",
+    "generatedAt":  "2026-12-07T10:53:18Z",
+    "latest":  "1.1.33",
     "releases":  [
+                     {
+                         "version":  "1.1.33",
+                         "releasedAt":  "2026-12-07",
+                         "notes":  "Push-уведомления: проверка публичного адреса подписки, исправление расшифровки, упрощение воркера.",
+                         "file":  "Triada-1.1.33.zip",
+                         "sizeBytes":  91615029,
+                         "sha256":  "C611DA87043B2AC5FFA5AB53C23869F96AD40EBBB2A30F20BA724CB6D8FB85BE",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.33/Triada-1.1.33.zip"
+                     },
                      {
                          "version":  "1.1.31",
                          "releasedAt":  "2026-12-04",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91564120,
                          "sha256":  "D6D1037B438DCE84D1442FFFE290113E73736F3F05BE498083E55A89ECDBBE52",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.28/Triada-1.1.28.zip"
-                     },
-                     {
-                         "version":  "1.1.27",
-                         "releasedAt":  "2026-11-30",
-                         "notes":  "Менеджер обновляется безопасно: отложенная копия Triada.Manager.exe.pending ставится на место только после остановки службы, когда работающий exe уже не нужен. Подмена на старте убрана — переименованный single-file exe не находил свои сборки и падал. Предыдущая версия сохраняется как уникальный .old-*, недокопированные .pending.tmp убираются, сбой сохранения копии пишется в журнал установки.",
-                         "file":  "Triada-1.1.27.zip",
-                         "sizeBytes":  91558753,
-                         "sha256":  "13069D28F97F8406AED2A0AD049E2490FC19E5EF51D930553877AE1B7F3BB0DD",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.27/Triada-1.1.27.zip"
                      }
                  ]
 }

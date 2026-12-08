@@ -117,13 +117,24 @@ if (-not (Test-Path -LiteralPath $managerExe)) { throw "Менеджер не с
 Copy-Item -LiteralPath $managerExe -Destination (Join-Path $stage 'Triada.Manager.exe') -Force
 Remove-ProjectPath $managerStage
 
-# Файлы запуска установки. Без server.cmd (и config.cmd, без которого он сразу
-# выходит) чистая установка из ZIP не может поставить и запустить службу.
-foreach ($name in @('server.cmd', 'config.cmd', 'releases.cmd', 'releases.ps1')) {
+# Файлы запуска установки. Без server.cmd чистая установка из ZIP не может
+# поставить и запустить службу.
+foreach ($name in @('server.cmd', 'releases.cmd', 'releases.ps1')) {
     $source = Join-Path $PSScriptRoot $name
     if (-not (Test-Path -LiteralPath $source)) { throw "Нет файла запуска: " + $source }
     Copy-Item -LiteralPath $source -Destination (Join-Path $stage $name) -Force
 }
+# config.cmd — файл конкретной установки (порт, внешний адрес, ключи копий):
+# в пакет его не кладём, иначе распаковка обновления затирает настройки.
+# Вместо него — образец, из которого server.cmd создаёт config.cmd при чистой установке.
+$configSample = Join-Path $PSScriptRoot 'config.cmd'
+if (-not (Test-Path -LiteralPath $configSample)) { throw "Нет образца настроек: " + $configSample }
+Copy-Item -LiteralPath $configSample -Destination (Join-Path $stage 'config.sample.cmd') -Force
+# releases.ps1 берёт пути и проверку каталога из общего модуля.
+$libSource = Join-Path $PSScriptRoot 'lib\triada.ps1'
+if (-not (Test-Path -LiteralPath $libSource)) { throw "Нет общего модуля: " + $libSource }
+New-Item -ItemType Directory -Path (Join-Path $stage 'lib') -Force | Out-Null
+Copy-Item -LiteralPath $libSource -Destination (Join-Path $stage 'lib\triada.ps1') -Force
 
 Set-Content -LiteralPath (Join-Path $stage 'build.json') -Value ('{"version":"' + $Version + '"}') -Encoding ascii
 

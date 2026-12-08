@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { isHidden } from './ui.js';
 
 export const state = {
   user: null,
@@ -19,6 +20,18 @@ export const isReadOnly = () => isDeveloper();
 export const isOwner = () => state.user?.role === 'owner';
 export const isAdmin = () => state.user?.role === 'admin';
 export const canManage = () => isDeveloper() || isOwner() || isAdmin();
+// Право из карточки сотрудника: у остальных ролей ограничений в этом списке нет.
+export const can = (key) => {
+  const permissions = state.user?.permissions;
+  if (!permissions) return true;
+  // разработчик по-прежнему читает школьные разделы: скрыты только свои dev.*-права,
+  // а суммы в финансовых разделах заменяет сервер (право dev.finance)
+  if (state.user?.isDeveloper) {
+    if (String(key).startsWith('dev.')) return permissions[key] === true;
+    return true;
+  }
+  return permissions[key] !== false;
+};
 export const isTrainer = () => state.user?.role === 'trainer';
 export const isStudent = () => state.user?.role === 'student';
 export const isParent = () => state.user?.role === 'parent';
@@ -46,7 +59,11 @@ export function parentOptions() {
 export function tariffOptions() {
   return (state.meta?.tariffs || [])
     .filter((t) => t.active)
-    .map((t) => ({ value: t.id, label: `${t.name} · ${Number(t.price) ? Number(t.price).toLocaleString('ru-RU') + ' ₽' : 'бесплатно'}` }));
+    .map((t) => ({
+      value: t.id,
+      label: `${t.name} · ${isHidden(t.price) ? '•••'
+        : Number(t.price) ? Number(t.price).toLocaleString('ru-RU') + ' ₽' : 'бесплатно'}`
+    }));
 }
 
 export function locationOptions() {

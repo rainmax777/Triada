@@ -2,14 +2,8 @@ import { api } from './api.js';
 import { isOwner, groupOptions, studentOptions, directionOptions, locationOptions } from './store.js';
 import {
   esc, money, fmtDate, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
-  toast, table, emptyState, DOW, attendanceBadge, roleLabel
+  toast, table, emptyState, DOW, attendanceBadge, roleLabel, head, errorNotice
 } from './ui.js';
-
-const head = (title, desc, actions = '') => `
-  <div class="page-head">
-    <div><h1>${esc(title)}</h1>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}</div>
-    ${actions ? `<div class="actions">${actions}</div>` : ''}
-  </div>`;
 
 const TAB_KEY = 'triada.opsTab';
 const TABS = [
@@ -47,6 +41,11 @@ const metric = (label, value, hint = '', act = '', key = '', actText = 'нажм
   </div>`;
 
 const fmtClock = (d = new Date()) => d.toLocaleTimeString('ru-RU', { hour12: false });
+
+/* загрузка процессора: компьютера и самого процесса Triada через «/ » */
+const cpuValue = (m) =>
+  `${m.machine_cpu_percent == null ? '—' : `${m.machine_cpu_percent}%`} / ${m.cpu_percent}%`;
+const cpuHint = (m) => `компьютер / процесс · ${m.processor_count} ядер`;
 
 const fmtUptime = (seconds) => {
   let s = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -96,7 +95,7 @@ export async function OpsPage(root) {
     try {
       await render(key, body);
     } catch (e) {
-      body.innerHTML = `<div class="notice bad">${esc(e.message || 'Не удалось загрузить раздел')}</div>`;
+      body.innerHTML = `${errorNotice(e)}`;
     }
   };
   buttons.forEach((b) => { b.onclick = () => { unreadOnly = false; select(b.dataset.opsTab); }; });
@@ -133,9 +132,8 @@ function paintMonitoring(root, m) {
   set('[data-mh="osuptime"]', m.os_booted_at ? `ПК включён ${m.os_booted_at}` : '');
   set('[data-mv="uptime"]', fmtUptime(m.app_uptime_seconds ?? (Number(m.app_uptime_hours) || 0) * 3600));
   set('[data-mh="uptime"]', `с ${m.app_started_at}`);
-  set('[data-mv="mcpu"]', m.machine_cpu_percent == null ? '—' : `${m.machine_cpu_percent}%`);
-  set('[data-mv="cpu"]', `${m.cpu_percent}%`);
-  set('[data-mh="cpu"]', `процесс · ${m.processor_count} ядер`);
+  set('[data-mv="cpu"]', cpuValue(m));
+  set('[data-mh="cpu"]', cpuHint(m));
   set('[data-mv="mmem"]', fmtMemory(m.machine_memory_used_bytes, m.machine_memory_total_bytes));
   set('[data-mh="mmem"]', m.machine_memory_total_bytes ? `занято ${m.machine_memory_percent}%` : '');
   set('[data-mv="memory"]', `${m.memory_mb} МБ`);
@@ -163,8 +161,7 @@ async function renderMonitoring(body) {
     <div class="grid" data-live="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
       ${metric('Время работы ПК', fmtUptime(m.os_uptime_seconds), m.os_booted_at ? `ПК включён ${m.os_booted_at}` : 'не удалось определить', '', 'osuptime')}
       ${metric('Сервер работает', fmtUptime(m.app_uptime_seconds ?? (Number(m.app_uptime_hours) || 0) * 3600), `процесс с ${m.app_started_at}`, '', 'uptime')}
-      ${metric('Процессор компьютера', m.machine_cpu_percent == null ? '—' : `${m.machine_cpu_percent}%`, `${m.processor_count} ядер`, '', 'mcpu')}
-      ${metric('Процессор сервера', `${m.cpu_percent}%`, 'нагрузка процесса Triada', '', 'cpu')}
+      ${metric('Процессор', cpuValue(m), cpuHint(m), '', 'cpu')}
       ${metric('Память компьютера', fmtMemory(m.machine_memory_used_bytes, m.machine_memory_total_bytes), m.machine_memory_total_bytes ? `занято ${m.machine_memory_percent}%` : '', '', 'mmem')}
       ${metric('Память сервера', `${m.memory_mb} МБ`, `процесс · потоков: ${m.threads}`, '', 'memory')}
       ${metric('Свободно на диске', fmtSize(m.disk_free_bytes), `из ${fmtSize(m.disk_total_bytes)}`, '', 'disk')}
@@ -331,7 +328,7 @@ async function showUsers() {
     paint();
     input.focus();
   } catch (e) {
-    if (box) box.innerHTML = `<div class="notice bad">${esc(e.message || 'Не удалось загрузить список')}</div>`;
+    if (box) box.innerHTML = `${errorNotice(e, 'Не удалось загрузить список')}`;
   }
 }
 
@@ -408,7 +405,7 @@ async function renderConflicts(body) {
               <td class="small">${esc(r.location_name || '—')}</td>
             </tr>`)
         : '<div class="notice">Конфликтов не найдено.</div>';
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
   body.querySelector('[data-act="load"]').onclick = load;
   await load();
@@ -604,7 +601,7 @@ async function renderReconciliation(body) {
         ${(d.mismatches || []).length ? `<div class="notice bad" style="margin-top:12px">
           Платежи, где ученик не совпадает с учеником абонемента: ${d.mismatches.length}.
         </div>` : ''}`;
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
   body.querySelector('[data-act="load"]').onclick = load;
   await load();
@@ -693,7 +690,7 @@ async function renderImport(body) {
       </div>`;
       input.value = '';
       name.textContent = '';
-    } catch (e) { result.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { result.innerHTML = `${errorNotice(e)}`; }
   };
 }
 
@@ -720,7 +717,7 @@ async function renderSelfCheck(body) {
             <td>${r.ok ? '<span class="badge good">OK</span>' : '<span class="badge bad">Ошибка</span>'}</td>
             <td class="small muted">${esc(r.details)}</td>
           </tr>`);
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
   body.querySelector('[data-act="run"]').onclick = run;
   await run();

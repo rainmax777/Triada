@@ -12,6 +12,36 @@ using Triada.Data;
 // русский текст в консоли при двойном клике по exe (без chcp в .cmd)
 try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }
 
+// Восстановление пароля владельца без входа в интерфейс (кнопка в Triada.Manager).
+// Работает на запущенной службе: SQLite в режиме WAL допускает такую запись.
+var resetAt = Array.FindIndex(args, a =>
+    string.Equals(a, "--reset-owner-password", StringComparison.OrdinalIgnoreCase));
+if (resetAt >= 0)
+{
+    var dataDir = resetAt + 1 < args.Length && !args[resetAt + 1].StartsWith("--")
+        ? args[resetAt + 1]
+        : Db.Env("TRIADA_DATA_DIR", Path.Combine(AppContext.BaseDirectory, "data"));
+    var passwordAt = Array.FindIndex(args, a =>
+        string.Equals(a, "--password", StringComparison.OrdinalIgnoreCase));
+    var password = passwordAt >= 0 && passwordAt + 1 < args.Length ? args[passwordAt + 1] : null;
+
+    var (result, error) = OwnerRecovery.Reset(dataDir, password);
+    if (result is null)
+    {
+        Console.Error.WriteLine("Не удалось сбросить пароль владельца: " + error);
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    // значения для Triada.Manager: он показывает пароль, но не пишет его в журнал
+    Console.WriteLine("LOGIN=" + result.Login);
+    Console.WriteLine("PASSWORD=" + result.Password);
+    Console.WriteLine("DB=" + result.DbPath);
+    if (result.PasswordFile is not null) Console.WriteLine("FILE=" + result.PasswordFile);
+    Console.WriteLine("Пароль владельца восстановлен, прежние сеансы закрыты.");
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Порт: PORT (так задают облачные хостинги) → TRIADA_PORT → 5080.
@@ -113,6 +143,8 @@ builder.Services.AddHostedService<ReminderWorker>();
 builder.Services.AddHostedService<SessionCleanupWorker>();
 builder.Services.AddHostedService<UpdatePackageCleanupWorker>();
 builder.Services.AddHostedService<ReleaseWorker>();
+// push-уведомления на подключённые устройства: ПК и телефоны (Web Push)
+builder.Services.AddHostedService<PushWorker>();
 builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(o =>
 {
     o.SerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
@@ -213,8 +245,23 @@ app.Use(async (ctx, next) =>
     if (ctx.Request.Method is "POST" or "PUT" or "PATCH" or "DELETE")
     {
         var user = ctx.User();
-        if (user?.IsDeveloper == true && !Api.IsDeveloperWriteAllowed(ctx))
+        if (user?.IsDeveloper == true && !Api.IsDeveloperWriteAllowed(ctx) && !user.Can("dev.write"))
             throw new ApiException("Режим разработчика: сохранение данных запрещено", 403);
+    }
+    await next();
+});
+
+// Права администратора: владелец точечно закрывает разделы в карточке сотрудника.
+// Проверка стоит на сервере, поэтому прямой переход по ссылке тоже получает 403.
+app.Use(async (ctx, next) =>
+{
+    var user = ctx.User();
+    // разработчик в чужом кабинете остаётся в режиме просмотра без этих прав
+    if (user is { IsAdmin: true, IsDeveloper: false, MustChangePassword: false })
+    {
+        var section = Permissions.ForPath(ctx.Request.Path);
+        if (section is not null && !user.Can(section))
+            throw new ApiException("Доступ к разделу закрыт владельцем", 403);
     }
     await next();
 });
@@ -261,9 +308,10 @@ TrainerApi.Map(app);
     FinanceApi.Map(app);
     OpsApi.Map(app);
     ExcelExport.Map(app);
-SearchApi.Map(app);
-PrivacyApi.Map(app);
-FeedbackApi.Map(app);
+    SearchApi.Map(app);
+    PrivacyApi.Map(app);
+    FeedbackApi.Map(app);
+    PushApi.Map(app);
 
 app.MapFallback("/api/{**rest}", () => Api.Fail("Раздел API не найден", 404));
 app.MapFallbackToFile("index.html");

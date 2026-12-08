@@ -279,6 +279,9 @@ public static class UpdateStore
                 // данные работы школы и пароли никогда не берём из пакета
                 if (path.Equals("data", StringComparison.OrdinalIgnoreCase) ||
                     path.StartsWith("data/", StringComparison.OrdinalIgnoreCase)) continue;
+                // файлы конкретной установки (config.cmd с внешним адресом, server.cmd,
+                // owner-password.txt, настройки менеджера) тоже не берём из пакета
+                if (UpdateApply.IsLocalFile(path)) continue;
 
                 var dest = Path.GetFullPath(Path.Combine(pkgDir, path));
                 if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))

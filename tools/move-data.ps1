@@ -11,6 +11,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $app = Join-Path $root 'dist\Triada-prod'
 $oldData = Join-Path $app 'data'
 $log = Join-Path $root 'data-move.log'
+. (Join-Path $PSScriptRoot 'lib\triada.ps1')
 if (-not $NewDataDir) { $NewDataDir = Join-Path $root 'TriadaData' }
 $NewDataDir = [IO.Path]::GetFullPath($NewDataDir)
 $healthUrl = "http://127.0.0.1:$Port/api/health"
@@ -22,19 +23,6 @@ function Write-Step([string]$text) {
     if (-not $WhatIfPreference) {
         Add-Content -LiteralPath $log -Value $line -Encoding UTF8
     }
-}
-
-function Wait-Health([int]$seconds) {
-    $until = (Get-Date).AddSeconds($seconds)
-    while ((Get-Date) -lt $until) {
-        try {
-            $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 3
-            if ($health.ok) { return $health }
-        }
-        catch { }
-        Start-Sleep -Seconds 2
-    }
-    return $null
 }
 
 function Start-ServiceAndWait {
@@ -106,7 +94,7 @@ try {
 
     Start-ServiceAndWait
     $started = $true
-    $health = Wait-Health $HealthSeconds
+    $health = Wait-TriadaHealth $healthUrl $HealthSeconds
     if ($null -eq $health) { throw "Сервер не ответил на новой папке за $HealthSeconds с" }
     Write-Step ("health: version={0}, running={1}, pid={2}" -f $health.version, $health.running, $health.pid)
     Write-Step 'готово: данные перенесены, старая папка оставлена как резервная копия'
@@ -122,7 +110,7 @@ catch {
     [Environment]::SetEnvironmentVariable('TRIADA_DATA_DIR', $null, 'Machine')
     Write-Step 'возвращаю прежнюю папку данных и запускаю службу'
     Start-ServiceAndWait
-    $health = Wait-Health $HealthSeconds
+    $health = Wait-TriadaHealth $healthUrl $HealthSeconds
     if ($null -eq $health) {
         throw ('Откат не помог: сервер не ответил. ' + $_.Exception.Message)
     }

@@ -35,7 +35,7 @@ public static class Notify
         catch (SqliteException) { /* уведомление не должно ломать основную операцию */ }
     }
 
-    /// <summary>Уведомляет владельца и администраторов.</summary>
+    /// <summary>Уведомляет владельца и администраторов: заявки, абонементы, объявления.</summary>
     public static int Staff(Db db, string kind, string title, string body, string link = "", string dedupeKey = "")
     {
         using var c = db.Open();
@@ -43,9 +43,26 @@ public static class Notify
     }
 
     public static int Staff(SqliteConnection c, string kind, string title, string body, string link = "", string dedupeKey = "")
+        => To(c, new[] { "owner", "admin" }, kind, title, body, link, dedupeKey);
+
+    /// <summary>Только владелец: посещения и решения, которые принимает он один.</summary>
+    public static int Owner(SqliteConnection c, string kind, string title, string body, string link = "", string dedupeKey = "")
+        => To(c, new[] { "owner" }, kind, title, body, link, dedupeKey);
+
+    /// <summary>
+    /// Мониторинг ПК и копий: владельцу и разработчику. Разработчик обслуживает
+    /// установку, поэтому получает эти сообщения и в push.
+    /// </summary>
+    public static int Monitoring(SqliteConnection c, string kind, string title, string body, string link = "", string dedupeKey = "")
+        => To(c, new[] { "owner", "developer" }, kind, title, body, link, dedupeKey);
+
+    private static int To(SqliteConnection c, string[] roles, string kind, string title, string body,
+        string link, string dedupeKey)
     {
         if (!Enabled(c)) return 0;
-        var users = c.Rows("SELECT id FROM users WHERE role IN ('owner','admin') AND active=1")
+        var names = roles.Select((r, i) => (Name: "@r" + i, Value: (object?)r)).ToArray();
+        var users = c.Rows($"SELECT id FROM users WHERE role IN ({string.Join(",", names.Select(n => n.Name))}) AND active=1",
+                names)
             .Select(r => Convert.ToInt64(r["id"])).Distinct().ToList();
         foreach (var id in users)
             Add(c, id, kind, title, body, link, dedupeKey.Length > 0 ? $"{dedupeKey}:{id}" : "");

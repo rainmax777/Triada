@@ -34,7 +34,7 @@ public static class FinanceApi
             if (studentId.Length > 0) { sql += " AND p.student_id=@s"; args.Add(("@s", long.Parse(studentId))); }
             sql += AdminScope.StudentFilter(user, c, "p.student_id", "pay", args);
             sql += " ORDER BY p.paid_on DESC, p.id DESC LIMIT 500";
-            return Api.Ok(c.Rows(sql, args.ToArray()));
+            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
         });
 
         app.MapPost("/api/admin/payments", async (HttpContext ctx, Db db) =>
@@ -381,7 +381,7 @@ public static class FinanceApi
         // ---------- финансовая сводка ----------
         app.MapGet("/api/admin/finance", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            var user = ctx.Require("owner");
             var from = ctx.Request.Query["from"].ToString();
             var to = ctx.Request.Query["to"].ToString();
             if (from.Length == 0) from = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM-dd");
@@ -413,16 +413,16 @@ public static class FinanceApi
             {
                 from,
                 to,
-                income = Math.Round(income, 2),
-                expenses = Math.Round(expenses, 2),
-                profit = Math.Round(income - expenses, 2),
+                income = Api.Money(user, income),
+                expenses = Api.Money(user, expenses),
+                profit = Api.Money(user, income - expenses),
                 payments_count = c.Long("SELECT COUNT(*) FROM payments WHERE paid_on BETWEEN @f AND @t", ("@f", from), ("@t", to)),
-                avg_payment = Math.Round(c.Num("SELECT COALESCE(AVG(amount),0) FROM payments WHERE paid_on BETWEEN @f AND @t", ("@f", from), ("@t", to)), 2),
-                debt_total = Math.Round(debtors.Sum(d => Convert.ToDouble(d["total_debt"])), 2),
+                avg_payment = Api.Money(user, c.Num("SELECT COALESCE(AVG(amount),0) FROM payments WHERE paid_on BETWEEN @f AND @t", ("@f", from), ("@t", to))),
+                debt_total = Api.Money(user, debtors.Sum(d => Convert.ToDouble(d["total_debt"]))),
                 debtors_count = debtors.Count,
-                by_method = byMethod,
-                by_category = byCategory,
-                by_month = byMonth
+                by_method = Api.MaskMoney(user, byMethod),
+                by_category = Api.MaskMoney(user, byCategory),
+                by_month = Api.MaskMoney(user, byMonth)
             });
         });
 
@@ -435,20 +435,26 @@ public static class FinanceApi
 
         app.MapGet("/api/admin/salary", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner");
+            var user = ctx.Require("owner");
             var month = ctx.Request.Query["month"].ToString();
             if (month.Length == 0) month = DateTime.Now.ToString("yyyy-MM");
             using var c = db.Open();
             var rows = Salary.ForMonth(c, month);
+            var totals = new
+            {
+                accrued = rows.Sum(r => Convert.ToDouble(r["accrued"])),
+                paid = rows.Sum(r => Convert.ToDouble(r["paid"])),
+                balance = rows.Sum(r => Convert.ToDouble(r["balance"]))
+            };
             return Api.Ok(new
             {
                 month,
-                rows,
+                rows = Api.MaskMoney(user, rows),
                 totals = new
                 {
-                    accrued = Math.Round(rows.Sum(r => Convert.ToDouble(r["accrued"])), 2),
-                    paid = Math.Round(rows.Sum(r => Convert.ToDouble(r["paid"])), 2),
-                    balance = Math.Round(rows.Sum(r => Convert.ToDouble(r["balance"])), 2)
+                    accrued = Api.Money(user, totals.accrued),
+                    paid = Api.Money(user, totals.paid),
+                    balance = Api.Money(user, totals.balance)
                 }
             });
         });

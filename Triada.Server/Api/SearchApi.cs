@@ -114,7 +114,7 @@ public static class SearchApi
                 WHERE u.id=@id
                 """, ("@id", id));
             if (student is null) return Api.Fail("Ученик не найден", 404);
-            if (user.IsDeveloper) Api.MaskPersonal(student);
+            Api.MaskPersonal(user, student);
 
             var groups = c.Rows("""
                 SELECT g.id, g.name, d.name AS direction_name
@@ -157,15 +157,16 @@ public static class SearchApi
                 ORDER BY p.paid_on DESC, p.id DESC LIMIT 5
                 """, ("@id", id));
 
+            // разделы карточки видны всегда; разработчику без dev.finance скрыты только цифры
             return Api.Ok(new
             {
                 student,
                 groups,
-                subscriptions = subs,
-                debt = Math.Round(debt, 2),
-                prepaid = Math.Round(refund, 2),
+                subscriptions = Api.MaskMoney(user, subs),
+                debt = Api.Money(user, debt),
+                prepaid = Api.Money(user, refund),
                 visits,
-                payments
+                payments = Api.MaskMoney(user, payments)
             });
         });
     }

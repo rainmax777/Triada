@@ -1,11 +1,5 @@
 import { api } from './api.js';
-import { esc, openModal, confirmBox, field, formValues, fmtDateTime, toast, emptyState, roleLabel } from './ui.js';
-
-const head = (title, desc, actions = '') => `
-  <div class="page-head">
-    <div><h1>${esc(title)}</h1>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}</div>
-    ${actions ? `<div class="actions">${actions}</div>` : ''}
-  </div>`;
+import { esc, head, errorNotice, openModal, confirmBox, field, formValues, fmtDateTime, toast, emptyState, roleLabel } from './ui.js';
 
 const statusBadge = (status) => status === 'resolved'
   ? '<span class="badge good">Решено</span>'
@@ -83,7 +77,7 @@ export function openBugReport() {
         btn.onclick = () => deleteReport(Number(btn.dataset.bugDel), loadMine);
       });
     } catch (e) {
-      mine.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      mine.innerHTML = `${errorNotice(e)}`;
     }
   }
 
@@ -206,7 +200,7 @@ export async function FeedbackPage(root) {
         };
       });
     } catch (e) {
-      box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      box.innerHTML = `${errorNotice(e)}`;
     }
   }
 

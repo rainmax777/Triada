@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS users (
   last_ip       TEXT NOT NULL DEFAULT ''   -- адрес последней активности
 );
 
+-- точечные права администраторов и разработчиков: отметки владельца из карточки
+CREATE TABLE IF NOT EXISTS user_permissions (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  permission TEXT NOT NULL,
+  allowed    INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (user_id, permission)
+);
+
 CREATE TABLE IF NOT EXISTS students (
   user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   location_id  INTEGER REFERENCES locations(id) ON DELETE SET NULL,
@@ -409,6 +417,18 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, read_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_notifications_dedupe ON notifications(user_id, dedupe_key)
   WHERE dedupe_key <> '';
+
+-- подписки устройств на push-уведомления (ПК и телефоны, Web Push)
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint   TEXT NOT NULL UNIQUE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_push_user ON push_subscriptions(user_id);
 
 -- лист ожидания: ученик ждёт место в группе
 CREATE TABLE IF NOT EXISTS waitlist (

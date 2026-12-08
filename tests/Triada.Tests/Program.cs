@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -45,6 +47,7 @@ var tests = new (string Name, Action Body)[]
     ("Шифрование: повреждённая копия не совпадает с исходной", CorruptedCipherRejected),
     ("Обновления: проверка структуры ZIP-пакета", UpdatePackageValidation),
     ("Обновления: импорт и распаковка пакета", UpdateImportAndExtract),
+    ("Обновления: установка не затирает config.cmd и файлы установки", UpdateInstallKeepsLocalFiles),
     ("Обновления: бэкап кода и базы и задание на откат", UpdateBackupAndJobFlow),
     ("Обновления: проверка свободного места перед копией и распаковкой", UpdateSpaceChecks),
     ("Обновления: версия в result.json не подменяет предыдущую запись", UpdateResultVersionRepair),
@@ -57,12 +60,15 @@ var tests = new (string Name, Action Body)[]
     ("Разработчик: кабинет читается от выбранного пользователя", DeveloperViewKeepsRealId),
     ("Разработчик: выгрузки данных запрещены", DeveloperExportDenied),
     ("Разработчик: контакты, адрес и мед. заметка скрыты", DeveloperMasking),
+    ("Права: точечные отметки владельца для администратора и разработчика", PermissionRights),
     ("Пароли по умолчанию: первый вход требует смены", DefaultPasswordsForceChange),
     ("Разработчик: журнал просмотра без повторов", DeveloperViewAuditOnce),
     ("Пароль: смена закрывает остальные сессии", PasswordChangeEndsOtherSessions),
     ("Журнал обслуживания: записи переживают замену базы", MaintenanceAuditSurvivesDatabaseReplace),
     ("Мониторинг: время работы ПК, загрузка ЦП и память машины", MachineStatsSnapshot),
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
+    ("Уведомления: адресаты мониторинга, посещений и тестового сообщения", NotificationAudience),
+    ("Push: подписки устройств, ключ VAPID и шифрование", PushSubscriptionsAndVapidKeys),
     ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
     ("Сервер обновлений: сетевая ошибка возвращается текстом, а не исключением", ReleaseNetworkErrors),
@@ -1102,7 +1108,7 @@ static void UpdateImportAndExtract()
     {
         var zipPath = Path.Combine(dir, "build.zip");
         MakeUpdatePackage(zipPath, "Triada-1.2",
-            PackageFiles().Concat(new[] { "data/triada.db", "owner-password.txt" }).ToArray(), "1.2.4");
+            PackageFiles().Concat(new[] { "data/triada.db", "owner-password.txt", "config.cmd" }).ToArray(), "1.2.4");
 
         using var stream = File.OpenRead(zipPath);
         var (item, error) = UpdateStore.Import(stream, "build.zip", t.Dir);
@@ -1115,8 +1121,10 @@ static void UpdateImportAndExtract()
         Check.True(File.Exists(Path.Combine(pkg, "Triada.dll")), "Triada.dll распакован без корневой папки");
         Check.True(File.Exists(Path.Combine(pkg, "wwwroot", "js", "app.js")), "вложенные папки распакованы");
         Check.True(!File.Exists(Path.Combine(pkg, "data", "triada.db")), "база из пакета не распаковывается");
-        Check.True(File.Exists(Path.Combine(pkg, "owner-password.txt")),
-            "прочие файлы пакета сохраняются");
+        Check.True(!File.Exists(Path.Combine(pkg, "owner-password.txt")),
+            "пароли установки из пакета не распаковываются");
+        Check.True(!File.Exists(Path.Combine(pkg, "config.cmd")),
+            "config.cmd с настройками установки из пакета не распаковывается");
         Check.True(UpdateStore.ValidateStaged(pkg).ok, "распакованная сборка проходит проверку");
 
         var broken = Path.Combine(dir, "broken.zip");
@@ -1124,6 +1132,40 @@ static void UpdateImportAndExtract()
         using var brokenStream = File.OpenRead(broken);
         var (badItem, badError) = UpdateStore.Import(brokenStream, "broken.zip", t.Dir);
         Check.True(badItem is null && badError.Length > 0, "битый архив не принимается");
+    }
+    finally { TryDeleteDir(dir); }
+}
+
+static void UpdateInstallKeepsLocalFiles()
+{
+    var dir = TempDir("update-local-files");
+    try
+    {
+        var appDir = Path.Combine(dir, "app");
+        var dataDir = Path.Combine(dir, "data");
+        var stamp = "update-20260101-000001";
+        var stampDir = Path.Combine(dir, "updates", stamp);
+        var pkg = Path.Combine(stampDir, "pkg");
+
+        WriteFiles(pkg, PackageFiles().Select(f => (f, "новое"))
+            .Concat(new[] { ("config.cmd", "set \"TRIADA_EXTERNAL_HOST=\""), ("config.sample.cmd", "новый образец") })
+            .ToArray());
+        WriteFiles(appDir, PackageFiles().Select(f => (f, "старое"))
+            .Concat(new[] { ("config.cmd", "set \"TRIADA_EXTERNAL_HOST=p1.tail300d9b.ts.net\""), ("config.sample.cmd", "старый образец") })
+            .ToArray());
+
+        var outcome = UpdateApply.Install(pkg, appDir, dataDir, stampDir, stamp,
+            out var error, out _);
+        Check.Same(UpdateApplyOutcome.Ok, outcome, "установка прошла: " + error);
+        Check.Same("новое", File.ReadAllText(Path.Combine(appDir, "Triada.dll")), "сборка обновлена");
+        var config = File.ReadAllText(Path.Combine(appDir, "config.cmd"));
+        Check.True(config.Contains("p1.tail300d9b.ts.net"),
+            "внешний адрес установки не затирается файлом из пакета: " + config);
+        Check.True(UpdateApply.IsLocalFile("config.cmd"), "config.cmd — файл конкретной установки");
+        Check.True(!UpdateApply.IsLocalFile("config.sample.cmd"),
+            "образец настроек обновляется вместе со сборкой");
+        Check.Same("новый образец", File.ReadAllText(Path.Combine(appDir, "config.sample.cmd")),
+            "config.sample.cmd приходит из пакета");
     }
     finally { TryDeleteDir(dir); }
 }
@@ -1441,6 +1483,99 @@ static void DeveloperMasking()
     Check.Same("Пушкино, Лесная 1", row["location_address"], "адрес площадки остаётся");
     Check.Same("Ольга Агеева · •••• 8899; Елена Волкова · ", row["parents"],
         "телефоны родителей в списке скрыты");
+}
+
+static void PermissionRights()
+{
+    using var t = new TestDb();
+    var adminId = t.Connection.Long("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+
+    // умолчания повторяют прежние правила ролей: ученики и деньги открыты, копии — нет
+    var defaults = Permissions.Load(t.Connection, adminId, "admin");
+    Check.True(defaults["students"] && defaults["finance"] && defaults["personal"],
+        "администратору по умолчанию открыты ученики, деньги и выгрузка ПДн");
+    Check.True(!defaults["backups"] && !defaults["settings"] && !defaults["staff"],
+        "копии, настройки и сотрудники по умолчанию закрыты");
+
+    // владелец снимает деньги и открывает копии: отметки перекрывают умолчания
+    t.Connection.Exec("INSERT INTO user_permissions(user_id,permission,allowed) VALUES(@u,'finance',0),(@u,'backups',1)",
+        ("@u", adminId));
+    var changed = Permissions.Load(t.Connection, adminId, "admin");
+    var admin = new CurrentUser(adminId, "admin", "Администратор", "admin", "", "", null, null, false, changed);
+    Check.True(admin.Can("backups"), "выданное право видно в CurrentUser");
+    Check.True(!admin.Can("finance"), "снятое право закрыто в CurrentUser");
+    Check.True(!admin.Can("dev.write"), "права другой роли не выдаются");
+
+    // маршрут определяет раздел: снятое право закрывает весь раздел
+    Check.Same("finance", Permissions.ForPath("/api/admin/payments"), "платежи — раздел денег");
+    Check.Same("staff", Permissions.ForPath("/api/admin/users/7/role"), "смена роли — сотрудники");
+    Check.Same("personal", Permissions.ForPath("/api/admin/users/7/personal-export"), "выгрузка ПДн — своё право");
+    Check.Same("students", Permissions.ForPath("/api/admin/users"), "карточки — ученики");
+    Check.Same("references", Permissions.ForPath("/api/admin/res/groups"), "группы — справочники");
+    Check.Same("invoices", Permissions.ForPath("/api/admin/res/invoices"), "счета — свой раздел");
+    Check.True(Permissions.ForPath("/api/meta") is null, "общие маршруты правами не закрываются");
+
+    // выданный раздел владельца открывает маршрут с Require("owner")
+    t.Connection.Exec("INSERT INTO user_permissions(user_id,permission,allowed) VALUES(@u,'settings',1)",
+        ("@u", adminId));
+    var granted = new CurrentUser(adminId, "admin", "Администратор", "admin", "", "", null, null, false,
+        Permissions.Load(t.Connection, adminId, "admin"));
+    var settingsCtx = ContextWith(granted, t.Db);
+    settingsCtx.Request.Path = "/api/admin/settings";
+    Check.Same(adminId, settingsCtx.Require("owner").Id, "выданный раздел открывает маршрут владельца");
+    var paymentsCtx = ContextWith(granted, t.Db);
+    paymentsCtx.Request.Path = "/api/admin/payments";
+    Check.Throws<ApiException>(() => paymentsCtx.Require("owner"), "невыданный раздел остаётся закрытым");
+
+    // разработчик: контакты и личные данные скрыты, пока владелец не откроет право
+    var devId = AddUser(t.Connection, "developer", "Разработчик");
+    var dev = new CurrentUser(devId, "developer", "Разработчик", "developer", "", "", devId, "developer",
+        false, Permissions.Load(t.Connection, devId, "developer"));
+    var row = new Dictionary<string, object?> { ["phone"] = "+7 916 555-66-77", ["address"] = "Москва" };
+    Api.MaskFor(dev, row);
+    Api.MaskPersonal(dev, row);
+    Check.Same("•••• 6677", row["phone"], "телефон скрыт по умолчанию");
+    Check.Same("•••", row["address"], "адрес скрыт по умолчанию");
+
+    // деньги разработчику по умолчанию видны как разделы, но без цифр — конфиденциально
+    Check.True(!dev.Can("dev.finance"), "суммы разработчику по умолчанию скрыты");
+    Check.True(Api.FinanceHidden(dev), "финансовый режим разработчика включён");
+    var financeRow = new Dictionary<string, object?>
+    {
+        ["student_name"] = "Ученик", ["amount"] = 1500.0, ["debt"] = 500.0, ["lessons_left"] = 3L
+    };
+    Api.MaskFor(dev, financeRow);
+    Check.Same(Api.HiddenMoney, financeRow["amount"], "сумма платежа скрыта по умолчанию");
+    Check.Same(Api.HiddenMoney, financeRow["debt"], "долг скрыт по умолчанию");
+    Check.Same(3L, financeRow["lessons_left"], "остальные цифры видны");
+    Check.Same("Ученик", financeRow["student_name"], "строки разделов остаются");
+    Check.Same(Api.HiddenMoney, Api.Money(dev, 1500), "отдельная сумма скрыта");
+    var financeCtx = ContextWith(dev, t.Db);
+    financeCtx.Request.Path = "/api/admin/payments";
+    Check.Same(devId, financeCtx.Require().Id, "раздел денег открыт разработчику");
+
+    t.Connection.Exec("INSERT INTO user_permissions(user_id,permission,allowed) VALUES(@u,'dev.contacts',1),(@u,'dev.personal',1),(@u,'dev.exports',1),(@u,'dev.finance',1)",
+        ("@u", devId));
+    var opened = new CurrentUser(devId, "developer", "Разработчик", "developer", "", "", devId, "developer",
+        false, Permissions.Load(t.Connection, devId, "developer"));
+    var openRow = new Dictionary<string, object?> { ["phone"] = "+7 916 555-66-77", ["address"] = "Москва" };
+    Api.MaskFor(opened, openRow);
+    Api.MaskPersonal(opened, openRow);
+    Check.Same("+7 916 555-66-77", openRow["phone"], "выданное право открывает телефон");
+    Check.Same("Москва", openRow["address"], "выданное право открывает адрес");
+    Check.True(!Api.FinanceHidden(opened), "выданное право открывает суммы");
+    var openFinanceRow = new Dictionary<string, object?> { ["amount"] = 1500.0 };
+    Api.MaskFor(opened, openFinanceRow);
+    Check.Same(1500.0, openFinanceRow["amount"], "с правом суммы не скрываются");
+    var openFinanceCtx = ContextWith(opened, t.Db);
+    openFinanceCtx.Request.Path = "/api/admin/payments";
+    Check.Same(devId, openFinanceCtx.Require().Id, "с правом платежи разработчику доступны");
+
+    // выгрузка разработчику открывается только правом
+    var ex = Check.Throws<ApiException>(() => ContextWith(dev, t.Db).RequireExport("owner"),
+        "выгрузка разработчику закрыта");
+    Check.Same(403, ex.Status, "ответ 403");
+    Check.Same(devId, ContextWith(opened, t.Db).RequireExport("owner").Id, "с правом выгрузка разрешена");
 }
 
 static void DeveloperViewAuditOnce()
@@ -1880,6 +2015,126 @@ static Dictionary<string, JsonElement> Body(string json)
         .ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.OrdinalIgnoreCase);
 }
 
+static void PushSubscriptionsAndVapidKeys()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+
+    var key = PushNotifications.PublicKey(c);
+    Check.True(PushNotifications.IsVapidPublicKey(key), "ключ VAPID — точка P-256 в base64url: " + key);
+    Check.Same(key, PushNotifications.PublicKey(c), "ключ VAPID не меняется между запросами");
+
+    // настоящая пара ключей устройства: сервер шифрует payload на её публичную часть
+    using var device = System.Security.Cryptography.ECDiffieHellman.Create(
+        System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var parameters = device.ExportParameters(false);
+    var publicKey = new byte[65];
+    publicKey[0] = 0x04;
+    parameters.Q.X!.CopyTo(publicKey, 1);
+    parameters.Q.Y!.CopyTo(publicKey, 33);
+    var p256dh = PushNotifications.Base64Url(publicKey);
+    var auth = PushNotifications.Base64Url(new byte[16]);
+    const string endpoint = "https://fcm.googleapis.com/wp/test-endpoint";
+
+    Check.True(PushNotifications.Subscribe(c, 1, endpoint, p256dh, auth, "ua", out var error),
+        "подписка сохранена: " + error);
+    Check.Same(1, PushNotifications.DeviceCount(c, 1), "одно устройство у пользователя");
+    Check.True(PushNotifications.Subscribe(c, 1, endpoint, p256dh, auth, "ua2", out _),
+        "повторная подписка обновляет запись");
+    Check.Same(1, PushNotifications.DeviceCount(c, 1), "повторная подписка не дублируется");
+
+    Check.True(!PushNotifications.Subscribe(c, 1, "http://fcm.googleapis.com/wp/x", p256dh, auth, "", out _),
+        "http-адрес подписки отклоняется");
+    Check.True(!PushNotifications.Subscribe(c, 1, "https://127.0.0.1/push", p256dh, auth, "", out _),
+        "локальный адрес подписки отклоняется");
+    Check.True(!PushNotifications.Subscribe(c, 1, "https://fcm.googleapis.com:8443/wp/x", p256dh, auth, "", out _),
+        "адрес подписки не на 443 отклоняется");
+    Check.True(PushNotifications.EndpointError("https://fcm.googleapis.com/wp/x") == null,
+        "адрес службы проходит формальную проверку");
+    Check.True(!PushNotifications.IsPublicAddress(IPAddress.Parse("127.0.0.1")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("192.168.0.10")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("172.20.0.1")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("100.64.0.1")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("169.254.1.1")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("::1")) &&
+               !PushNotifications.IsPublicAddress(IPAddress.Parse("fd00::1")),
+        "локальные и частные адреса не считаются публичными");
+    Check.True(PushNotifications.IsPublicAddress(IPAddress.Parse("8.8.8.8")),
+        "адрес push-службы считается публичным");
+    Check.True(!PushNotifications.Subscribe(c, 1, "https://fcm.googleapis.com/wp/x", "bad", auth, "", out _),
+        "битые ключи подписки отклоняются");
+    Check.True(PushNotifications.EndpointErrorAsync("https://127.0.0.1/push", default)
+            .GetAwaiter().GetResult() != null,
+        "резолв адреса подписки отклоняет локальный хост");
+
+    // устройство вошло под другим аккаунтом — подписка переходит к нему
+    Check.True(PushNotifications.Subscribe(c, 2, endpoint, p256dh, auth, "", out _),
+        "устройство переподключено к другому пользователю");
+    Check.Same(0, PushNotifications.DeviceCount(c, 1), "у прежнего пользователя подписки нет");
+    Check.Same(1, PushNotifications.DeviceCount(c, 2), "у нового пользователя одна подписка");
+
+    var payload = PushNotifications.Payload(7, "alert", "Резервная копия", "Не создана", "#/ops");
+    Check.True(payload.Contains("#/ops") && payload.Contains("triada-7"), "payload для сервис-воркера: " + payload);
+
+    // VAPID: подпись ES256 действительно проверяется публичным ключом
+    var keys = PushNotifications.EnsureKeys(c);
+    var token = PushNotifications.CreateVapidToken(keys, new Uri(endpoint));
+    var parts = token.Split('.');
+    Check.Same(3, parts.Length, "VAPID-токен состоит из трёх частей");
+    var claims = Encoding.UTF8.GetString(PushNotifications.FromBase64Url(parts[1]));
+    Check.True(claims.Contains("\"aud\":\"https://fcm.googleapis.com\""), "aud — origin push-сервиса: " + claims);
+    var vapidPublic = PushNotifications.FromBase64Url(keys.PublicKey);
+    using (var verify = ECDsa.Create(new ECParameters
+    {
+        Curve = ECCurve.NamedCurves.nistP256,
+        Q = new ECPoint { X = vapidPublic[1..33], Y = vapidPublic[33..65] }
+    }))
+    {
+        Check.True(verify.VerifyData(Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]),
+                PushNotifications.FromBase64Url(parts[2]), HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
+            "подпись VAPID проверяется публичным ключом");
+    }
+
+    var plainBytes = Encoding.UTF8.GetBytes("проверка push");
+    var encrypted = PushNotifications.EncryptPayload(p256dh, auth, plainBytes);
+    // 16 salt + 4 размер записи + 1 длина ключа + 65 ключ + (текст + 1) + 16 тег
+    Check.Same(16 + 4 + 1 + 65 + (plainBytes.Length + 1) + 16, encrypted.Length,
+        "payload шифруется по aes128gcm");
+
+    // расшифровываем ключом устройства — проверяем раскладку заголовка и вывод ключей
+    var salt = encrypted[..16];
+    var idLength = encrypted[20];
+    var asPublic = encrypted[21..(21 + idLength)];
+    var cipherText = encrypted[(21 + idLength)..^16];
+    var tag = encrypted[^16..];
+    var p256dhBytes = PushNotifications.FromBase64Url(p256dh);
+    using (var asKey = ECDiffieHellman.Create(new ECParameters
+    {
+        Curve = ECCurve.NamedCurves.nistP256,
+        Q = new ECPoint { X = asPublic[1..33], Y = asPublic[33..65] }
+    }))
+    {
+        // сырой секрет ECDH, без хеширования KDF (DeriveKeyMaterial вернул бы SHA-256)
+        var shared = device.DeriveRawSecretAgreement(asKey.PublicKey);
+        var authBytes = PushNotifications.FromBase64Url(auth);
+        var prk = HKDF.Extract(HashAlgorithmName.SHA256, shared, authBytes);
+        var keyInfoBytes = Encoding.UTF8.GetBytes("WebPush: info\0")
+            .Concat(p256dhBytes).Concat(asPublic).ToArray();
+        var ikm = HKDF.Expand(HashAlgorithmName.SHA256, prk, 32, keyInfoBytes);
+        var prk2 = HKDF.Extract(HashAlgorithmName.SHA256, ikm, salt);
+        var cek = HKDF.Expand(HashAlgorithmName.SHA256, prk2, 16,
+            Encoding.UTF8.GetBytes("Content-Encoding: aes128gcm\0"));
+        var nonce = HKDF.Expand(HashAlgorithmName.SHA256, prk2, 12,
+            Encoding.UTF8.GetBytes("Content-Encoding: nonce\0"));
+        var record = new byte[cipherText.Length];
+        using (var aes = new AesGcm(cek, 16)) aes.Decrypt(nonce, cipherText, tag, record);
+        Check.Same("проверка push", Encoding.UTF8.GetString(record[..^1]),
+            "payload расшифровывается ключом устройства");
+        Check.Same(0x02, record[^1], "последний байт записи — 0x02");
+    }
+}
+
 static void UnreadNotificationsPerProfile()
 {
     using var t = new TestDb();
@@ -1900,6 +2155,50 @@ static void UnreadNotificationsPerProfile()
         ("@n", Db.Now()), ("@id", bUnread));
     Check.Same(0, OpsApi.UnreadNotifications(t.Connection, b), "после прочтения у профиля Б");
     Check.Same(2, OpsApi.UnreadNotifications(t.Connection, a), "у профиля А счётчик не меняется");
+}
+
+static void NotificationAudience()
+{
+    using var t = new TestDb();
+    var owner = Owner(t.Connection);
+    if (owner == 0) owner = AddUser(t.Connection, "owner", "Владелец");
+    var admin = AddUser(t.Connection, "admin", "Администратор");
+    // аккаунт разработчика создаётся при инициализации базы — берём его
+    var dev = t.Connection.Long("SELECT id FROM users WHERE role='developer' ORDER BY id LIMIT 1");
+    if (dev == 0) dev = AddUser(t.Connection, "developer", "Разработчик");
+    var trainer = AddUser(t.Connection, "trainer", "Преподаватель");
+
+    Notify.Owner(t.Connection, "warning", "Не отмечены посещения", "тест", "#/calendar", "att");
+    Notify.Monitoring(t.Connection, "alert", "Мало места на диске", "тест", "#/ops", "disk");
+    Notify.Staff(t.Connection, "info", "Общее уведомление", "тест", "", "staff");
+
+    List<long> Recipients(string pattern) => t.Connection.Rows(
+            "SELECT user_id FROM notifications WHERE dedupe_key LIKE @k", ("@k", pattern))
+        .Select(r => Convert.ToInt64(r["user_id"])).Distinct().OrderBy(x => x).ToList();
+
+    long Active(string role) => t.Connection.Long(
+        "SELECT COUNT(*) FROM users WHERE role=@r AND active=1", ("@r", role));
+
+    var attendance = Recipients("att%");
+    Check.Same((int)Active("owner"), attendance.Count, "о посещениях — только владельцу");
+    Check.True(attendance.Contains(owner), "посещения получил владелец");
+    Check.True(!attendance.Contains(admin) && !attendance.Contains(dev), "посещения не уходят админу и разработчику");
+
+    var monitoring = Recipients("disk%");
+    Check.Same((int)(Active("owner") + Active("developer")), monitoring.Count, "мониторинг — владельцу и разработчику");
+    Check.True(monitoring.Contains(owner) && monitoring.Contains(dev), "мониторинг получили владелец и разработчик");
+    Check.True(!monitoring.Contains(admin), "мониторинг администратору не уходит");
+
+    var staff = Recipients("staff%");
+    Check.Same((int)(Active("owner") + Active("admin")), staff.Count, "общие — владельцу и администраторам");
+    Check.True(staff.Contains(owner) && staff.Contains(admin), "общие получили владелец и администратор");
+    Check.True(!staff.Contains(trainer) && !staff.Contains(dev), "общие не уходят преподавателю и разработчику");
+
+    // тестовое сообщение конкретному пользователю попадает в его уведомления
+    Notify.Add(t.Connection, trainer, "test", "Тестовое сообщение", "проверка", "#/ops");
+    Check.Same(1L, t.Connection.Long(
+            "SELECT COUNT(*) FROM notifications WHERE user_id=@u AND kind='test'", ("@u", trainer)),
+        "тестовое сообщение — выбранному пользователю");
 }
 
 static void MachineStatsSnapshot()

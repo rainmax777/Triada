@@ -135,6 +135,7 @@ partial class MainForm
     private FlowLayoutPanel serverFlow;
     private Button _btnSaveServer;
     private Button _btnOpenConfig;
+    private Button _btnResetOwner;
     private FlowLayoutPanel folderFlow;
     private Button _btnOpenFolder;
     private Button _btnOpenData;
@@ -285,6 +286,7 @@ partial class MainForm
         serverFlow = new FlowLayoutPanel();
         _btnSaveServer = new Button();
         _btnOpenConfig = new Button();
+        _btnResetOwner = new Button();
         folderFlow = new FlowLayoutPanel();
         _btnOpenFolder = new Button();
         _btnOpenData = new Button();
@@ -1019,7 +1021,7 @@ partial class MainForm
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
-        serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+        serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
         serverGrid.SetColumnSpan(_lblServerHint, 3);
         serverGrid.SetColumnSpan(serverFlow, 3);
@@ -1052,10 +1054,13 @@ partial class MainForm
         _lblServerHint.Font = new Font("Segoe UI", 8.5F);
         _lblServerHint.ForeColor = Color.FromArgb(95, 95, 105);
         _lblServerHint.Text = "Внешний адрес указывается без https:// и без слэша. Логин владельца применяется только при создании новой базы.\r\n" +
+                              "Забытый пароль владельца восстанавливает кнопка «Сбросить пароль владельца»: новый пароль показывается " +
+                              "один раз и сохраняется в owner-password.txt.\r\n" +
                               "Значения сохраняются в config.cmd и вступают в силу после перезапуска сервера.";
 
         serverFlow.Controls.Add(_btnSaveServer);
         serverFlow.Controls.Add(_btnOpenConfig);
+        serverFlow.Controls.Add(_btnResetOwner);
         serverFlow.Dock = DockStyle.Fill;
         serverFlow.Margin = new Padding(0);
         serverFlow.WrapContents = false;
@@ -1067,6 +1072,10 @@ partial class MainForm
         _btnOpenConfig.Margin = new Padding(0, 4, 6, 0);
         _btnOpenConfig.Text = "Открыть config.cmd";
         _btnOpenConfig.Width = 150;
+        _btnResetOwner.Height = 30;
+        _btnResetOwner.Margin = new Padding(0, 4, 6, 0);
+        _btnResetOwner.Text = "Сбросить пароль владельца";
+        _btnResetOwner.Width = 210;
 
         folderFlow.Controls.Add(_btnOpenFolder);
         folderFlow.Controls.Add(_btnOpenData);

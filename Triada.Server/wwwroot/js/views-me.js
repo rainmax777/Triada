@@ -2,7 +2,8 @@ import { api } from './api.js';
 import { state, setting } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox, field, formValues,
-  toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS
+  toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS,
+  sumMoney, errorNotice
 } from './ui.js';
 
 const CHILD_KEY = 'triada.child';
@@ -259,8 +260,7 @@ export async function MeSubscriptionsPage(root) {
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
       const history = subs.filter((s) => s.status !== 'active' && s.status !== 'frozen');
       const openInvoices = invoices.filter((i) => i.status === 'open');
-      const debt = active.reduce((sum, s) => sum + Number(s.debt || 0), 0)
-        + openInvoices.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+      const debt = sumMoney(active, 'debt', openInvoices, 'amount');
 
       body.innerHTML = `
         ${debt > 0 ? `<div class="notice">Задолженность по абонементам и счетам: <b>${money(debt)}</b>
@@ -351,7 +351,7 @@ export async function MeSubscriptionsPage(root) {
         };
       });
     } catch (e) {
-      body.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      body.innerHTML = `${errorNotice(e)}`;
     }
   }
 
@@ -404,8 +404,7 @@ export async function MePaymentsPage(root) {
       ]);
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
       const open = invoices.filter((i) => i.status === 'open');
-      const debt = active.reduce((sum, s) => sum + Number(s.debt || 0), 0)
-        + open.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+      const debt = sumMoney(active, 'debt', open, 'amount');
 
       debtBox.innerHTML = `<div class="card">
         <div class="card-head"><h3>К оплате сейчас</h3>${debt > 0 ? '<span class="badge bad more">есть долг</span>' : '<span class="badge good more">всё оплачено</span>'}</div>
@@ -446,7 +445,7 @@ export async function MePaymentsPage(root) {
           </tr>`).join('')}</tbody>
         </table></div>`}`;
     } catch (e) {
-      debtBox.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      debtBox.innerHTML = `${errorNotice(e)}`;
     }
   }
 

@@ -1,9 +1,8 @@
 import { api } from './api.js';
-import { openModal, esc, money, fmtDate, fmtDateTime, toast, emptyState } from './ui.js';
+import { openModal, esc, money, isHidden, fmtDate, fmtDateTime, toast, emptyState, METHOD_LABELS, errorNotice } from './ui.js';
 import { openPaymentForm } from './views-admin.js';
 
 const STATUS_LABELS = { present: 'был', late: 'опоздал', absent: 'прогул', excused: 'уважительная' };
-const METHOD_LABELS = { cash: 'наличные', card: 'карта', transfer: 'перевод', online: 'онлайн' };
 
 /* Глобальный поиск: ученики, родители, преподаватели. Открывается по Ctrl+K. */
 export function openSearch() {
@@ -40,7 +39,7 @@ export function openSearch() {
       box.innerHTML = renderResults(data);
       bindRows();
     } catch (e) {
-      box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      box.innerHTML = `${errorNotice(e)}`;
     }
   };
 
@@ -119,7 +118,7 @@ export async function openStudentCard(studentId, fallbackName = '') {
   try {
     data = await api.get(`/api/search/student/${studentId}`);
   } catch (e) {
-    root.querySelector('.modal-body').innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    root.querySelector('.modal-body').innerHTML = `${errorNotice(e)}`;
     return;
   }
 
@@ -133,10 +132,10 @@ export async function openStudentCard(studentId, fallbackName = '') {
       <div class="kv"><span class="k">Телефон</span><span>${esc(s.phone || '—')}</span></div>
       <div class="kv"><span class="k">Площадка</span><span>${esc(s.location_name || '—')}</span></div>
       <div class="kv"><span class="k">Группы</span><span>${esc((data.groups || []).map((g) => g.name).join(' · ') || '—')}</span></div>
-      <div class="kv"><span class="k">Долг</span><span>${Number(data.debt) > 0
-        ? `<b style="color:#ff9c9c">${money(data.debt)}</b>`
+      <div class="kv"><span class="k">Долг</span><span>${isHidden(data.debt) ? money(data.debt)
+        : Number(data.debt) > 0 ? `<b style="color:#ff9c9c">${money(data.debt)}</b>`
         : '<span class="badge good">нет</span>'}</span></div>
-      ${Number(data.prepaid) > 0 ? `<div class="kv"><span class="k">Предоплата</span><span>${money(data.prepaid)}</span></div>` : ''}
+      ${isHidden(data.prepaid) || Number(data.prepaid) > 0 ? `<div class="kv"><span class="k">Предоплата</span><span>${money(data.prepaid)}</span></div>` : ''}
       ${s.medical_note ? `<div class="notice" style="margin-top:10px">Здоровье: ${esc(s.medical_note)}</div>` : ''}
     </div>
 
@@ -152,7 +151,7 @@ export async function openStudentCard(studentId, fallbackName = '') {
         <td><b>${esc(x.tariff_name || 'Абонемент')}</b><div class="small muted">${esc(x.group_name || '')}</div></td>
         <td class="small nowrap">до ${esc(fmtDate(x.ends_on))}</td>
         <td class="num">${Number(x.lessons_total) === 0 ? '∞' : `${x.lessons_left}/${x.lessons_total}`}</td>
-        <td class="num">${Number(x.debt) > 0 ? `<b style="color:#ff9c9c">${money(x.debt)}</b>` : '—'}</td>
+        <td class="num">${isHidden(x.debt) ? money(x.debt) : Number(x.debt) > 0 ? `<b style="color:#ff9c9c">${money(x.debt)}</b>` : '—'}</td>
         <td>${x.status === 'frozen' ? '<span class="badge warn">заморожен</span>' : '<span class="badge good">активен</span>'}</td>
       </tr>`).join('')}</tbody></table></div>`
       : emptyState('Действующих абонементов нет')}
@@ -175,7 +174,8 @@ export async function openStudentCard(studentId, fallbackName = '') {
       </tr>`).join('')}</tbody></table></div>`
       : emptyState('Оплат пока нет')}`;
 
-  m.root.querySelector('[data-act="pay"]').onclick = () => {
+  const payBtn = m.root.querySelector('[data-act="pay"]');
+  if (payBtn) payBtn.onclick = () => {
     m.close();
     openPaymentForm({ studentId: Number(studentId), amount: Number(data.debt) > 0 ? Number(data.debt) : null, onSaved: () => toast('Оплата сохранена', 'good') });
   };

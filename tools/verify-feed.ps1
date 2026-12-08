@@ -1,12 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$Path = (Join-Path $PSScriptRoot '..\feed.json'),
-    [switch]$Quiet
+    [string]$Path = ''
 )
 
 # Validates feed.json from branch releases: versions, order, assets and links.
 # Read-only; exits 1 with a list of problems.
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty in a param default, so the repo feed is resolved here.
+if (-not $Path) { $Path = Join-Path (Split-Path -Parent $PSScriptRoot) 'feed.json' }
 $errors = New-Object System.Collections.Generic.List[string]
 
 if (-not (Test-Path -LiteralPath $Path)) { throw "Feed not found: $Path" }
@@ -47,7 +48,5 @@ if ($errors.Count -gt 0) {
     Write-Host ('Feed check failed: ' + $Path + ', problems: ' + $errors.Count)
     exit 1
 }
-if (-not $Quiet) {
-    Write-Host ('Feed is valid: ' + $Path + ', versions: ' + $versions.Count + ', latest ' + $feed.latest)
-}
+Write-Host ('Feed is valid: ' + $Path + ', versions: ' + $versions.Count + ', latest ' + $feed.latest)
 exit 0

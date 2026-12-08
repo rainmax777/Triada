@@ -209,7 +209,7 @@ public static class Seed
     /// Только Windows: на Unix файл создаётся закрытым сразу.
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static bool Protect(string path)
+    internal static bool Protect(string path)
     {
         try
         {

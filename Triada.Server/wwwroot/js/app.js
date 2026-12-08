@@ -1,6 +1,6 @@
 import { api } from './api.js';
-import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper } from './store.js';
-import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO } from './ui.js';
+import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
+import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
 import { OwnerDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
@@ -10,7 +10,7 @@ import { openSearch } from './views-search.js';
 import {
   StudentsPage, ParentsPage, TrainersPage, GroupsPage, TariffsPage, CatalogsPage,
   PaymentsPage, SubscriptionsPage, InvoicesPage, DebtorsPage, RequestsPage, SalaryPage, ExpensesPage,
-  AnnouncementsPage, SettingsPage, AuditPage, WeekdayPage, AdminsPage, ClosuresPage, UpdatesPage
+  AnnouncementsPage, SettingsPage, MessagesPage, AuditPage, WeekdayPage, AdminsPage, ClosuresPage, UpdatesPage
 } from './views-admin.js';
 
 /* ---------- иконки ---------- */
@@ -64,32 +64,34 @@ const ROUTES = {
   },
   calendar: {
     title: 'Расписание',
+    permission: 'trainer',
     render: (root) => (isOwner() ? OwnerCalendarPage(root) : TrainerCalendarPage(root))
   },
-  students: { title: 'Ученики', render: StudentsPage, staff: true },
-  parents: { title: 'Родители', render: ParentsPage, staff: true },
+  students: { title: 'Ученики', render: StudentsPage, staff: true, permission: 'students' },
+  parents: { title: 'Родители', render: ParentsPage, staff: true, permission: 'students' },
   trainers: { title: 'Преподаватели', render: TrainersPage, owner: true },
-  groups: { title: 'Группы', render: GroupsPage, owner: true },
-  slots: { title: 'Шаблоны расписания', render: WeekdayPage, owner: true },
-  tariffs: { title: 'Тарифы', render: TariffsPage, owner: true },
-  catalogs: { title: 'Справочники', render: CatalogsPage, owner: true },
-  payments: { title: 'Платежи', render: PaymentsPage, staff: true },
-  subscriptions: { title: 'Абонементы', render: SubscriptionsPage, staff: true },
-  invoices: { title: 'Счета', render: InvoicesPage, staff: true },
-  debtors: { title: 'Должники', render: DebtorsPage, staff: true },
-  requests: { title: 'Заявки на оплату', render: RequestsPage, staff: true },
+  groups: { title: 'Группы', render: GroupsPage, owner: true, permission: 'references' },
+  slots: { title: 'Шаблоны расписания', render: WeekdayPage, owner: true, permission: 'references' },
+  tariffs: { title: 'Тарифы', render: TariffsPage, owner: true, permission: 'references' },
+  catalogs: { title: 'Справочники', render: CatalogsPage, owner: true, permission: 'references' },
+  payments: { title: 'Платежи', render: PaymentsPage, staff: true, permission: 'finance' },
+  subscriptions: { title: 'Абонементы', render: SubscriptionsPage, staff: true, permission: 'finance' },
+  invoices: { title: 'Счета', render: InvoicesPage, staff: true, permission: 'invoices' },
+  debtors: { title: 'Должники', render: DebtorsPage, staff: true, permission: 'finance' },
+  requests: { title: 'Заявки на оплату', render: RequestsPage, staff: true, permission: 'finance' },
   salary: { title: 'Зарплаты сотрудников', render: SalaryPage, owner: true },
   expenses: { title: 'Расходы', render: ExpensesPage, owner: true },
-  announcements: { title: 'Объявления', render: AnnouncementsPage, staff: true },
-  settings: { title: 'Настройки школы', render: SettingsPage, owner: true },
-  closures: { title: 'Форс-мажор', render: ClosuresPage, owner: true },
-  admins: { title: 'Администраторы', render: AdminsPage, owner: true },
-  audit: { title: 'Журнал действий', render: AuditPage, owner: true },
-  updates: { title: 'Обновления', render: UpdatesPage, owner: true },
+  announcements: { title: 'Объявления', render: AnnouncementsPage, staff: true, permission: 'announcements' },
+  settings: { title: 'Настройки школы', render: SettingsPage, owner: true, permission: 'settings' },
+  closures: { title: 'Форс-мажор', render: ClosuresPage, owner: true, permission: 'references' },
+  admins: { title: 'Администраторы', render: AdminsPage, owner: true, permission: 'staff' },
+  audit: { title: 'Журнал действий', render: AuditPage, owner: true, permission: 'settings' },
+  updates: { title: 'Обновления', render: UpdatesPage, owner: true, permission: 'updates' },
   feedback: { title: 'Ошибки', render: FeedbackPage, owner: true },
-  ops: { title: 'Операции', render: OpsPage, staff: true },
-  'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage },
-  'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage },
+  messages: { title: 'Настройка сообщений', render: MessagesPage, owner: true, permission: 'settings' },
+  ops: { title: 'Операции', render: OpsPage, staff: true, permission: 'ops' },
+  'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage, permission: 'trainer' },
+  'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage, permission: 'trainer' },
   me: { title: 'Главная', render: MeHome },
   'me-schedule': { title: 'Расписание', render: MeSchedulePage },
   'me-subscriptions': {
@@ -132,6 +134,7 @@ const NAV = {
         { route: 'catalogs', label: 'Справочники', icon: 'pin' },
         { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
         { route: 'settings', label: 'Школа', icon: 'gear' },
+        { route: 'messages', label: 'Настройка сообщений', icon: 'inbox' },
         { route: 'closures', label: 'Форс-мажор', icon: 'alert' },
         { route: 'audit', label: 'Журнал', icon: 'history' },
         { route: 'ops', label: 'Операции', icon: 'chart' },
@@ -262,7 +265,7 @@ function renderLogin() {
       await boot();
       toast(`Здравствуйте, ${state.user.name.split(' ')[0]}!`, 'good');
     } catch (err) {
-      errorBox.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${esc(err.message)}</div>`;
+      errorBox.innerHTML = errorNotice(err, 'Ошибка', 'margin-bottom:14px');
       btn.disabled = false;
       btn.textContent = 'Войти';
     }
@@ -336,7 +339,7 @@ function renderPasswordChange() {
       toast('Пароль изменён — добро пожаловать!', 'good');
       await boot();
     } catch (err) {
-      errorBox.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${esc(err.message)}</div>`;
+      errorBox.innerHTML = errorNotice(err, 'Ошибка', 'margin-bottom:14px');
       submit.disabled = false;
       submit.textContent = 'Сменить пароль и продолжить';
     }
@@ -350,9 +353,13 @@ function hasTrainerProfile() {
 }
 
 function renderShell() {
-  let nav = (NAV[state.user.role] || NAV.student).map((group) => ({ ...group, items: [...group.items] }));
+  let nav = (NAV[state.user.role] || NAV.student)
+    .map((group) => ({ ...group, items: [...group.items] }))
+    // закрытые владельцем разделы не показываем в меню: сервер всё равно ответит 403
+    .map((group) => ({ ...group, items: group.items.filter((item) => canOpenRoute(item.route)) }))
+    .filter((group) => group.items.length > 0);
   // Администратор с профилем преподавателя сохраняет доступ к своим занятиям и зарплате.
-  if (state.user.role === 'admin' && hasTrainerProfile()) {
+  if (state.user.role === 'admin' && hasTrainerProfile() && can('trainer')) {
     nav.unshift({
       label: 'Преподавание',
       items: [
@@ -361,6 +368,18 @@ function renderShell() {
         { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' }
       ]
     });
+  }
+  // Выданные владельцем разделы добавляем администратору отдельной группой.
+  if (state.user.role === 'admin') {
+    const shown = new Set(nav.flatMap((group) => group.items.map((item) => item.route)));
+    const icons = {
+      groups: 'layers', slots: 'clock', tariffs: 'wallet', catalogs: 'pin',
+      closures: 'alert', settings: 'gear', audit: 'history', updates: 'download', admins: 'users'
+    };
+    const extra = Object.keys(ROUTES)
+      .filter((route) => !shown.has(route) && ROUTES[route].owner && canOpenRoute(route))
+      .map((route) => ({ route, label: String(ROUTES[route].title), icon: icons[route] || 'gear' }));
+    if (extra.length > 0) nav.push({ label: 'Доступ владельца', items: extra });
   }
   const dev = !!state.user.isDeveloper;
   const viewOptions = [
@@ -534,6 +553,8 @@ async function openProfile() {
         ${field({ name: 'email', label: 'Email', type: 'email', value: me.email || '' })}
       </div>
       <button class="btn" data-act="save-contacts" type="button">Сохранить контакты</button>
+      <div class="section-title">Уведомления на устройстве</div>
+      <div id="push-settings"><div class="small muted">Проверяем…</div></div>
       <div class="section-title">Смена пароля</div>
       <div class="form-row">
         ${field({ name: 'current', label: 'Текущий пароль', type: 'password', required: true })}
@@ -560,6 +581,109 @@ async function openProfile() {
       m.close();
     } catch (e) { toast(e.message, 'bad'); }
   };
+  mountPushSettings(root.querySelector('#push-settings'));
+}
+
+/* ---------- push-уведомления ---------- */
+function pushSupported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext;
+}
+
+function pushKeyBytes(value) {
+  const text = String(value || '');
+  const pad = '='.repeat((4 - (text.length % 4)) % 4);
+  const raw = atob(text.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  return Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+}
+
+function pushUnsupportedHint() {
+  if (isIos()) {
+    return 'На iPhone уведомления работают только в установленном приложении: «Поделиться» → «На экран „Домой“», затем откройте его с этого ярлыка. Нужен адрес по HTTPS.';
+  }
+  return 'Нужен защищённый адрес (HTTPS) или localhost. По локальной сети http://192.168.x.x браузер уведомления не разрешает.';
+}
+
+async function mountPushSettings(box) {
+  if (!box) return;
+  if (!pushSupported()) {
+    box.innerHTML = `<p class="small muted">Этот браузер не поддерживает push-уведомления. ${esc(pushUnsupportedHint())}</p>`;
+    return;
+  }
+
+  let info = { key: '', devices: 0 };
+  try {
+    info = await api.get('/api/push/key');
+  } catch (e) {
+    box.innerHTML = errorNotice(e);
+    return;
+  }
+
+  let sub = null;
+  try {
+    sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  } catch { /* подписки ещё нет */ }
+  let note = '';
+
+  const render = () => {
+    box.innerHTML = `
+      <p class="small muted">Важные события — резервные копии, напоминания, заявки и назначения — приходят на это устройство, даже когда кабинет закрыт.</p>
+      ${note ? `<div class="form-hint" style="margin:0 0 10px">${esc(note)}</div>` : ''}
+      <div class="kv"><span class="k">Это устройство</span><span>${sub ? 'подключено' : 'не подключено'}</span></div>
+      ${Number(info.devices) > 0 ? `<div class="kv"><span class="k">Всего устройств</span><span>${Number(info.devices)}</span></div>` : ''}
+      <button class="btn ${sub ? '' : 'btn-primary'}" data-act="push-toggle" type="button">${sub ? 'Отключить на этом устройстве' : 'Включить уведомления'}</button>`;
+    box.querySelector('[data-act="push-toggle"]').onclick = async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      note = '';
+      try {
+        if (sub) {
+          const previous = sub;
+          const result = await api.post('/api/push/unsubscribe', { endpoint: sub.endpoint });
+          sub = null;
+          info.devices = Number(result.devices) || 0;
+          await previous.unsubscribe().catch(() => {});
+          toast('Уведомления отключены', 'good');
+        } else {
+          let permission = Notification.permission;
+          if (permission === 'default') permission = await Notification.requestPermission();
+          if (permission !== 'granted') {
+            note = 'Браузер запретил уведомления. Разрешите их в настройках сайта и попробуйте снова.';
+          } else {
+            const reg = await navigator.serviceWorker.ready;
+            const created = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: pushKeyBytes(info.key)
+            });
+            try {
+              const result = await api.post('/api/push/subscribe', created.toJSON());
+              info.devices = Number(result.devices) || 1;
+              sub = created;
+              toast('Уведомления включены', 'good');
+            } catch (err) {
+              await created.unsubscribe().catch(() => {});
+              throw err;
+            }
+          }
+        }
+      } catch (err) {
+        note = err?.name === 'NotAllowedError'
+          ? 'Браузер запретил уведомления для этого сайта.'
+          : (err?.message || 'Не удалось изменить подписку');
+      }
+      render();
+    };
+  };
+  render();
+}
+
+/* Подписка на этом устройстве могла обновиться (например, после обновления браузера). */
+async function syncPushSubscription() {
+  if (!pushSupported() || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await api.post('/api/push/subscribe', sub.toJSON());
+  } catch { /* уведомления не должны мешать входу и работе */ }
 }
 
 /* Режим разработчика: выбор кабинета отдельно от своего профиля. */
@@ -581,7 +705,7 @@ async function mountDeveloperView(box) {
   try {
     users = await api.get('/api/dev/users');
   } catch (e) {
-    box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    box.innerHTML = errorNotice(e);
     return;
   }
   const stored = Number(localStorage.getItem('triada.viewUser')) || 0;
@@ -638,12 +762,30 @@ function setActive(route) {
   });
 }
 
+/* Раздел открыт, если роль его допускает и владелец не снял право в карточке. */
+function canOpenRoute(route) {
+  const def = ROUTES[route];
+  if (!def) return false;
+  if (def.permission && !can(def.permission)) return false;
+  // разделы владельца открываются администратору только выданным правом
+  if (def.owner && !isOwner() && !(def.permission && can(def.permission))) return false;
+  if (def.staff && !canManage()) return false;
+  return true;
+}
+
+/* Первый доступный раздел: после закрытия прав текущий может быть недоступен. */
+function firstRoute() {
+  const preferred = defaultRoute();
+  if (canOpenRoute(preferred)) return preferred;
+  return Object.keys(ROUTES).find(canOpenRoute) || preferred;
+}
+
 async function renderRoute() {
   if (!state.user) return;
-  const route = (location.hash.replace(/^#\/?/, '').split('?')[0] || defaultRoute());
+  const route = (location.hash.replace(/^#\/?/, '').split('?')[0] || firstRoute());
   let def = ROUTES[route];
-  if (!def || (def.owner && !isOwner()) || (def.staff && !canManage())) {
-    location.hash = '#/' + defaultRoute();
+  if (!canOpenRoute(route)) {
+    location.hash = '#/' + firstRoute();
     return;
   }
   closeSidebar();
@@ -655,7 +797,9 @@ async function renderRoute() {
   try {
     await def.render(view);
   } catch (e) {
-    view.innerHTML = `<div class="notice bad">${esc(e.message || 'Не удалось загрузить раздел')}</div>`;
+    view.innerHTML = e?.status === 0
+      ? '<div class="empty">Данные появятся, когда восстановится связь.</div>'
+      : errorNotice(e);
   }
   window.scrollTo(0, 0);
 }
@@ -679,8 +823,9 @@ async function boot() {
     return;
   }
   if (!document.getElementById('view')) renderShell();
-  if (!location.hash) location.hash = '#/' + defaultRoute();
+  if (!location.hash) location.hash = '#/' + firstRoute();
   else await renderRoute();
+  syncPushSubscription();
 }
 
 window.addEventListener('triada:unauthorized', () => {

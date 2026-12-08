@@ -5,13 +5,33 @@ function Get-TriadaMachineDataDir {
     try { return [Environment]::GetEnvironmentVariable('TRIADA_DATA_DIR', 'Machine') } catch { return $null }
 }
 
+# The folder set by TRIADA_DATA_DIR (machine first, then this process), or ''.
+function Get-TriadaConfiguredDataDir {
+    foreach ($value in @((Get-TriadaMachineDataDir), $env:TRIADA_DATA_DIR)) {
+        if ($value -and $value.Trim().Length -gt 0) { return $value.Trim() }
+    }
+    return ''
+}
+
 # One rule for every script: the machine variable wins (the service reads that),
 # then the process variable, then <app>\data.
-function Resolve-TriadaDataDir([string]$AppDir) {
-    foreach ($value in @((Get-TriadaMachineDataDir), $env:TRIADA_DATA_DIR)) {
-        if ($value -and $value.Trim().Length -gt 0) { return [IO.Path]::GetFullPath($value.Trim()) }
-    }
+function Resolve-TriadaDataDir([string]$AppDir, [string]$Configured = (Get-TriadaConfiguredDataDir)) {
+    if ($Configured) { return [IO.Path]::GetFullPath($Configured.Trim()) }
     return [IO.Path]::GetFullPath((Join-Path $AppDir 'data'))
+}
+
+# Polls a health URL until it answers ok or the time is out; $null on timeout.
+function Wait-TriadaHealth([string]$Url, [int]$Seconds) {
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        try {
+            $health = Invoke-RestMethod -Uri $Url -TimeoutSec 3
+            if ($health.ok) { return $health }
+        }
+        catch { }
+        Start-Sleep -Seconds 2
+    }
+    return $null
 }
 
 # Same rule as the manager: empty means <data>\releases, a relative path starts

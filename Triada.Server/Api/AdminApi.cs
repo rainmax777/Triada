@@ -35,8 +35,11 @@ public static class AdminApi
     private static readonly HashSet<string> AdminResources = new(StringComparer.OrdinalIgnoreCase)
         { "invoices", "announcements" };
 
+    // право «Сотрудники, роли и права других» позволяет администратору управлять
+    // любой ролью, как владельцу; без него он видит и меняет только учеников и родителей
     private static bool CanManageRole(CurrentUser user, string role)
-        => user.IsOwner || role is "student" or "parent";
+        => user.IsOwner || role is "student" or "parent"
+           || (user.IsAdmin && user.Can("staff") && role is not "owner");
 
     private static readonly Dictionary<string, Resource> Resources = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -121,7 +124,7 @@ public static class AdminApi
             var user = ctx.Require("owner", "admin");
             var role = ctx.Request.Query["role"].ToString();
             var q = ctx.Request.Query["q"].ToString().Trim();
-            if (user.IsAdmin && role is not ("student" or "parent"))
+            if (user.IsAdmin && !user.Can("staff") && role is not ("student" or "parent"))
                 return Api.Fail("Администратор может просматривать только учеников и родителей", 403);
             using var c = db.Open();
             // телефон разработчику не ищется: в поиске по школе он тоже выключен
@@ -167,7 +170,7 @@ public static class AdminApi
             sql += " ORDER BY u.full_name COLLATE ru, u.id";
             var rows = c.Rows(sql, args.ToArray());
             // разработчику данные видны без контактов, адреса и медицинской заметки
-            if (user.IsDeveloper) foreach (var row in rows) Api.MaskPersonal(row);
+            foreach (var row in rows) Api.MaskPersonal(user, row);
             return Api.Ok(rows);
         });
 
@@ -445,6 +448,69 @@ public static class AdminApi
             return Api.Ok(new { ok = true });
         });
 
+        // ---------- точечные права администратора и разработчика ----------
+        // Владелец открывает карточку сотрудника и ставит галочки разделов: снятое
+        // право закрывает раздел на сервере, даже если страница открыта по ссылке.
+        app.MapGet("/api/admin/users/{id:long}/permissions", (HttpContext ctx, Db db, long id) =>
+        {
+            var owner = ctx.Require("owner");
+            using var c = db.Open();
+            var row = c.Row("SELECT role, full_name FROM users WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Пользователь не найден", 404);
+            var role = (string)row["role"]!;
+            if (role is not ("admin" or "developer"))
+                return Api.Fail("Права настраиваются только для администратора и разработчика");
+            var overrides = Permissions.Overrides(c, id)
+                .ToDictionary(x => x.Key, x => x.Allowed, StringComparer.OrdinalIgnoreCase);
+            var effective = Permissions.Load(c, id, role);
+            var items = Permissions.For(role).Select(def => new
+            {
+                key = def.Key,
+                group = def.Group,
+                label = def.Label,
+                allowed = effective.TryGetValue(def.Key, out var on) && on,
+                overridden = overrides.ContainsKey(def.Key)
+            }).ToList();
+            return Api.Ok(new { id, role, name = row["full_name"], permissions = items });
+        });
+
+        app.MapPut("/api/admin/users/{id:long}/permissions", async (HttpContext ctx, Db db, long id) =>
+        {
+            var owner = ctx.Require("owner");
+            var body = await Api.Body(ctx);
+            using var c = db.Open();
+            var row = c.Row("SELECT role, full_name FROM users WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Пользователь не найден", 404);
+            var role = (string)row["role"]!;
+            if (role is not ("admin" or "developer"))
+                return Api.Fail("Права настраиваются только для администратора и разработчика");
+
+            if (!body.TryGetValue("permissions", out var list) || list.ValueKind != JsonValueKind.Object)
+                return Api.Fail("Нужен список прав");
+            var values = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in list.EnumerateObject())
+            {
+                var def = Permissions.Find(item.Name);
+                if (def is null || !Permissions.IsFor(role, def.Key))
+                    return Api.Fail($"Неизвестное право: {item.Name}");
+                values[def.Key] = item.Value.ValueKind != JsonValueKind.False;
+            }
+            if (values.Count == 0) return Api.Fail("Нужен список прав");
+
+            using (var tx = c.BeginTransaction())
+            {
+                foreach (var (key, allowed) in values)
+                    c.Exec("""
+                        INSERT INTO user_permissions(user_id,permission,allowed) VALUES(@u,@p,@a)
+                        ON CONFLICT(user_id,permission) DO UPDATE SET allowed=@a
+                        """, ("@u", id), ("@p", key), ("@a", allowed ? 1 : 0));
+                tx.Commit();
+            }
+            Audit.Write(c, owner.RealId, "permissions_update", "user", id,
+                string.Join(", ", values.Select(x => x.Key + "=" + (x.Value ? "да" : "нет"))));
+            return Api.Ok(new { ok = true });
+        });
+
         // ---------- преподаватель ↔ администратор ----------
         // Преподаватель сохраняет профиль и группы, получая доступ администратора.
         app.MapPost("/api/admin/users/{id:long}/role", async (HttpContext ctx, Db db, long id) =>
@@ -499,7 +565,8 @@ public static class AdminApi
         {
             var user = ctx.Require("owner", "admin");
             if (!TryResource(resource, out var res)) return Api.Fail("Неизвестный раздел", 404);
-            if (user.IsAdmin && !AdminResources.Contains(resource)) return Api.Fail("Недостаточно прав", 403);
+            if (user.IsAdmin && !AdminResources.Contains(resource) && !user.Can(Permissions.ResourceKey(resource)))
+                return Api.Fail("Недостаточно прав", 403);
             var from = ctx.Request.Query["from"].ToString();
             var to = ctx.Request.Query["to"].ToString();
             var studentId = ctx.Request.Query["studentId"].ToString();
@@ -537,7 +604,8 @@ public static class AdminApi
         {
             var owner = ctx.Require("owner", "admin");
             if (!TryResource(resource, out var res)) return Api.Fail("Неизвестный раздел", 404);
-            if (owner.IsAdmin && !AdminResources.Contains(resource)) return Api.Fail("Недостаточно прав", 403);
+            if (owner.IsAdmin && !AdminResources.Contains(resource) && !owner.Can(Permissions.ResourceKey(resource)))
+                return Api.Fail("Недостаточно прав", 403);
             var body = await Api.Body(ctx);
             var values = new Dictionary<string, object?>();
             foreach (var col in res.Columns)
@@ -615,7 +683,8 @@ public static class AdminApi
         {
             var owner = ctx.Require("owner", "admin");
             if (!TryResource(resource, out var res)) return Api.Fail("Неизвестный раздел", 404);
-            if (owner.IsAdmin && !AdminResources.Contains(resource)) return Api.Fail("Недостаточно прав", 403);
+            if (owner.IsAdmin && !AdminResources.Contains(resource) && !owner.Can(Permissions.ResourceKey(resource)))
+                return Api.Fail("Недостаточно прав", 403);
             var body = await Api.Body(ctx);
             var values = new Dictionary<string, object?>();
             foreach (var col in res.Columns)
@@ -704,7 +773,8 @@ public static class AdminApi
         {
             var owner = ctx.Require("owner", "admin");
             if (!TryResource(resource, out var res)) return Api.Fail("Неизвестный раздел", 404);
-            if (owner.IsAdmin && !AdminResources.Contains(resource)) return Api.Fail("Недостаточно прав", 403);
+            if (owner.IsAdmin && !AdminResources.Contains(resource) && !owner.Can(Permissions.ResourceKey(resource)))
+                return Api.Fail("Недостаточно прав", 403);
             using var c = db.Open();
             if (owner.IsAdmin && res.Table == "invoices")
             {

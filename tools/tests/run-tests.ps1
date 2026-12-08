@@ -24,31 +24,18 @@ foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $root 'tools') -Filter 
 
 Write-Host '== папка данных'
 $app = Join-Path $env:TEMP 'triada-app'
-$machine = Get-TriadaMachineDataDir
-$saved = $env:TRIADA_DATA_DIR
-try {
-    if ($machine) {
-        # На этой машине переменная уровня компьютера задана: она и главнее.
-        Check 'переменная уровня компьютера главнее' `
-            ((Resolve-TriadaDataDir $app) -eq [IO.Path]::GetFullPath($machine))
-    } else {
-        $env:TRIADA_DATA_DIR = $null
-        Check 'по умолчанию <app>\data' ((Resolve-TriadaDataDir $app) -eq (Join-Path $app 'data'))
+$custom = Join-Path $env:TEMP 'triada-data-test'
+# Явно заданный путь главнее; без него берётся <app>\data.
+Check 'заданная папка данных' `
+    ((Resolve-TriadaDataDir $app $custom) -eq [IO.Path]::GetFullPath($custom))
+Check 'пробелы вокруг пути' `
+    ((Resolve-TriadaDataDir $app (' ' + $custom + ' ')) -eq [IO.Path]::GetFullPath($custom))
+Check 'по умолчанию <app>\data' ((Resolve-TriadaDataDir $app '') -eq (Join-Path $app 'data'))
 
-        $custom = Join-Path $env:TEMP 'triada-data-test'
-        $env:TRIADA_DATA_DIR = $custom
-        Check 'TRIADA_DATA_DIR процесса' ((Resolve-TriadaDataDir $app) -eq [IO.Path]::GetFullPath($custom))
-
-        $env:TRIADA_DATA_DIR = ' ' + $custom + ' '
-        Check 'пробелы вокруг пути' ((Resolve-TriadaDataDir $app) -eq [IO.Path]::GetFullPath($custom))
-    }
-
-    $base = Join-Path $env:TEMP 'triada-data-test'
-    Check 'каталог релизов по умолчанию' ((Resolve-TriadaReleasesDir $app $base '') -eq (Join-Path $base 'releases'))
-    Check 'относительный ReleasesDir' `
-        ((Resolve-TriadaReleasesDir $app $base 'rel') -eq [IO.Path]::GetFullPath((Join-Path $app 'rel')))
-}
-finally { $env:TRIADA_DATA_DIR = $saved }
+$base = Join-Path $env:TEMP 'triada-data-test'
+Check 'каталог релизов по умолчанию' ((Resolve-TriadaReleasesDir $app $base '') -eq (Join-Path $base 'releases'))
+Check 'относительный ReleasesDir' `
+    ((Resolve-TriadaReleasesDir $app $base 'rel') -eq [IO.Path]::GetFullPath((Join-Path $app 'rel')))
 
 Write-Host '== каталог релизов'
 $stage = Join-Path $env:TEMP ('triada-tests-' + [guid]::NewGuid().ToString('N'))

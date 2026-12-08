@@ -79,6 +79,8 @@ public static class MetaApi
             Api.MaskFor(user, trainers);
             Api.MaskFor(user, students);
             Api.MaskFor(user, parents);
+            // цены тарифов — тоже деньги: разработчику без dev.finance без цифр
+            Api.MaskMoney(user, tariffs);
 
             return Api.Ok(new
             {
@@ -93,6 +95,9 @@ public static class MetaApi
                 groups,
                 students,
                 parents,
+                // действующие права администратора/разработчика: по ним меню
+                // прячет закрытые владельцем разделы
+                permissions = user.Permissions,
                 user
             });
         });

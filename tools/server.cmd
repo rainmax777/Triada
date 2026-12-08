@@ -2,10 +2,17 @@
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
+rem config.cmd — файл конкретной установки: в пакет он не входит, поэтому при чистой
+rem установке создаём его из образца config.sample.cmd.
 if not exist "%~dp0config.cmd" (
-  echo config.cmd not found next to server.cmd
-  if /i not "%~1"=="/quiet" pause
-  exit /b 1
+  if exist "%~dp0config.sample.cmd" (
+    copy /y "%~dp0config.sample.cmd" "%~dp0config.cmd" >nul
+    echo config.cmd created from config.sample.cmd
+  ) else (
+    echo config.cmd not found next to server.cmd
+    if /i not "%~1"=="/quiet" pause
+    exit /b 1
+  )
 )
 call "%~dp0config.cmd"
 

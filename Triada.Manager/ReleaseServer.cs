@@ -279,9 +279,7 @@ internal static class ReleaseServerRuntime
                 name = "Triada",
                 version = typeof(ReleaseServerRuntime).Assembly.GetName().Version?.ToString(3) ?? "0.0.0",
                 latest = feed.Latest,
-                count = feed.Releases.Count,
-                dir = root,
-                time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                count = feed.Releases.Count
             }, method);
             return;
         }

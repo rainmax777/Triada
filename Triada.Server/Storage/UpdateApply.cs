@@ -45,6 +45,19 @@ public static class UpdateApply
     };
 
     /// <summary>
+    /// Файлы конкретной установки: порт, внешний адрес, логин владельца, пароли и
+    /// настройки менеджера. В пакет они попадают только как шаблоны, поэтому из
+    /// пакета их не распаковывают и не копируют поверх работающей установки.
+    /// </summary>
+    public static readonly string[] LocalFiles =
+    {
+        "config.cmd", "server.cmd", "owner-password.txt", "manager.settings.json"
+    };
+
+    public static bool IsLocalFile(string path)
+        => LocalFiles.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Копирует новую сборку в папку сервера. При сбое копирования немедленно возвращает
     /// прежнюю сборку из резервной копии и повторно не запускает копирование; если вернуть
     /// копию не удалось, оставляет метку и возвращает <see cref="UpdateApplyOutcome.Blocked"/>.
@@ -84,7 +97,8 @@ public static class UpdateApply
 
         try
         {
-            CopyTree(pkgDir, appDir, stamp, log);
+            // файлы конкретной установки (config.cmd с внешним адресом и т. п.) не трогаем
+            CopyTree(pkgDir, appDir, stamp, log, preserveLocal: true);
             return UpdateApplyOutcome.Ok;
         }
         catch (Exception ex)
@@ -204,7 +218,8 @@ public static class UpdateApply
 
     // ---------- файловые операции ----------
 
-    private static void CopyTree(string source, string target, string stamp, Action<string>? log = null)
+    private static void CopyTree(string source, string target, string stamp, Action<string>? log = null,
+        bool preserveLocal = false)
     {
         if (!Directory.Exists(source)) throw new DirectoryNotFoundException("нет папки " + source);
 
@@ -215,6 +230,7 @@ public static class UpdateApply
             var relative = Path.GetRelativePath(source, file);
             var first = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
             if (string.Equals(first, "data", StringComparison.OrdinalIgnoreCase)) continue;
+            if (preserveLocal && IsLocalFile(relative)) continue;
             // журналы запуска не восстанавливаем: иначе откат затирает следы попытки
             if (IsRuntimeFile(relative)) continue;
 

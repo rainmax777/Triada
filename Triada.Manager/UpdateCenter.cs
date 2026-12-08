@@ -43,12 +43,6 @@ internal static class UpdateCenter
     private static readonly string[] Required = UpdateApply.Required.Append("wwwroot/js/app.js").ToArray();
     private const long MaxUncompressedBytes = 800L * 1024 * 1024;
 
-    // файлы конкретной установки: из пакета их не берём никогда
-    private static readonly string[] KeepLocal =
-    {
-        "config.cmd", "owner-password.txt", "manager.settings.json", "server.cmd"
-    };
-
     public static string UpdatesRoot => Path.Combine(AppPaths.DataDir, "updates");
     public static string StampDir(string stamp) => Path.Combine(UpdatesRoot, stamp);
     public static string PkgDir(string stamp) => Path.Combine(StampDir(stamp), "pkg");
@@ -213,7 +207,8 @@ internal static class UpdateCenter
                 // данные школы и файлы конкретной установки из пакета не берём
                 if (path.Equals("data", StringComparison.OrdinalIgnoreCase) ||
                     path.StartsWith("data/", StringComparison.OrdinalIgnoreCase)) continue;
-                if (KeepLocal.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)) continue;
+                // файлы конкретной установки (config.cmd, server.cmd, пароли) не берём из пакета
+                if (UpdateApply.IsLocalFile(path)) continue;
 
                 var dest = Path.GetFullPath(Path.Combine(pkgDir, path));
                 if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))

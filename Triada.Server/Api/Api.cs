@@ -32,12 +32,20 @@ public static class Api
     {
         var user = ctx.User();
         if (user is null) throw new ApiException("Нужно войти в систему", 401);
+        // разработчику разделы доступны для просмотра, а суммы скрываются в ответах
         if (user.IsDeveloper) return user;
         // Иерархия ролей задана в одном месте (CurrentUser.InRole): владелец может
         // всё, администратор — то же, что преподаватель. Маршруты не должны
         // перечислять роль администратора вручную — иначе один из них снова
         // вернёт 403, как было в «Моих учениках».
-        if (roles.Length > 0 && !roles.Any(user.InRole)) throw new ApiException("Недостаточно прав", 403);
+        if (roles.Length > 0 && !roles.Any(user.InRole))
+        {
+            // владелец может выдать администратору отдельный раздел в карточке
+            // сотрудника («Права»): маршрут пускает по этому праву
+            var section = Permissions.ForPath(ctx.Request.Path);
+            if (!(user.IsAdmin && section is not null && user.Can(section)))
+                throw new ApiException("Недостаточно прав", 403);
+        }
         return user;
     }
 
@@ -65,7 +73,7 @@ public static class Api
     public static CurrentUser RequireExport(this HttpContext ctx, params string[] roles)
     {
         var user = RequireSession(ctx, roles);
-        if (user.IsDeveloper)
+        if (user.IsDeveloper && !user.Can("dev.exports"))
             throw new ApiException("Режим разработчика: выгрузка данных запрещена", 403);
         return user;
     }
@@ -203,14 +211,16 @@ public static class Api
     public static void MaskPersonal(Dictionary<string, object?> row)
     {
         MaskContacts(row);
-        foreach (var key in new[] { "address", "medical_note" })
-            if (row.ContainsKey(key)) row[key] = MaskText(Convert.ToString(row[key]));
+        MaskTextFields(row);
     }
 
-    /// <summary>Строка ответа: у разработчика из неё убираются контакты.</summary>
+    /// <summary>
+    /// Строка ответа разработчику: контакты и личные данные скрыты, если владелец
+    /// не открыл соответствующее право в его карточке.
+    /// </summary>
     public static Dictionary<string, object?> MaskFor(CurrentUser user, Dictionary<string, object?> row)
     {
-        if (user.IsDeveloper) MaskContacts(row);
+        MaskForUser(user, row, personal: false);
         return row;
     }
 
@@ -218,8 +228,67 @@ public static class Api
     public static List<Dictionary<string, object?>> MaskFor(CurrentUser user,
         List<Dictionary<string, object?>> rows)
     {
-        if (user.IsDeveloper) foreach (var row in rows) MaskContacts(row);
+        foreach (var row in rows) MaskForUser(user, row, personal: false);
         return rows;
+    }
+
+    /// <summary>Строка ученика: ещё адрес и медицинская заметка.</summary>
+    public static Dictionary<string, object?> MaskPersonal(CurrentUser user, Dictionary<string, object?> row)
+    {
+        MaskForUser(user, row, personal: true);
+        return row;
+    }
+
+    /// <summary>
+    /// Разработчику без права dev.finance разделы деньги показываются, но цифры в них
+    /// скрыты, как конфиденциальная информация: интерфейс остаётся рабочим.
+    /// </summary>
+    public static bool FinanceHidden(CurrentUser? user) =>
+        user is { IsDeveloper: true } && !user.Can("dev.finance");
+
+    /// <summary>Сумма, скрытая в режиме разработчика вместо цифр.</summary>
+    public const string HiddenMoney = "•••";
+
+    private static readonly HashSet<string> MoneyKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "amount", "price", "base_price", "amount_paid", "debt", "sub_debt", "invoice_debt",
+        "total_debt", "debt_total", "tariff_price", "admin_salary", "salary", "pay_value",
+        "payments_base", "accrued", "paid", "balance", "income", "expenses", "profit",
+        "avg_payment"
+    };
+
+    /// <summary>Суммы в строке ответа: цифры заменяются на «•••».</summary>
+    public static void MaskMoney(Dictionary<string, object?> row)
+    {
+        foreach (var key in row.Keys.ToList())
+            if (MoneyKeys.Contains(key) && row[key] is not null) row[key] = HiddenMoney;
+    }
+
+    /// <summary>Строки с суммами: у разработчика без dev.finance цифры скрыты.</summary>
+    public static List<Dictionary<string, object?>> MaskMoney(CurrentUser user,
+        List<Dictionary<string, object?>> rows)
+    {
+        if (!FinanceHidden(user)) return rows;
+        foreach (var row in rows) MaskMoney(row);
+        return rows;
+    }
+
+    /// <summary>Отдельная сумма в ответе: разработчику без dev.finance — без цифр.</summary>
+    public static object Money(CurrentUser user, double value) =>
+        FinanceHidden(user) ? HiddenMoney : Math.Round(value, 2);
+
+    private static void MaskForUser(CurrentUser user, Dictionary<string, object?> row, bool personal)
+    {
+        if (!user.IsDeveloper) return;
+        if (!user.Can("dev.contacts")) MaskContacts(row);
+        if (personal && !user.Can("dev.personal")) MaskTextFields(row);
+        if (FinanceHidden(user)) MaskMoney(row);
+    }
+
+    private static void MaskTextFields(Dictionary<string, object?> row)
+    {
+        foreach (var key in new[] { "address", "medical_note" })
+            if (row.ContainsKey(key)) row[key] = MaskText(Convert.ToString(row[key]));
     }
 }
 

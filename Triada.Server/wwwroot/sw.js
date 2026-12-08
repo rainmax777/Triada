@@ -1,5 +1,6 @@
-/* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера. */
-const CACHE = 'triada-v3';
+/* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера,
+   push-уведомления о важных событиях. */
+const CACHE = 'triada-v4';
 const SHELL = [
   '/',
   '/index.html',
@@ -57,4 +58,43 @@ self.addEventListener('fetch', (event) => {
         return caches.match('/offline.html');
       })
   );
+});
+
+/* ---------- push-уведомления ---------- */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { title: 'ТриадА', body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || 'ТриадА';
+  const options = {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    // один тег на уведомление: повторная доставка заменит плашку, а не добавит вторую
+    tag: data.tag || 'triada',
+    renotify: false,
+    data: { link: data.link || '', kind: data.kind || 'info' }
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const link = (event.notification.data && event.notification.data.link) || '';
+  const target = link ? new URL(link, self.location.origin).href : self.location.origin + '/';
+
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if (new URL(client.url).origin !== self.location.origin) continue;
+      // данные подтянутся заново, а хэш переведёт кабинет на нужный раздел
+      try { await client.navigate(target); } catch { /* вкладка могла закрыться */ }
+      try { await client.focus(); } catch { /* фокус не критичен */ }
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
 });

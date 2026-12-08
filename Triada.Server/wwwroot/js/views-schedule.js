@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateFull, isoDate, todayISO, Calendar, openModal, confirmBox,
-  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS
+  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice
 } from './ui.js';
 
 const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
@@ -482,7 +482,7 @@ export async function TrainerSalaryPage(root) {
           <p class="small muted" style="margin-top:14px">Выплаты фиксирует владелец школы в разделе «Зарплаты». Если цифры расходятся — напишите ему.</p>
         </div>`;
     } catch (e) {
-      box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      box.innerHTML = `${errorNotice(e)}`;
     }
   };
   input.onchange = load;

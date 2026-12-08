@@ -67,7 +67,7 @@ public sealed class ReminderWorker : BackgroundService
             """, ("@limit", now.AddHours(-hours).ToString("yyyy-MM-ddTHH:mm")));
         foreach (var row in overdue)
         {
-            Notify.Staff(c, "warning", "Не отмечены посещения",
+            Notify.Owner(c, "warning", "Не отмечены посещения",
                 $"Занятие «{row["group_name"]}» {row["starts_at"]}: отметьте посещения или завершите занятие.",
                 "#/calendar", $"lesson-unmarked:{row["id"]}");
         }
@@ -95,16 +95,16 @@ public sealed class ReminderWorker : BackgroundService
         if (!stale && DateTime.TryParse(backup.LastSuccessAt, out var at))
             stale = (now - at).TotalHours > alertHours;
         if (backup.LastError.Length > 0)
-            Notify.Staff(c, "alert", "Резервная копия не создана",
+            Notify.Monitoring(c, "alert", "Резервная копия не создана",
                 backup.LastError, "#/ops", $"backup-error:{dayKey}");
         else if (stale)
-            Notify.Staff(c, "alert", "Резервная копия устарела",
+            Notify.Monitoring(c, "alert", "Резервная копия устарела",
                 backup.LastSuccessAt.Length == 0
                     ? "Проверенных копий ещё нет."
                     : $"Последняя копия: {backup.LastSuccessAt}.",
                 "#/ops", $"backup-stale:{dayKey}");
         else if (backup.ExternalDir.Length > 0 && backup.ExternalError.Length > 0)
-            Notify.Staff(c, "alert", "Внешняя копия не создана",
+            Notify.Monitoring(c, "alert", "Внешняя копия не создана",
                 backup.ExternalError, "#/ops", $"backup-external:{dayKey}");
 
         // Компьютер и диск: пороги задаются в настройках школы.
@@ -115,7 +115,7 @@ public sealed class ReminderWorker : BackgroundService
             var drive = new DriveInfo(root);
             var freeGb = drive.AvailableFreeSpace / 1024d / 1024d / 1024d;
             if (drive.TotalSize > 0 && freeGb < diskLimitGb)
-                Notify.Staff(c, "alert", "Мало места на диске",
+                Notify.Monitoring(c, "alert", "Мало места на диске",
                     $"Свободно {freeGb:0.#} ГБ из {drive.TotalSize / 1024d / 1024d / 1024d:0.#} ГБ (порог {diskLimitGb} ГБ). " +
                     "Проверьте резервные копии, обновления и скриншоты обращений.",
                     "#/ops", $"disk-low:{dayKey}");
@@ -125,13 +125,13 @@ public sealed class ReminderWorker : BackgroundService
         var machine = MachineStats.Read();
         var memoryLimit = Math.Clamp(Notify.Int(c, "alert_memory_percent", 90), 50, 100);
         if (machine.MemoryLoadPercent >= memoryLimit)
-            Notify.Staff(c, "alert", "Высокая загрузка памяти",
+            Notify.Monitoring(c, "alert", "Высокая загрузка памяти",
                 $"Память компьютера занята на {machine.MemoryLoadPercent}% (порог {memoryLimit}%). " +
                 "Закройте лишние программы или перезагрузите ПК.",
                 "#/ops", $"memory-high:{dayKey}");
         var cpuLimit = Math.Clamp(Notify.Int(c, "alert_cpu_percent", 90), 50, 100);
         if (machine.CpuPercent is double cpu && cpu >= cpuLimit)
-            Notify.Staff(c, "alert", "Высокая загрузка процессора",
+            Notify.Monitoring(c, "alert", "Высокая загрузка процессора",
                 $"Процессор компьютера загружен на {cpu:0.#}% (порог {cpuLimit}%).",
                 "#/ops", $"cpu-high:{dayKey}");
 

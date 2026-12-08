@@ -13,13 +13,18 @@ public sealed record LoginResult(CurrentUser? User, string? Token, TimeSpan Retr
 }
 
 public sealed record CurrentUser(long Id, string Role, string Name, string Login, string Phone, string Email,
-    long? ActualId = null, string? ActualRole = null, bool MustChangePassword = false)
+    long? ActualId = null, string? ActualRole = null, bool MustChangePassword = false,
+    IReadOnlyDictionary<string, bool>? Permissions = null)
 {
     public bool IsDeveloper => (ActualRole ?? Role) == "developer";
     public long RealId => ActualId ?? Id;
     public bool IsOwner => Role == "owner";
     public bool IsAdmin => Role == "admin";
     public bool CanManage => IsDeveloper || IsOwner || IsAdmin;
+
+    /// <summary>Право из карточки: умолчание роли или отметка владельца.</summary>
+    public bool Can(string permission)
+        => Permissions is not null && Permissions.TryGetValue(permission, out var allowed) && allowed;
     public bool IsTrainer => Role == "trainer";
     public bool IsStudent => Role == "student";
     public bool IsParent => Role == "parent";
@@ -289,6 +294,11 @@ public sealed class AuthService
         var mustChange = row.TryGetValue("must_change_password", out var mustChangeFlag) &&
                          Convert.ToInt64(mustChangeFlag ?? 0L) != 0 &&
                          ForcePasswordChangeEnabled(c);
+        // точечные права читаются на каждом запросе: снятая владельцем галочка
+        // закрывает раздел сразу, без повторного входа
+        IReadOnlyDictionary<string, bool>? permissions = role is "admin" or "developer"
+            ? Permissions.Load(c, id, role)
+            : null;
         return new CurrentUser(
             id, role,
             (string)row["full_name"]!,
@@ -297,7 +307,8 @@ public sealed class AuthService
             row["email"] as string ?? "",
             role == "developer" ? id : null,
             role == "developer" ? role : null,
-            mustChange);
+            mustChange,
+            permissions);
     }
 
     /// <summary>

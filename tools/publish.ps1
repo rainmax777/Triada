@@ -20,8 +20,7 @@ $Prod = Join-Path $Dist "Triada-prod"
 $DataDir = Resolve-TriadaDataDir $Prod
 # Fail fast: a data folder set by TRIADA_DATA_DIR must exist; only the default
 # <prod>\data may be created. Otherwise the catalog would land in the wrong place.
-$configuredData = Get-TriadaMachineDataDir
-if (-not $configuredData) { $configuredData = $env:TRIADA_DATA_DIR }
+$configuredData = Get-TriadaConfiguredDataDir
 if ($configuredData -and -not (Test-Path -LiteralPath $DataDir)) {
     throw "Data folder from TRIADA_DATA_DIR not found: $DataDir"
 }
@@ -72,15 +71,12 @@ if (-not $SkipLocal) {
 
     $dest = Join-Path $FilesDir ("Triada-" + $Version + ".zip")
     if (Test-Path -LiteralPath $dest) {
-        $same = $false
-        try { $same = ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -eq $Sha) } catch { $same = $false }
-        if ($same) {
-            # Same content in two places: keep one file and link both paths to it.
-            Remove-Item -LiteralPath $dest -Force
-        } else {
+        # Same content is linked again below; a rebuilt archive under the same
+        # version replaces the old one.
+        if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $Sha) {
             Write-Warning ("Local catalog file differs, replacing: " + $dest)
-            Remove-Item -LiteralPath $dest -Force
         }
+        Remove-Item -LiteralPath $dest -Force
     }
     try {
         New-Item -ItemType HardLink -Path $dest -Target $Zip | Out-Null
@@ -146,10 +142,8 @@ if (-not $SkipLocal) {
     Write-Host ("  local: " + $entries.Count + " releases in " + $CatalogPath + ", latest " + $cat.latest)
 
     # The catalog must describe real files: the release server trusts it.
+    # Entries without a file were dropped above, so only size and checksum can differ.
     $integrity = Test-TriadaCatalog $CatalogDir
-    if ($integrity.Missing.Count -gt 0) {
-        Write-Warning ("Local catalog has missing files: " + ($integrity.Missing -join ", "))
-    }
     if ($integrity.Mismatched.Count -gt 0) {
         throw ("Local catalog has wrong size or checksum: " + ($integrity.Mismatched -join ", "))
     }
@@ -204,7 +198,7 @@ if (-not $SkipGitHub) {
                 }
             }
 
-                        # Feed must describe the uploaded asset, not a local rebuild of the same version.
+            # Feed must describe the uploaded asset, not a local rebuild of the same version.
             $assetSize = $Size
             $assetSha = $Sha
             $relInfo = & gh api ("repos/" + $Repo + "/releases/tags/" + $tag) 2>&1

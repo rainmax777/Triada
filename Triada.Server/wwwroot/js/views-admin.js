@@ -6,14 +6,9 @@ import {
 import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
-  METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge
+  isHidden, sumOf,
+  METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
-
-const head = (title, desc, actions = '') => `
-  <div class="page-head">
-    <div><h1>${esc(title)}</h1>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}</div>
-    ${actions ? `<div class="actions">${actions}</div>` : ''}
-  </div>`;
 
 const btn = (label, act, cls = '') => `<button class="btn ${cls}" data-act="${act}" type="button">${label}</button>`;
 const trainerIdsOf = (row) => String(row?.trainer_ids || row?.trainer_id || '')
@@ -323,6 +318,22 @@ function openPasswordForm(user) {
 /* ================= администраторы ================= */
 export async function AdminsPage(root) {
   const admins = await api.get('/api/admin/users?role=admin');
+  // Учётная запись разработчика — отдельная карточка со своими правами.
+  const developers = isOwner()
+    ? await api.get('/api/admin/users?role=developer').catch(() => [])
+    : [];
+  const devBlock = developers.length === 0 ? '' : `
+    <h2 style="margin:26px 0 10px;font-size:18px">Разработчик</h2>
+    ${table([{ label: 'Разработчик' }, { label: 'Логин' }, { label: 'Статус' }, { label: '', num: true }],
+      developers, (d) => `<tr data-dev-id="${d.id}">
+        <td><b>${esc(d.full_name)}</b></td>
+        <td class="mono small">${esc(d.login)}</td>
+        <td>${badgeActive(d.active)}</td>
+        <td><div class="row-actions">
+          ${iconBtn('Права', 'rights', 'Точечные права разработчика')}
+          ${iconBtn('Пароль', 'pass', 'Сменить пароль разработчика')}
+        </div></td>
+      </tr>`, 'Разработчика нет')}`;
   root.innerHTML = head('Администраторы', 'Доступ к ученикам, оплатам и счетам выбранных площадок',
     btn('+ Добавить администратора', 'add', 'btn-primary'))
     + table([
@@ -335,15 +346,19 @@ export async function AdminsPage(root) {
       <td>${badgeActive(a.active)}</td>
       <td><div class="row-actions">
         ${iconBtn('Изменить', 'edit', 'Редактировать')}
+        ${isOwner() ? iconBtn('Права', 'rights', 'Точечные права администратора') : ''}
         ${a.specialization !== null && a.specialization !== undefined ? iconBtn('Препод', 'trainer', 'Вернуть роль преподавателя (доступ администратора снимется)') : ''}
         ${iconBtn('Пароль', 'pass', 'Сбросить пароль')}
         ${iconBtn('Удалить', 'del', 'Удалить', 'btn-danger')}
-      </div></td></tr>`, 'Администраторов пока нет');
+      </div></td></tr>`, 'Администраторов пока нет')
+    + devBlock;
 
   root.querySelector('[data-act="add"]').onclick = () => openAdminForm(null, () => AdminsPage(root));
   root.querySelectorAll('tr[data-id]').forEach((tr) => {
     const admin = admins.find((x) => Number(x.id) === Number(tr.dataset.id));
     tr.querySelector('[data-act="edit"]').onclick = () => openAdminForm(admin, () => AdminsPage(root));
+    const rightsBtn = tr.querySelector('[data-act="rights"]');
+    if (rightsBtn) rightsBtn.onclick = () => openPermissions(admin);
     tr.querySelector('[data-act="pass"]').onclick = () => openPasswordForm(admin);
     const trainerBtn = tr.querySelector('[data-act="trainer"]');
     if (trainerBtn) trainerBtn.onclick = async () => {
@@ -363,6 +378,63 @@ export async function AdminsPage(root) {
       catch (e) { toast(e.message, 'bad'); }
     };
   });
+
+  root.querySelectorAll('tr[data-dev-id]').forEach((tr) => {
+    const dev = developers.find((x) => Number(x.id) === Number(tr.dataset.devId));
+    const rightsBtn = tr.querySelector('[data-act="rights"]');
+    if (rightsBtn) rightsBtn.onclick = () => openPermissions(dev);
+    tr.querySelector('[data-act="pass"]').onclick = () => openPasswordForm(dev);
+  });
+}
+
+/* Точечные права сотрудника: владелец снимает и ставит галочки разделов. */
+async function openPermissions(user) {
+  let data;
+  try {
+    data = await api.get(`/api/admin/users/${user.id}/permissions`);
+  } catch (e) {
+    toast(e.message, 'bad');
+    return;
+  }
+  const groups = [];
+  for (const item of data.permissions) {
+    let group = groups.find((g) => g.group === item.group);
+    if (!group) groups.push(group = { group: item.group, items: [] });
+    group.items.push(item);
+  }
+  const m = openModal({
+    title: 'Права · ' + data.name,
+    wide: true,
+    content: `<p class="small muted">Права настраиваются точечно для этой учётной записи.
+        Снятая галочка закрывает раздел на сервере, а не только в меню.</p>
+      ${groups.map((group) => `<div style="border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:12px;margin-bottom:10px">
+        <div class="small muted" style="margin-bottom:6px">${esc(group.group)}</div>
+        ${group.items.map((item) => `<label style="display:flex;gap:10px;align-items:flex-start;margin:6px 0">
+          <input type="checkbox" data-key="${esc(item.key)}"${item.allowed ? ' checked' : ''}>
+          <span>${esc(item.label)}${item.overridden ? ' <span class="small muted">· изменено</span>' : ''}</span>
+        </label>`).join('')}
+      </div>`).join('')}
+      ${data.role === 'developer' ? '<p class="small muted">Разработчик открывает школу только для чтения: запись данных и выгрузки по умолчанию запрещены.</p>' : ''}`,
+    footer: `${btn('Отмена', 'close')}${btn('Сохранить права', 'save', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const permissions = {};
+    r.querySelectorAll('input[type="checkbox"][data-key]').forEach((box) => {
+      permissions[box.dataset.key] = box.checked;
+    });
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saveBtn.disabled = true;
+    try {
+      await api.put(`/api/admin/users/${user.id}/permissions`, { permissions });
+      toast('Права сохранены', 'good');
+      m.close();
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+    }
+  };
 }
 
 function openAdminForm(admin, onSaved) {
@@ -429,7 +501,7 @@ async function crudPage(root, cfg) {
   try {
     rows = await api.get(`/api/admin/res/${cfg.resource}`);
   } catch (e) {
-    root.innerHTML = head(cfg.title, cfg.desc) + `<div class="notice bad">${esc(e.message)}</div>`;
+    root.innerHTML = head(cfg.title, cfg.desc) + `${errorNotice(e)}`;
     return;
   }
 
@@ -782,12 +854,12 @@ export async function PaymentsPage(root) {
     const box = root.querySelector('#pay-box');
     try {
       const rows = await api.get(`/api/admin/payments?from=${f}&to=${t}`);
-      const total = rows.reduce((s, p) => s + Number(p.amount), 0);
+      const total = sumOf(rows, 'amount');
       box.innerHTML = `
         <div class="grid grid-3" style="margin-bottom:14px">
           <div class="stat accent"><div class="label">Поступило за период</div><div class="value">${money(total)}</div></div>
           <div class="stat"><div class="label">Платежей</div><div class="value">${rows.length}</div></div>
-          <div class="stat"><div class="label">Средний платёж</div><div class="value">${money(rows.length ? total / rows.length : 0)}</div></div>
+          <div class="stat"><div class="label">Средний платёж</div><div class="value">${isHidden(total) ? money(total) : money(rows.length ? total / rows.length : 0)}</div></div>
         </div>
         ${rows.length === 0 ? emptyState('Платежей за период нет') : `
         <div class="table-wrap"><table>
@@ -809,7 +881,7 @@ export async function PaymentsPage(root) {
           catch (e) { toast(e.message, 'bad'); }
         };
       });
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
   root.querySelector('[data-act="reload"]').onclick = load;
@@ -933,7 +1005,7 @@ export async function SubscriptionsPage(root) {
         </tr>`;
       }, 'Абонементов нет');
       bindRows(rows, box);
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
   function bindRows(rows, box) {
@@ -1168,7 +1240,7 @@ async function loadFreezeHistory(r, row) {
 /* ================= должники ================= */
 export async function DebtorsPage(root) {
   const rows = await api.get('/api/admin/debtors');
-  const total = rows.reduce((s, d) => s + Number(d.total_debt), 0);
+  const total = sumOf(rows, 'total_debt');
   root.innerHTML = head('Должники', 'Ученики с неоплаченными абонементами, счетами и занятиями',
     exportLink('debtors', {}, 'Экспорт'))
     + `<div class="grid grid-3" style="margin-bottom:14px">
@@ -1253,7 +1325,7 @@ export async function RequestsPage(root) {
           catch (e) { toast(e.message, 'bad'); }
         };
       });
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
   root.querySelectorAll('[data-f]').forEach((c) => {
@@ -1340,7 +1412,7 @@ export async function SalaryPage(root) {
           amount: Number(b.dataset.amount), month: m, onSaved: load
         });
       });
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
   root.querySelector('[data-act="reload"]').onclick = load;
@@ -1398,9 +1470,12 @@ export async function ExpensesPage(root) {
     const box = root.querySelector('#exp-box');
     try {
       const rows = await api.get(`/api/admin/res/expenses?from=${f}&to=${t}`);
-      const total = rows.reduce((s, r) => s + Number(r.amount), 0);
+      const total = sumOf(rows, 'amount');
       const byCat = {};
-      rows.forEach((r) => { byCat[r.category] = (byCat[r.category] || 0) + Number(r.amount); });
+      rows.forEach((r) => {
+        const prev = byCat[r.category];
+        byCat[r.category] = (isHidden(total) || isHidden(prev)) ? '•••' : (prev || 0) + Number(r.amount);
+      });
       box.innerHTML = `
         <div class="grid grid-auto" style="margin-bottom:14px">
           <div class="stat bad"><div class="label">Всего расходов</div><div class="value">${money(total)}</div></div>
@@ -1426,7 +1501,7 @@ export async function ExpensesPage(root) {
           catch (e) { toast(e.message, 'bad'); }
         };
       });
-    } catch (e) { box.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
   root.querySelector('[data-act="reload"]').onclick = load;
@@ -1472,7 +1547,7 @@ export async function InvoicesPage(root) {
   const load = async () => {
     const rows = await api.get('/api/admin/res/invoices');
     const open = rows.filter((r) => r.status === 'open');
-    const openSum = open.reduce((s, r) => s + Number(r.amount), 0);
+    const openSum = sumOf(open, 'amount');
 
     root.innerHTML = head('Счета и начисления', 'Дополнительные начисления: форма, репетиции, индивидуальные занятия',
       btn('+ Счёт', 'add', 'btn-primary'))
@@ -1967,7 +2042,7 @@ async function loadBackupList(root) {
       };
     });
   } catch (e) {
-    box.innerHTML = `<div class="notice bad">Не удалось загрузить список копий: ${esc(e.message)}</div>`;
+    box.innerHTML = errorNotice(e, 'Не удалось загрузить список копий');
   }
 }
 
@@ -2015,13 +2090,62 @@ export async function AuditPage(root) {
 }
 
 /* ================= обновления сервера ================= */
+/* ================= настройка сообщений ================= */
+export async function MessagesPage(root) {
+  const users = await api.get('/api/admin/users');
+  const active = users.filter((u) => u.active);
+  const options = active.map((u) => ({ value: u.id, label: `${u.full_name} · ${roleLabel(u.role)}` }));
+  root.innerHTML = head('Настройка сообщений', 'Кому приходят уведомления и проверка отправки')
+    + `<div class="grid grid-2" style="align-items:start">
+        <div class="card">
+          <div class="card-head"><h3>Кому приходят уведомления</h3></div>
+          <div class="kv"><span class="k">Мониторинг ПК, диск, память и процессор</span><span>владелец и разработчик</span></div>
+          <div class="kv"><span class="k">Резервные копии</span><span>владелец и разработчик</span></div>
+          <div class="kv"><span class="k">Не отмечены посещения</span><span>только владелец</span></div>
+          <div class="kv"><span class="k">Абонементы, заявки, пробные</span><span>владелец и администраторы</span></div>
+          <div class="form-hint" style="margin-top:10px">Проверка идёт каждые 10 минут, повтор за день не дублируется. Состояние всегда видно в «Операции → Мониторинг».</div>
+          <p class="small muted">Чтобы получать push, пользователь включает уведомления на своём устройстве: «Пароль и профиль» → «Уведомления на устройстве». Внутренние уведомления видны в «Операции».</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Тестовое сообщение</h3></div>
+          ${field({ name: 'user_id', label: 'Кому', type: 'select', options: [{ value: '', label: '— выберите пользователя —' }, ...options] })}
+          ${field({ name: 'text', label: 'Текст сообщения', type: 'textarea', rows: 3, value: 'Проверка уведомлений ТриадА.' })}
+          <button class="btn btn-primary" data-act="send" type="button">Отправить тестовое сообщение</button>
+          <div id="msg-result" style="margin-top:10px"></div>
+        </div>
+      </div>`;
+
+  const btn = root.querySelector('[data-act="send"]');
+  btn.onclick = async () => {
+    const v = formValues(root);
+    if (!v.user_id) return toast('Выберите пользователя', 'bad');
+    const box = root.querySelector('#msg-result');
+    btn.disabled = true;
+    btn.textContent = 'Отправляем…';
+    try {
+      const res = await api.post('/api/admin/notifications/test', {
+        user_id: Number(v.user_id), text: v.text
+      });
+      box.innerHTML = `<div class="notice">
+        ${res.devices > 0
+          ? `Сообщение для «${esc(res.name)}» добавлено в уведомления и уйдёт в push на устройств: ${res.devices} (в течение 20 секунд).`
+          : `Сообщение для «${esc(res.name)}» добавлено в уведомления. Подключённых к push устройств нет — push не уйдёт, пока пользователь не включит уведомления в профиле.`}
+      </div>`;
+    } catch (e) {
+      box.innerHTML = errorNotice(e, 'Не удалось отправить сообщение');
+    }
+    btn.disabled = false;
+    btn.textContent = 'Отправить тестовое сообщение';
+  };
+}
+
 export async function UpdatesPage(root) {
   let d;
   try {
     d = await api.get('/api/admin/update');
   } catch (e) {
     root.innerHTML = head('Обновления', 'Установка новой сборки сервера')
-      + `<div class="notice bad">${esc(e.message)}</div>`;
+      + `${errorNotice(e)}`;
     return;
   }
 

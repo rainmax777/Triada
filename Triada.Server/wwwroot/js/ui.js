@@ -1,13 +1,42 @@
+import { OFFLINE_MESSAGE } from './api.js';
+
 /* Общие помощники интерфейса: разметка, модальные окна, календарь, форматирование. */
 
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
 
+export const head = (title, desc, actions = '') => `
+  <div class="page-head">
+    <div><h1>${esc(title)}</h1>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}</div>
+    ${actions ? `<div class="actions">${actions}</div>` : ''}
+  </div>`;
+
+/*
+ * Ошибка загрузки или действия. При обрыве связи её уже показывает общая плашка
+ * #net-banner, поэтому вторую такую же плашку не рисуем.
+ */
+export const errorNotice = (e, fallback = 'Не удалось загрузить раздел', style = '') =>
+  (e && e.status === 0) ? '' : `<div class="notice bad"${style ? ` style="${style}"` : ''}>${esc(e?.message || fallback)}</div>`;
+
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const nf2 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
-export const money = (n) => `${nf.format(Number(n) || 0)} ₽`;
-export const moneyExact = (n) => `${nf2.format(Number(n) || 0)} ₽`;
+/* сумма, скрытая сервером (режим разработчика): вместо цифр «•••» */
+const HIDDEN = '•••';
+export const isHidden = (v) => typeof v === 'string' && v.includes(HIDDEN);
+export const money = (n) => (isHidden(n) ? HIDDEN : `${nf.format(Number(n) || 0)} ₽`);
+export const moneyExact = (n) => (isHidden(n) ? HIDDEN : `${nf2.format(Number(n) || 0)} ₽`);
+/* сумма по строкам таблицы: если хотя бы одна скрыта, итог тоже без цифр */
+export const sumOf = (rows, key) => ((rows || []).some((r) => isHidden(r?.[key]))
+  ? HIDDEN
+  : (rows || []).reduce((s, r) => s + Number(r?.[key] || 0), 0));
+/* итог по двум спискам (долг по абонементам и счетам) */
+export const sumMoney = (rowsA, keyA, rowsB, keyB) => {
+  const hidden = (rows, key) => (rows || []).some((r) => isHidden(r?.[key]));
+  if (hidden(rowsA, keyA) || hidden(rowsB, keyB)) return HIDDEN;
+  const sum = (rows, key) => (rows || []).reduce((s, r) => s + Number(r?.[key] || 0), 0);
+  return sum(rowsA, keyA) + sum(rowsB, keyB);
+};
 export const num = (n) => nf.format(Number(n) || 0);
 
 export function plural(n, forms) {
@@ -79,6 +108,8 @@ export function avatar(name, size = '') {
 
 /* ---------- уведомления ---------- */
 export function toast(message, type = '') {
+  // обрыв связи уже показан общей плашкой — не дублируем тостом
+  if (message === OFFLINE_MESSAGE) return;
   const host = document.getElementById('toasts');
   const el = document.createElement('div');
   el.className = `toast ${type}`;

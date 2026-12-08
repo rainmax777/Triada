@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $app = Join-Path $root 'dist\Triada-prod'
 $healthUrl = "http://127.0.0.1:$Port/api/health"
+. (Join-Path $PSScriptRoot 'lib\triada.ps1')
 
 function Write-Step([string]$text) {
     Write-Host ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $text)
@@ -49,16 +50,7 @@ if ($service.Status -ne 'Running') { throw "Служба не запустила
 Write-Step 'служба запущена'
 
 Write-Step 'жду ответ /api/health...'
-$until = (Get-Date).AddSeconds($HealthSeconds)
-$health = $null
-while ((Get-Date) -lt $until) {
-    try {
-        $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 3
-        if ($health.ok) { break }
-    }
-    catch { }
-    Start-Sleep -Seconds 2
-}
+$health = Wait-TriadaHealth $healthUrl $HealthSeconds
 if ($null -eq $health -or -not $health.ok) {
     throw "Сервер не ответил за $HealthSeconds с. Смотрите $app\server.log и $app\manager.log."
 }

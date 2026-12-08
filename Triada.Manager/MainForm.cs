@@ -86,6 +86,7 @@ internal partial class MainForm : Form
 
         _btnSaveServer.Click += async (_, _) => await SaveServerSettingsAsync();
         _btnOpenConfig.Click += (_, _) => OpenConfigInNotepad();
+        _btnResetOwner.Click += async (_, _) => await RunBusyAsync("Пароль владельца", ResetOwnerPasswordAsync);
         _btnOpenFolder.Click += (_, _) => OpenFolder(AppPaths.Dir);
         _btnOpenData.Click += (_, _) => OpenFolder(AppPaths.DataDir);
 
@@ -187,6 +188,7 @@ internal partial class MainForm : Form
             _btnRestart.Enabled = active && !_busy;
             _btnCheck.Enabled = !_busy;
             _btnOpenSite.Enabled = !_busy;
+            _btnResetOwner.Enabled = !_busy;
             _btnServiceInstall.Enabled = !_busy;
 
             var hostReady = !string.IsNullOrWhiteSpace(_cfg.PrimaryHost);
@@ -712,6 +714,67 @@ internal partial class MainForm : Form
         _txtBackupDir.Text = "";
         _txtBackupKey.Text = "";
         await SaveBackupSettingsAsync();
+    }
+
+    /* ================= пароль владельца ================= */
+
+    /// <summary>
+    /// Забытый пароль владельца: серверный exe в режиме восстановления меняет хеш
+    /// в базе, закрывает сеансы владельца и отдаёт новый пароль только этому окну.
+    /// </summary>
+    private async Task ResetOwnerPasswordAsync()
+    {
+        var cfg = ConfigData.Load();
+        if (!File.Exists(AppPaths.ServerExe))
+        {
+            ShowError("Рядом с программой нет Triada.exe — восстановить пароль нечем.");
+            return;
+        }
+
+        var answer = MessageBox.Show(this,
+            $"Сбросить пароль владельца «{cfg.OwnerLogin}»?\r\n\r\n" +
+            "Новый пароль появится в следующем окне и сохранится в owner-password.txt.\r\n" +
+            "Все текущие входы владельца закроются, а при первом входе он обязан будет сменить пароль.",
+            "Пароль владельца", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (answer != DialogResult.Yes) return;
+
+        var run = await Task.Run(() => ProcessRunner.Run(AppPaths.ServerExe,
+            new[] { "--reset-owner-password", AppPaths.DataDir }, 120000));
+
+        var login = OutputValue(run.Output, "LOGIN=") ?? cfg.OwnerLogin;
+        var password = OutputValue(run.Output, "PASSWORD=");
+        var file = OutputValue(run.Output, "FILE=");
+        if (run.ExitCode != 0 || string.IsNullOrEmpty(password))
+        {
+            // сам пароль в журнал не попадает
+            ManagerLog.Write($"owner password reset failed: exit={run.ExitCode} {run.All}");
+            ShowError("Не удалось сбросить пароль владельца:\n\n" +
+                      (run.All.Length > 0 ? run.All : "Triada.exe не ответил."));
+            return;
+        }
+
+        ManagerLog.Write($"owner password reset: ok, file set={(file is not null)}");
+        var copied = false;
+        try { Clipboard.SetText(password); copied = true; } catch { }
+
+        MessageBox.Show(this,
+            "Пароль владельца восстановлен. Прежние входы закрыты.\r\n\r\n" +
+            $"Логин: {login}\r\nПароль: {password}\r\n\r\n" +
+            (file is not null ? $"Пароль записан в {file}\r\n" : "Файл owner-password.txt сохранить не удалось.\r\n") +
+            (copied ? "Пароль скопирован в буфер обмена.\r\n" : "") +
+            "Сейчас же войдите и смените его на свой.",
+            "Пароль владельца", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    /// <summary>Значение строки вида KEY=value из вывода Triada.exe.</summary>
+    private static string? OutputValue(string output, string prefix)
+    {
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith(prefix, StringComparison.Ordinal)) return line[prefix.Length..].Trim();
+        }
+        return null;
     }
 
     /* ================= обновления ================= */

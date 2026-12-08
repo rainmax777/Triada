@@ -21,6 +21,10 @@ export class ApiError extends Error {
   }
 }
 
+export const OFFLINE_MESSAGE = 'Нет связи с сервером. Проверьте, что компьютер со школой включён.';
+
+const offlineError = () => new ApiError(OFFLINE_MESSAGE, 0);
+
 function notifyConnection(online) {
   try {
     window.dispatchEvent(new CustomEvent(online ? 'triada:online' : 'triada:offline'));
@@ -53,7 +57,7 @@ async function request(path, { method = 'GET', body, idempotencyKey } = {}) {
     }, method);
   } catch {
     notifyConnection(false);
-    throw new ApiError('Нет связи с сервером. Проверьте, что компьютер со школой включён.', 0);
+    throw offlineError();
   }
   notifyConnection(true);
 
@@ -85,7 +89,7 @@ export const api = {
       });
     } catch {
       notifyConnection(false);
-      throw new ApiError('Нет связи с сервером. Проверьте, что компьютер со школой включён.', 0);
+      throw offlineError();
     }
     notifyConnection(true);
     const type = res.headers.get('content-type') || '';

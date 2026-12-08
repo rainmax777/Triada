@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-08T04:36:41Z",
-    "latest":  "1.1.34",
+    "generatedAt":  "2026-12-08T06:26:29Z",
+    "latest":  "1.1.35",
     "releases":  [
+                     {
+                         "version":  "1.1.35",
+                         "releasedAt":  "2026-12-08",
+                         "notes":  "Уведомления: тихие часы по местному времени, ночная сводка одной плашкой, повторные попытки доставки (1/5/20/60 мин), матрица событий и личные настройки, кнопка повторной отправки, страница «Настройка сообщений».",
+                         "file":  "Triada-1.1.35.zip",
+                         "sizeBytes":  91650764,
+                         "sha256":  "4DF8C6A260ABDE7915E1F7D016F1D30BFCF4882EE755A35E339ADB394B89C225",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.35/Triada-1.1.35.zip"
+                     },
                      {
                          "version":  "1.1.34",
                          "releasedAt":  "2026-12-08",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91569288,
                          "sha256":  "2775FC9A114B3150C1780CA163E5B514BF5995F1B6E541094FC4D32CCDBA100F",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.30/Triada-1.1.30.zip"
-                     },
-                     {
-                         "version":  "1.1.29",
-                         "releasedAt":  "2026-12-03",
-                         "notes":  "Несколько адресов ленты обновлений: адреса вводятся по одному в строке, проверка идёт по очереди, а адрес, сработавший последним, проверяется первым. В разделе «Обновления» видны все адреса, ключ и состояние проверки.",
-                         "file":  "Triada-1.1.29.zip",
-                         "sizeBytes":  91568690,
-                         "sha256":  "5307AE6F346A4EBDD7F7F6B7E711A26E992F20DD1202A098311AF88255BE2FDE",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.29/Triada-1.1.29.zip"
                      }
                  ]
 }

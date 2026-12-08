@@ -4,8 +4,9 @@ using Triada.Data;
 namespace Triada.Api;
 
 /// <summary>
-/// Подписка устройства на push-уведомления. Маршруты вне /api/ops: уведомления
-/// нужны не только сотрудникам, а любому вошедшему пользователю.
+/// Подписка устройства на push-уведомления, личные настройки и проверка доставки.
+/// Маршруты вне /api/ops: уведомления нужны не только сотрудникам, а любому
+/// вошедшему пользователю.
 /// </summary>
 public static class PushApi
 {
@@ -55,6 +56,232 @@ public static class PushApi
             return Api.Ok(new { ok = true, devices = PushNotifications.DeviceCount(c, user.RealId) });
         }).AllowDeveloperWrite();
 
+        app.MapPost("/api/push/unsubscribe", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            var endpoint = body.Str("endpoint").Trim();
+            using var c = db.Open();
+            var removed = PushNotifications.Unsubscribe(c, user.RealId, endpoint);
+            if (removed)
+                Audit.Write(c, user.RealId, "push_unsubscribe", "push", null,
+                    "устройство отключено от уведомлений");
+            return Api.Ok(new { ok = true, devices = PushNotifications.DeviceCount(c, user.RealId) });
+        }).AllowDeveloperWrite();
+
+        // ---------- устройства пользователя ----------
+
+        // POST, а не GET: адрес подписки — секрет устройства и не должен попадать в журналы
+        app.MapPost("/api/push/devices", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            var current = body.Str("endpoint").Trim();
+            using var c = db.Open();
+            var items = c.Rows("""
+                SELECT id, endpoint, user_agent, created_at FROM push_subscriptions
+                WHERE user_id=@u ORDER BY id DESC
+                """, ("@u", user.RealId))
+                .Select(r => new
+                {
+                    id = Convert.ToInt64(r["id"]),
+                    name = DeviceName(Convert.ToString(r["user_agent"]) ?? ""),
+                    created_at = Convert.ToString(r["created_at"]) ?? "",
+                    current = current.Length > 0 &&
+                              string.Equals(Convert.ToString(r["endpoint"]), current, StringComparison.Ordinal)
+                }).ToList();
+            return Api.Ok(new { items, devices = items.Count });
+        }).AllowDeveloperWrite();
+
+        app.MapPost("/api/push/revoke", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            if (body.LngOrNull("id") is not long id) return Api.Fail("Не выбрано устройство");
+            using var c = db.Open();
+            var removed = c.Exec("DELETE FROM push_subscriptions WHERE id=@id AND user_id=@u",
+                ("@id", id), ("@u", user.RealId));
+            if (removed > 0)
+                Audit.Write(c, user.RealId, "push_unsubscribe", "push", id, "устройство отключено из профиля");
+            return Api.Ok(new { ok = removed > 0, devices = PushNotifications.DeviceCount(c, user.RealId) });
+        }).AllowDeveloperWrite();
+
+        // ---------- личные предпочтения ----------
+
+        app.MapGet("/api/push/prefs", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            var items = Notify.Events.Select(e => new
+            {
+                key = e.Key,
+                title = e.Title,
+                hint = e.Hint,
+                applicable = Notify.RolesFor(c, e.Key).Contains(user.Role),
+                enabled = Notify.Allows(c, e.Key, user.RealId)
+            }).ToList();
+            return Api.Ok(new { items });
+        });
+
+        app.MapPost("/api/push/prefs", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            var evt = body.Str("evt").Trim();
+            var def = Notify.Find(evt);
+            if (def is null) return Api.Fail("Неизвестное событие");
+            using var c = db.Open();
+            c.Exec("""
+                INSERT INTO notification_prefs(user_id, evt, enabled) VALUES(@u, @e, @on)
+                ON CONFLICT(user_id, evt) DO UPDATE SET enabled=excluded.enabled
+                """, ("@u", user.RealId), ("@e", def.Key), ("@on", body.Bool("enabled", true) ? 1 : 0));
+            Audit.Write(c, user.RealId, "notification_prefs", "push", null,
+                $"{def.Key}={(body.Bool("enabled", true) ? "вкл" : "выкл")}");
+            return Api.Ok(new { ok = true });
+        }).AllowDeveloperWrite();
+
+        // ---------- «Настройка сообщений» ----------
+
+        app.MapGet("/api/admin/notifications/overview", (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("owner");
+            using var c = db.Open();
+            var since = DateTime.Now.AddHours(-24).ToString("yyyy-MM-dd HH:mm:ss");
+
+            var events = Notify.Events.Select(e => new
+            {
+                key = e.Key,
+                title = e.Title,
+                hint = e.Hint,
+                defaults = e.Roles,
+                enabled = Notify.RolesFor(c, e.Key)
+            }).ToList();
+
+            var roles = Notify.Roles.Select(role => new
+            {
+                role,
+                users = c.Long("SELECT COUNT(*) FROM users WHERE role=@r AND active=1", ("@r", role)),
+                ready = c.Long("""
+                    SELECT COUNT(DISTINCT s.user_id) FROM push_subscriptions s
+                    JOIN users u ON u.id=s.user_id WHERE u.role=@r AND u.active=1
+                    """, ("@r", role))
+            }).ToList();
+
+            var recent = c.Rows("""
+                SELECT id, kind, title, body, created_at, push_state, user_id,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=notifications.id) AS deliveries,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=notifications.id
+                     AND d.status IN ('sent','digest')) AS delivered,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=notifications.id
+                     AND d.status IN ('failed','gone')) AS failed,
+                  (SELECT d.error FROM push_deliveries d WHERE d.notification_id=notifications.id AND d.error<>''
+                     ORDER BY d.updated_at DESC LIMIT 1) AS last_error,
+                  (SELECT full_name FROM users u WHERE u.id=notifications.user_id) AS user_name
+                FROM notifications ORDER BY id DESC LIMIT 15
+                """);
+
+            return Api.Ok(new
+            {
+                events,
+                roles,
+                quiet = new
+                {
+                    from = Notify.Int(c, "notify_quiet_from", 22),
+                    to = Notify.Int(c, "notify_quiet_to", 8)
+                },
+                enabled = Notify.Enabled(c),
+                push = new
+                {
+                    devices = c.Long("SELECT COUNT(*) FROM push_subscriptions"),
+                    sent24 = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status IN ('sent','digest') AND updated_at>=@s",
+                        ("@s", since)),
+                    failed24 = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status IN ('failed','gone') AND updated_at>=@s",
+                        ("@s", since)),
+                    pending = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status IN ('pending','held','retry')")
+                },
+                recent = recent.Select(r => new
+                {
+                    id = Convert.ToInt64(r["id"]),
+                    kind = Convert.ToString(r["kind"]) ?? "info",
+                    title = Convert.ToString(r["title"]) ?? "",
+                    body = Convert.ToString(r["body"]) ?? "",
+                    created_at = Convert.ToString(r["created_at"]) ?? "",
+                    push_state = Convert.ToString(r["push_state"]) ?? "",
+                    user_name = Convert.ToString(r["user_name"]) ?? "",
+                    deliveries = Convert.ToInt64(r["deliveries"]),
+                    delivered = Convert.ToInt64(r["delivered"]),
+                    failed = Convert.ToInt64(r["failed"]),
+                    last_error = Convert.ToString(r["last_error"]) ?? ""
+                }).ToList()
+            });
+        });
+
+        app.MapPost("/api/admin/notifications/settings", async (HttpContext ctx, Db db) =>
+        {
+            var owner = ctx.Require("owner");
+            var body = await Api.Body(ctx);
+            using var c = db.Open();
+            var saved = 0;
+
+            if (body.TryGetValue("events", out var events) && events.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in events.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var key = item.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
+                        ? k.GetString() ?? "" : "";
+                    var def = Notify.Find(key);
+                    if (def is null) continue;
+
+                    var roles = new List<string>();
+                    if (item.TryGetProperty("roles", out var list) && list.ValueKind == JsonValueKind.Array)
+                        foreach (var role in list.EnumerateArray())
+                            if (role.ValueKind == JsonValueKind.String &&
+                                Notify.Roles.Contains(role.GetString() ?? ""))
+                                roles.Add(role.GetString()!);
+
+                    c.Exec("INSERT INTO settings(key,value) VALUES(@k,@v) " +
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        ("@k", "notify_roles_" + def.Key), ("@v", string.Join(",", roles.Distinct())));
+                    saved++;
+                }
+            }
+
+            // форма присылает короткие имена (quiet_from), а настройка хранится с префиксом
+            foreach (var (field, setting) in new[]
+                     { ("quiet_from", "notify_quiet_from"), ("quiet_to", "notify_quiet_to") })
+            {
+                if (!body.TryGetValue(field, out var raw)) continue;
+                var text = raw.ValueKind == JsonValueKind.Number ? raw.GetRawText()
+                    : raw.ValueKind == JsonValueKind.String ? raw.GetString() ?? "" : "";
+                if (!int.TryParse(text, out var hour)) continue;
+                c.Exec("INSERT INTO settings(key,value) VALUES(@k,@v) " +
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("@k", setting), ("@v", Math.Clamp(hour, 0, 23).ToString()));
+            }
+
+            if (body.ContainsKey("enabled"))
+                c.Exec("INSERT INTO settings(key,value) VALUES('notify_enabled',@v) " +
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("@v", body.Bool("enabled", true) ? "1" : "0"));
+
+            Audit.Write(c, owner.Id, "settings_update", "settings", null, $"уведомления: событий {saved}");
+            return Api.Ok(new { ok = true, saved });
+        });
+
+        app.MapPost("/api/admin/notifications/resend", async (HttpContext ctx, Db db) =>
+        {
+            var owner = ctx.Require("owner");
+            var body = await Api.Body(ctx);
+            if (body.LngOrNull("id") is not long id) return Api.Fail("Не выбрано уведомление");
+            using var c = db.Open();
+            var row = c.Row("SELECT title FROM notifications WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Уведомление не найдено", 404);
+            var count = PushDelivery.Resend(c, id);
+            Audit.Write(c, owner.Id, "notification_resend", "notification", id, $"доставок {count}");
+            return Api.Ok(new { ok = true, deliveries = count });
+        });
+
         // «Настройка сообщений»: тестовое сообщение конкретному пользователю.
         // Запись ложится в уведомления, и PushWorker отправляет её на его устройства.
         app.MapPost("/api/admin/notifications/test", async (HttpContext ctx, Db db) =>
@@ -70,31 +297,44 @@ public static class PushApi
                 return Api.Fail($"Текст до {PushNotifications.MaxBodyChars} символов");
 
             using var c = db.Open();
-            var target = c.Row("SELECT id, full_name FROM users WHERE id=@id AND active=1", ("@id", userId));
+            var target = c.Row("SELECT id, full_name, role FROM users WHERE id=@id AND active=1", ("@id", userId));
             if (target is null) return Api.Fail("Пользователь не найден", 404);
 
-            Notify.Add(c, userId.Value, "test", "Тестовое сообщение", text, "#/ops");
+            // ссылка ведёт туда, куда получатель действительно может попасть:
+            // ученику и родителю — в личные уведомления, персоналу — в «Операции»
+            var role = Convert.ToString(target["role"]) ?? "";
+            var link = Notify.LinkFor(role, "#/ops");
+            Notify.Add(c, userId.Value, "test", "Тестовое сообщение", text, link);
             var devices = PushNotifications.DeviceCount(c, userId.Value);
-            Audit.Write(c, owner.Id, "notification_test", "user", userId, $"devices={devices}");
+            Audit.Write(c, owner.Id, "notification_test", "user", userId, $"devices={devices} link={link}");
             return Api.Ok(new
             {
                 ok = true,
                 name = Convert.ToString(target["full_name"]) ?? "",
+                link,
                 devices
             });
         }).AllowDeveloperWrite();
+    }
 
-        app.MapPost("/api/push/unsubscribe", async (HttpContext ctx, Db db) =>
-        {
-            var user = ctx.Require();
-            var body = await Api.Body(ctx);
-            var endpoint = body.Str("endpoint").Trim();
-            using var c = db.Open();
-            var removed = PushNotifications.Unsubscribe(c, user.RealId, endpoint);
-            if (removed)
-                Audit.Write(c, user.RealId, "push_unsubscribe", "push", null,
-                    "устройство отключено от уведомлений");
-            return Api.Ok(new { ok = true, devices = PushNotifications.DeviceCount(c, user.RealId) });
-        }).AllowDeveloperWrite();
+    /// <summary>Понятное имя устройства по строке браузера (полный UA в интерфейсе не нужен).</summary>
+    private static string DeviceName(string userAgent)
+    {
+        var ua = userAgent ?? "";
+        var browser = ua.Contains("YaBrowser") ? "Яндекс.Браузер"
+            : ua.Contains("Edg/") ? "Microsoft Edge"
+            : ua.Contains("OPR/") ? "Opera"
+            : ua.Contains("Firefox") ? "Firefox"
+            : ua.Contains("Chrome") ? "Chrome"
+            : ua.Contains("Safari") ? "Safari"
+            : "Браузер";
+        var system = ua.Contains("iPhone") ? "iPhone"
+            : ua.Contains("iPad") ? "iPad"
+            : ua.Contains("Android") ? "Android"
+            : ua.Contains("Windows") ? "Windows"
+            : ua.Contains("Mac OS") ? "macOS"
+            : ua.Contains("Linux") ? "Linux"
+            : "";
+        return system.Length > 0 ? $"{browser} · {system}" : browser;
     }
 }

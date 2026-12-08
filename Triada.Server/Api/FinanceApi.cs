@@ -83,6 +83,9 @@ public static class FinanceApi
                 throw;
             }
             Audit.Write(c, owner.Id, "payment", "payment", id, $"{amount}");
+            // ученик и родители узнают об оплате сразу — и в кабинете, и в push
+            Notify.StudentFamily(c, studentId.Value, "payments", "info", "Оплата принята",
+                $"Платёж на {amount:0.##} ₽ учтён «{Db.Today()}». Спасибо!", $"payment:{id}");
             if (idempotencyKey.Length is > 0 and <= 128)
             {
                 c.Exec("UPDATE idempotency_keys SET result=@r WHERE key=@k AND user_id=@u",

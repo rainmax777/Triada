@@ -23,6 +23,29 @@ public enum PushResult
 public sealed record VapidKeys(string PublicKey, string PrivateKey);
 
 /// <summary>
+/// Будит PushWorker сразу после появления уведомления: без ожидания очередного опроса.
+/// </summary>
+public static class PushSignal
+{
+    private static readonly SemaphoreSlim Gate = new(0, 1);
+
+    public static void Pulse()
+    {
+        try { Gate.Release(); }
+        catch (SemaphoreFullException) { /* сигнал уже есть */ }
+        catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>Ждёт сигнал не дольше таймаута (false — истекло время).</summary>
+    public static async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken token)
+    {
+        try { return await Gate.WaitAsync(timeout, token); }
+        catch (OperationCanceledException) { throw; }
+        catch (ObjectDisposedException) { return false; }
+    }
+}
+
+/// <summary>
 /// Push-уведомления на ПК и телефоны: подписки устройств, ключи VAPID и отправка
 /// по Web Push (RFC 8030) с шифрованием payload (aes128gcm, RFC 8291).
 /// Работает в браузере и в установленной PWA; на iPhone — после установки
@@ -35,7 +58,6 @@ public static class PushNotifications
 
     private const string PrivateKeySetting = "push_vapid_private";
     private const string PublicKeySetting = "push_vapid_public";
-    private const string CursorSetting = "push_last_id";
     private const string DefaultSubject = "mailto:owner@triada.local";
     private const long MaxEndpointLength = 1200;
 
@@ -243,11 +265,12 @@ public static class PushNotifications
     // ---------- отправка ----------
 
     /// <summary>Отправляет одно уведомление на одно устройство.</summary>
-    public static async Task<PushResult> SendAsync(VapidKeys keys, Subscription sub, string payload,
-        CancellationToken token)
+    /// <summary>Отправка на устройство: результат и код ответа push-службы для журнала доставки.</summary>
+    public static async Task<(PushResult Result, int Code)> SendAsync(VapidKeys keys, Subscription sub,
+        string payload, CancellationToken token, string urgency = "normal")
     {
         if (!Uri.TryCreate(sub.Endpoint, UriKind.Absolute, out var uri) || !IsPushAddress(uri))
-            return PushResult.Gone;
+            return (PushResult.Gone, 0);
 
         byte[] body;
         try
@@ -257,14 +280,14 @@ public static class PushNotifications
         catch
         {
             // битые ключи подписки (например, после обновления браузера) — переподписка
-            return PushResult.Gone;
+            return (PushResult.Gone, 0);
         }
 
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, uri);
-            request.Headers.TryAddWithoutValidation("TTL", "86400");
-            request.Headers.TryAddWithoutValidation("Urgency", "normal");
+            request.Headers.TryAddWithoutValidation("TTL", urgency == "high" ? "86400" : "43200");
+            request.Headers.TryAddWithoutValidation("Urgency", urgency);
             request.Headers.TryAddWithoutValidation("Authorization",
                 $"vapid t={CreateVapidToken(keys, uri)}, k={keys.PublicKey}");
             var content = new ByteArrayContent(body);
@@ -274,13 +297,13 @@ public static class PushNotifications
 
             using var response = await Http.SendAsync(request, token);
             var code = (int)response.StatusCode;
-            if (code is 200 or 201 or 202) return PushResult.Sent;
-            if (code is 404 or 410) return PushResult.Gone;
-            return PushResult.Failed;
+            if (code is 200 or 201 or 202) return (PushResult.Sent, code);
+            if (code is 404 or 410) return (PushResult.Gone, code);
+            return (PushResult.Failed, code);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return PushResult.Failed;
+            return (PushResult.Failed, 0);
         }
     }
 
@@ -357,9 +380,29 @@ public static class PushNotifications
         return body;
     }
 
+    /// <summary>
+    /// Текст для плашки: без путей к файлам и длинных номеров — на заблокированном экране
+    /// это видит любой. Причины ошибок остаются во внутреннем уведомлении целиком.
+    /// </summary>
+    public static string Clean(string text)
+    {
+        var clean = PathPattern.Replace(text ?? "", "…");
+        clean = LongNumberPattern.Replace(clean, "…");
+        return clean.Replace("\r", " ").Replace("\n", " ").Trim();
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex PathPattern = new(
+        @"[A-Za-z]:\\[^\s""']+|/(?:var|home|usr|tmp|etc|srv)/[^\s""']+",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex LongNumberPattern = new(
+        @"\+?\d[\d\s\-()]{9,}\d",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
     /// <summary>JSON, который показывает сервис-воркер.</summary>
     public static string Payload(long notificationId, string kind, string title, string body, string link)
     {
+        body = Clean(body);
         if (body.Length > MaxBodyChars) body = body[..MaxBodyChars].TrimEnd() + "…";
         return JsonSerializer.Serialize(new
         {
@@ -390,115 +433,4 @@ public static class PushNotifications
         return Convert.FromBase64String(text);
     }
 
-    // ---------- курсор для воркера ----------
-
-    /// <summary>Номер последнего обработанного уведомления; при первом запуске — текущий максимум.</summary>
-    public static long Cursor(SqliteConnection c)
-    {
-        var saved = Convert.ToString(c.Scalar("SELECT value FROM settings WHERE key=@k", ("@k", CursorSetting)));
-        if (long.TryParse(saved, out var cursor)) return cursor;
-        var max = c.Long("SELECT COALESCE(MAX(id),0) FROM notifications");
-        MoveCursor(c, max);
-        return max;
-    }
-
-    public static void MoveCursor(SqliteConnection c, long id)
-        => SetSetting(c, CursorSetting, Math.Max(0, id).ToString());
-}
-
-/// <summary>
-/// Рассылает новые внутренние уведомления на подписанные устройства. Курсор хранится
-/// в settings, поэтому после перезапуска старое повторно не отправляется: каждое
-/// уведомление уходит один раз, а подписка, которую служба отвергла, удаляется.
-/// </summary>
-public sealed class PushWorker : BackgroundService
-{
-    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(5);
-    private readonly Db _db;
-    private readonly ILogger<PushWorker> _logger;
-
-    public PushWorker(Db db, ILogger<PushWorker> logger)
-    {
-        _db = db;
-        _logger = logger;
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        try { await Task.Delay(StartupDelay, stoppingToken); }
-        catch (OperationCanceledException) { return; }
-
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try { await SendNewAsync(stoppingToken); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex) { _logger.LogWarning(ex, "Push dispatch failed"); }
-
-            try { await Task.Delay(Interval, stoppingToken); }
-            catch (OperationCanceledException) { return; }
-        }
-    }
-
-    private async Task SendNewAsync(CancellationToken token)
-    {
-        VapidKeys keys;
-        long cursor;
-        long maxSeen;
-        List<(long Id, long UserId, string Kind, string Title, string Body, string Link)> pending;
-
-        using (var c = _db.Open())
-        {
-            maxSeen = c.Long("SELECT COALESCE(MAX(id),0) FROM notifications");
-            if (!Notify.Enabled(c))
-            {
-                // уведомления выключены: курсор двигаем, чтобы после включения не было пачки старых
-                PushNotifications.MoveCursor(c, maxSeen);
-                return;
-            }
-
-            keys = PushNotifications.EnsureKeys(c);
-            cursor = PushNotifications.Cursor(c);
-            pending = c.Rows("""
-                SELECT id, user_id, kind, title, body, link FROM notifications
-                WHERE id > @c AND read_at=''
-                ORDER BY id LIMIT 200
-                """, ("@c", cursor))
-                .Select(r => (
-                    Convert.ToInt64(r["id"]),
-                    Convert.ToInt64(r["user_id"]),
-                    Convert.ToString(r["kind"]) ?? "info",
-                    Convert.ToString(r["title"]) ?? "",
-                    Convert.ToString(r["body"]) ?? "",
-                    Convert.ToString(r["link"]) ?? ""))
-                .ToList();
-        }
-
-        var sent = 0;
-        foreach (var item in pending)
-        {
-            using var c = _db.Open();
-            var subscriptions = PushNotifications.Subscriptions(c, item.UserId);
-            if (subscriptions.Count == 0) continue;
-
-            var payload = PushNotifications.Payload(item.Id, item.Kind, item.Title, item.Body, item.Link);
-            foreach (var sub in subscriptions)
-            {
-                var result = await PushNotifications.SendAsync(keys, sub, payload, token);
-                if (result == PushResult.Gone)
-                    c.Exec("DELETE FROM push_subscriptions WHERE id=@id", ("@id", sub.Id));
-                else if (result == PushResult.Sent)
-                    sent++;
-            }
-        }
-
-        // прочитанные и чужие записи не отправляем, но курсор перешагиваем
-        using (var c = _db.Open())
-        {
-            var next = pending.Count > 0 ? pending[^1].Id : maxSeen;
-            if (next > cursor) PushNotifications.MoveCursor(c, next);
-        }
-
-        if (sent > 0) _logger.LogInformation("Push sent: {Count} device(s)", sent);
-    }
 }

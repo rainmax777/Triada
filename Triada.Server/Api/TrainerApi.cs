@@ -148,8 +148,11 @@ public static class TrainerApi
                 sets["status"] = status;
             }
             if (sets.Count == 0) return Api.Ok(new { ok = true });
+            var wasCancelled = Convert.ToString(c.Scalar("SELECT status FROM lessons WHERE id=@id", ("@id", id))) == "cancelled";
             c.Update("lessons", id, sets);
             Audit.Write(c, user.Id, "lesson_update", "lesson", id, string.Join(",", sets.Keys));
+            if (!wasCancelled && Convert.ToString(sets.GetValueOrDefault("status")) == "cancelled")
+                Notify.LessonCancelled(c, id);
             return Api.Ok(new { ok = true });
         });
 

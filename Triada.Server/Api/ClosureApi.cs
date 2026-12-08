@@ -142,6 +142,12 @@ public static class ClosureApi
                 ["lessons_cancelled"] = cancelled,
                 ["announcement_id"] = announcementId
             });
+            // ученикам и родителям площадки — сразу, а не только когда откроют объявления
+            Notify.LocationFamily(c, "lessons", locationId.Value, "alert",
+                $"Занятия приостановлены: «{locationName}»",
+                $"С {DateTime.Today:dd.MM.yyyy} занятия приостановлены. Причина: {reason}. " +
+                $"Отменено занятий: {cancelled}. Сроки абонементов пересчитаем после возобновления.",
+                $"closure-start:{id}");
             tx.Commit();
 
             Audit.Write(c, owner.Id, "closure_start", "school_closure", id,

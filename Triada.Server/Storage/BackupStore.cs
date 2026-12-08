@@ -206,7 +206,7 @@ public static class BackupStore
             logger.LogError(ex, "Backup failed");
             Notify.Staff(db, "alert", "Резервная копия не создана",
                 "Автоматическая копия базы завершилась ошибкой: " + ex.Message,
-                "#/ops", "backup-failed:" + DateTime.Today.ToString("yyyy-MM-dd"));
+                "#/ops", "backup-failed:" + DateTime.Today.ToString("yyyy-MM-dd"), "backup");
             return false;
         }
     }
@@ -268,7 +268,7 @@ public static class BackupStore
             logger.LogError(ex, "External backup copy failed");
             Notify.Staff(db, "alert", "Внешняя копия не создана",
                 "Локальная копия готова, но копирование в " + target + " не удалось: " + ex.Message,
-                "#/ops", "backup-external:" + DateTime.Today.ToString("yyyy-MM-dd"));
+                "#/ops", "backup-external:" + DateTime.Today.ToString("yyyy-MM-dd"), "backup");
         }
     }
 

@@ -350,6 +350,8 @@ async function renderNotifications(body) {
               <div class="strong">${esc(n.title)}</div>
               <div class="small" style="margin-top:3px">${esc(n.body)}</div>
               <div class="small muted" style="margin-top:5px">${esc(fmtDateTime(n.created_at))}</div>
+              ${isOwner() && Number(n.deliveries) > 0
+                ? `<div class="small muted" style="margin-top:3px">push: доставлено ${Number(n.delivered) || 0} из ${Number(n.deliveries)}</div>` : ''}
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0">
               ${n.link ? `<a class="btn btn-sm" href="${esc(n.link)}">Открыть</a>` : ''}
@@ -363,15 +365,30 @@ async function renderNotifications(body) {
 
   body.querySelectorAll('[data-read]').forEach((btn) => {
     btn.onclick = async () => {
-      try { await api.post('/api/ops/notifications/read', { id: Number(btn.dataset.read) }); await renderNotifications(body); }
-      catch (e) { toast(e.message, 'bad'); }
+      try {
+        await api.post('/api/ops/notifications/read', { id: Number(btn.dataset.read) });
+        window.dispatchEvent(new Event('triada:unread'));
+        await renderNotifications(body);
+      } catch (e) { toast(e.message, 'bad'); }
     };
   });
   const readAll = body.querySelector('[data-act="read-all"]');
   if (readAll) readAll.onclick = async () => {
-    try { await api.post('/api/ops/notifications/read', { all: true }); await renderNotifications(body); }
-    catch (e) { toast(e.message, 'bad'); }
+    try {
+      await api.post('/api/ops/notifications/read', { all: true });
+      window.dispatchEvent(new Event('triada:unread'));
+      await renderNotifications(body);
+    } catch (e) { toast(e.message, 'bad'); }
   };
+}
+
+/* Отдельная страница уведомлений — доступна всем ролям, а не только персоналу. */
+export async function NotificationsPage(root) {
+  try {
+    await renderNotifications(root);
+  } catch (e) {
+    root.innerHTML = errorNotice(e, 'Не удалось загрузить уведомления');
+  }
 }
 
 /* ---------- конфликты ---------- */

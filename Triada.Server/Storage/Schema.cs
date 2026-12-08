@@ -430,6 +430,32 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS ix_push_user ON push_subscriptions(user_id);
 
+-- попытки доставки push: одна строка на пару «уведомление × устройство»
+CREATE TABLE IF NOT EXISTS push_deliveries (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+  subscription_id INTEGER NOT NULL,
+  user_id         INTEGER NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'pending', -- pending | held | retry | sent | digest | failed | gone
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  code            INTEGER NOT NULL DEFAULT 0,
+  error           TEXT NOT NULL DEFAULT '',
+  next_at         TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL DEFAULT '',
+  UNIQUE(notification_id, subscription_id)
+);
+CREATE INDEX IF NOT EXISTS ix_push_delivery_due ON push_deliveries(status, next_at);
+CREATE INDEX IF NOT EXISTS ix_push_delivery_notification ON push_deliveries(notification_id);
+
+-- личные предпочтения: какие события человек получает (по умолчанию — все)
+CREATE TABLE IF NOT EXISTS notification_prefs (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  evt     TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (user_id, evt)
+);
+
 -- лист ожидания: ученик ждёт место в группе
 CREATE TABLE IF NOT EXISTS waitlist (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -516,7 +542,8 @@ CREATE TABLE IF NOT EXISTS import_log (
                      "ALTER TABLE bug_reports ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE bug_reports ADD COLUMN deleted_by INTEGER",
                      "ALTER TABLE lessons ADD COLUMN original_trainer_id INTEGER",
-                     "ALTER TABLE lessons ADD COLUMN substituted_at TEXT NOT NULL DEFAULT ''"
+                     "ALTER TABLE lessons ADD COLUMN substituted_at TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE notifications ADD COLUMN push_state TEXT NOT NULL DEFAULT ''"
                  })
         {
             try { c.Exec(sql); }
@@ -615,6 +642,8 @@ CREATE TABLE IF NOT EXISTS import_log (
             ("notify_enabled", "1"),
             ("notify_subscription_days", "7"),
             ("notify_unmarked_hours", "24"),
+            ("notify_quiet_from", "22"),
+            ("notify_quiet_to", "8"),
             ("backup_alert_hours", "36"),
             ("conflict_block", "1"),
             ("alert_disk_free_gb", "5"),

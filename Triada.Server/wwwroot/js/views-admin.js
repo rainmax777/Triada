@@ -2092,50 +2092,174 @@ export async function AuditPage(root) {
 /* ================= обновления сервера ================= */
 /* ================= настройка сообщений ================= */
 export async function MessagesPage(root) {
-  const users = await api.get('/api/admin/users');
-  const active = users.filter((u) => u.active);
-  const options = active.map((u) => ({ value: u.id, label: `${u.full_name} · ${roleLabel(u.role)}` }));
+  let overview;
+  let users;
+  try {
+    [overview, users] = await Promise.all([
+      api.get('/api/admin/notifications/overview'),
+      api.get('/api/admin/users')
+    ]);
+  } catch (e) {
+    root.innerHTML = head('Настройка сообщений', 'Кому приходят уведомления и проверка отправки') + errorNotice(e);
+    return;
+  }
+
+  const options = users.filter((u) => u.active)
+    .map((u) => ({ value: u.id, label: `${u.full_name} · ${roleLabel(u.role)}` }));
+  const ROLE_NAMES = {
+    owner: 'Владелец', admin: 'Администратор', developer: 'Разработчик',
+    trainer: 'Преподаватель', student: 'Ученик', parent: 'Родитель'
+  };
+  const pushState = {
+    sent: ['доставлено', 'good'], partial: ['частично', 'info'], failed: ['ошибка', 'bad'],
+    nodevices: ['нет устройств', ''], queued: ['в очереди', '']
+  };
+  const quiet = overview.quiet || { from: 22, to: 8 };
+
+  const matrix = overview.events.map((e) => `
+    <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <div class="strong small">${esc(e.title)}</div>
+      <div class="small muted">${esc(e.hint)}</div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:5px">
+        ${(e.defaults || []).map((role) => `<label class="small" style="display:flex;gap:5px;align-items:center">
+          <input type="checkbox" data-evt="${esc(e.key)}" value="${esc(role)}" ${e.enabled.includes(role) ? 'checked' : ''}>
+          <span>${esc(ROLE_NAMES[role] || role)}</span></label>`).join('')}
+      </div>
+    </div>`).join('');
+
+  const recipients = table([{ label: 'Роль' }, { label: 'Человек' }, { label: 'С устройствами' }],
+    overview.roles.filter((r) => r.users > 0),
+    (r) => `<tr>
+      <td>${esc(ROLE_NAMES[r.role] || r.role)}</td>
+      <td class="small">${r.users}</td>
+      <td class="small">${r.ready}${r.ready < r.users ? ` <span class="muted">из ${r.users}</span>` : ''}</td>
+    </tr>`);
+
+  const recent = table([{ label: 'Сообщение' }, { label: 'Доставка' }, { label: '' }],
+    overview.recent || [],
+    (n) => {
+      const [label, tone] = pushState[n.push_state] || ['—', ''];
+      const canRetry = n.push_state === 'failed' || n.push_state === 'partial';
+      return `<tr>
+        <td class="small"><b>${esc(n.title)}</b>
+          <div class="muted">${esc(n.user_name || '')} · ${esc(fmtDateTime(n.created_at))}</div>
+          ${n.last_error ? `<div class="small muted">${esc(n.last_error)}</div>` : ''}</td>
+        <td class="small"><span class="badge ${tone}">${esc(label)}</span>
+          ${Number(n.deliveries) > 0 ? `<div class="muted">${n.delivered} из ${n.deliveries}${n.failed ? ` · ошибок ${n.failed}` : ''}</div>` : ''}</td>
+        <td>${canRetry ? `<button class="btn btn-sm" data-resend="${n.id}" type="button">Повторить</button>` : ''}</td>
+      </tr>`;
+    }, 'Сообщений пока нет');
+
   root.innerHTML = head('Настройка сообщений', 'Кому приходят уведомления и проверка отправки')
     + `<div class="grid grid-2" style="align-items:start">
         <div class="card">
           <div class="card-head"><h3>Кому приходят уведомления</h3></div>
-          <div class="kv"><span class="k">Мониторинг ПК, диск, память и процессор</span><span>владелец и разработчик</span></div>
-          <div class="kv"><span class="k">Резервные копии</span><span>владелец и разработчик</span></div>
-          <div class="kv"><span class="k">Не отмечены посещения</span><span>только владелец</span></div>
-          <div class="kv"><span class="k">Абонементы, заявки, пробные</span><span>владелец и администраторы</span></div>
-          <div class="form-hint" style="margin-top:10px">Проверка идёт каждые 10 минут, повтор за день не дублируется. Состояние всегда видно в «Операции → Мониторинг».</div>
-          <p class="small muted">Чтобы получать push, пользователь включает уведомления на своём устройстве: «Пароль и профиль» → «Уведомления на устройстве». Внутренние уведомления видны в «Операции».</p>
+          <p class="small muted" style="margin-top:0">Отметьте события для каждой роли. Снятая галочка выключает событие для всей роли;
+            отдельный человек может отключить его у себя в профиле.</p>
+          ${matrix}
+          <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:12px">
+            <input type="checkbox" data-act="notify-enabled" ${overview.enabled ? 'checked' : ''}>
+            <span>Уведомления включены</span></label>
         </div>
-        <div class="card">
-          <div class="card-head"><h3>Тестовое сообщение</h3></div>
-          ${field({ name: 'user_id', label: 'Кому', type: 'select', options: [{ value: '', label: '— выберите пользователя —' }, ...options] })}
-          ${field({ name: 'text', label: 'Текст сообщения', type: 'textarea', rows: 3, value: 'Проверка уведомлений ТриадА.' })}
-          <button class="btn btn-primary" data-act="send" type="button">Отправить тестовое сообщение</button>
-          <div id="msg-result" style="margin-top:10px"></div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="card">
+            <div class="card-head"><h3>Тихие часы</h3></div>
+            <p class="small muted" style="margin-top:0">В это окно обычные сообщения не будят: они накопятся и придут одной сводкой
+              после его окончания. Тревоги о диске, памяти и копиях приходят всегда.</p>
+            <div class="form-row">
+              ${field({ name: 'quiet_from', label: 'С часа', type: 'number', value: quiet.from })}
+              ${field({ name: 'quiet_to', label: 'До часа', type: 'number', value: quiet.to })}
+            </div>
+            <button class="btn" data-act="save-quiet" type="button">Сохранить тихие часы</button>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Доставка</h3></div>
+            <div class="kv"><span class="k">Устройств подключено</span><span>${overview.push.devices}</span></div>
+            <div class="kv"><span class="k">Отправлено за сутки</span><span>${overview.push.sent24}</span></div>
+            <div class="kv"><span class="k">Ошибок за сутки</span><span>${overview.push.failed24}</span></div>
+            <div class="kv"><span class="k">Ждут отправки</span><span>${overview.push.pending}</span></div>
+            ${overview.push.devices === 0
+              ? '<div class="notice bad" style="margin-top:10px">Ни одно устройство не подключено к уведомлениям — push не уходит. Включите уведомления в «Пароль и профиль» на телефоне или ПК.</div>' : ''}
+            <div class="section-title">Получатели</div>
+            ${recipients}
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Тестовое сообщение</h3></div>
+            ${field({ name: 'user_id', label: 'Кому', type: 'select', options: [{ value: '', label: '— выберите пользователя —' }, ...options] })}
+            ${field({ name: 'text', label: 'Текст сообщения', type: 'textarea', rows: 3, value: 'Проверка уведомлений ТриадА.' })}
+            <button class="btn btn-primary" data-act="send" type="button">Отправить тестовое сообщение</button>
+            <div id="msg-result" style="margin-top:10px"></div>
+          </div>
         </div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <div class="card-head"><h3>Последние сообщения</h3></div>
+        ${recent}
       </div>`;
 
-  const btn = root.querySelector('[data-act="send"]');
-  btn.onclick = async () => {
+  // матрица «событие × роль»
+  root.querySelectorAll('[data-evt]').forEach((cb) => {
+    cb.onchange = async () => {
+      const key = cb.dataset.evt;
+      const roles = [...root.querySelectorAll(`[data-evt="${key}"]:checked`)].map((el) => el.value);
+      try {
+        await api.post('/api/admin/notifications/settings', { events: [{ key, roles }] });
+        toast('Настройка сохранена', 'good');
+      } catch (e) { cb.checked = !cb.checked; toast(e.message, 'bad'); }
+    };
+  });
+
+  root.querySelector('[data-act="notify-enabled"]').onchange = async (event) => {
+    const cb = event.currentTarget;
+    try {
+      await api.post('/api/admin/notifications/settings', { enabled: cb.checked });
+      toast(cb.checked ? 'Уведомления включены' : 'Уведомления выключены', 'good');
+    } catch (e) { cb.checked = !cb.checked; toast(e.message, 'bad'); }
+  };
+
+  root.querySelector('[data-act="save-quiet"]').onclick = async () => {
+    const v = formValues(root);
+    try {
+      await api.post('/api/admin/notifications/settings', {
+        quiet_from: Number(v.quiet_from), quiet_to: Number(v.quiet_to)
+      });
+      toast('Тихие часы сохранены', 'good');
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  root.querySelectorAll('[data-resend]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api.post('/api/admin/notifications/resend', { id: Number(b.dataset.resend) });
+        toast('Повторная отправка запущена', 'good');
+        await MessagesPage(root);
+      } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+    };
+  });
+
+  const btnSend = root.querySelector('[data-act="send"]');
+  btnSend.onclick = async () => {
     const v = formValues(root);
     if (!v.user_id) return toast('Выберите пользователя', 'bad');
     const box = root.querySelector('#msg-result');
-    btn.disabled = true;
-    btn.textContent = 'Отправляем…';
+    btnSend.disabled = true;
+    btnSend.textContent = 'Отправляем…';
     try {
       const res = await api.post('/api/admin/notifications/test', {
         user_id: Number(v.user_id), text: v.text
       });
+      const where = res.link === '#/ops' ? '«Операции → Уведомления»' : '«Уведомления»';
       box.innerHTML = `<div class="notice">
         ${res.devices > 0
-          ? `Сообщение для «${esc(res.name)}» добавлено в уведомления и уйдёт в push на устройств: ${res.devices} (в течение 20 секунд).`
-          : `Сообщение для «${esc(res.name)}» добавлено в уведомления. Подключённых к push устройств нет — push не уйдёт, пока пользователь не включит уведомления в профиле.`}
+          ? `Сообщение для «${esc(res.name)}» добавлено в ${where} и уходит в push на устройств: ${res.devices}.`
+          : `Сообщение для «${esc(res.name)}» добавлено в ${where}. Подключённых к push устройств нет — push не уйдёт, пока пользователь не включит уведомления в профиле.`}
       </div>`;
     } catch (e) {
       box.innerHTML = errorNotice(e, 'Не удалось отправить сообщение');
     }
-    btn.disabled = false;
-    btn.textContent = 'Отправить тестовое сообщение';
+    btnSend.disabled = false;
+    btnSend.textContent = 'Отправить тестовое сообщение';
   };
 }
 

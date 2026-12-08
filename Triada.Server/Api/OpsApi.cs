@@ -24,8 +24,12 @@ public static class OpsApi
             var user = ctx.Require();
             using var c = db.Open();
             var rows = c.Rows("""
-                SELECT * FROM notifications WHERE user_id=@u
-                ORDER BY (read_at='') DESC, id DESC LIMIT 100
+                SELECT n.*,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id) AS deliveries,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
+                     AND d.status IN ('sent','digest')) AS delivered
+                FROM notifications n WHERE n.user_id=@u
+                ORDER BY (n.read_at='') DESC, n.id DESC LIMIT 100
                 """, ("@u", user.Id));
             return Api.Ok(new
             {
@@ -33,6 +37,14 @@ public static class OpsApi
                 unread = UnreadNotifications(c, user.Id),
                 items = rows
             });
+        });
+
+        // счётчик для значка приложения: без загрузки списка
+        app.MapGet("/api/ops/notifications/count", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            return Api.Ok(new { unread = UnreadNotifications(c, user.Id) });
         });
 
         app.MapPost("/api/ops/notifications/read", async (HttpContext ctx, Db db) =>

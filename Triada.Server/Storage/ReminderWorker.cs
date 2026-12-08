@@ -43,7 +43,7 @@ public sealed class ReminderWorker : BackgroundService
 
         var days = Notify.Int(c, "notify_subscription_days", 7);
         foreach (var row in c.Rows("""
-            SELECT s.id, s.ends_on, s.lessons_left, u.full_name AS student_name,
+            SELECT s.id, s.student_id, s.ends_on, s.lessons_left, u.full_name AS student_name,
                    t.name AS tariff_name, g.name AS group_name
             FROM subscriptions s JOIN users u ON u.id=s.student_id
             LEFT JOIN tariffs t ON t.id=s.tariff_id
@@ -55,7 +55,12 @@ public sealed class ReminderWorker : BackgroundService
             Notify.Staff(c, "warning", "Абонемент заканчивается",
                 $"{row["student_name"]}: «{row["tariff_name"]}»{(row["group_name"] is null ? "" : " · " + row["group_name"])} " +
                 $"до {row["ends_on"]}, осталось {left} зан.",
-                "#/subscriptions", $"sub-expiring:{row["id"]}:{dayKey}");
+                "#/subscriptions", $"sub-expiring:{row["id"]}:{dayKey}", "subscriptions");
+            Notify.StudentFamily(c, Convert.ToInt64(row["student_id"]), "subscriptions", "info",
+                "Абонемент заканчивается",
+                $"«{row["tariff_name"]}» действует до {row["ends_on"]}, осталось {left} зан. " +
+                "Продлить абонемент можно у администратора школы.",
+                $"sub-expiring-family:{row["id"]}:{dayKey}");
         }
 
         var hours = Notify.Int(c, "notify_unmarked_hours", 24);
@@ -69,7 +74,7 @@ public sealed class ReminderWorker : BackgroundService
         {
             Notify.Owner(c, "warning", "Не отмечены посещения",
                 $"Занятие «{row["group_name"]}» {row["starts_at"]}: отметьте посещения или завершите занятие.",
-                "#/calendar", $"lesson-unmarked:{row["id"]}");
+                "#/calendar", $"lesson-unmarked:{row["id"]}", "attendance");
         }
 
         foreach (var row in c.Rows("""
@@ -80,14 +85,14 @@ public sealed class ReminderWorker : BackgroundService
             var n = Convert.ToInt64(row["n"]);
             if (n > 0)
                 Notify.Staff(c, "info", "Заявки на оплату ждут решения",
-                    $"Новых заявок больше суток: {n}.", "#/requests", $"requests-waiting:{dayKey}");
+                    $"Новых заявок больше суток: {n}.", "#/requests", $"requests-waiting:{dayKey}", "requests");
         }
 
         if (c.Long("SELECT COUNT(*) FROM trials WHERE status IN ('new','scheduled') AND scheduled_at LIKE @d",
                 ("@d", today + "%")) > 0)
             Notify.Staff(c, "info", "Пробные занятия сегодня",
                 "На сегодня запланированы пробные занятия. Проверьте воронку пробных.",
-                "#/ops", $"trials-today:{dayKey}");
+                "#/ops", $"trials-today:{dayKey}", "trials");
 
         var backup = BackupStore.ReadStatus(_db);
         var alertHours = Notify.Int(c, "backup_alert_hours", 36);
@@ -96,16 +101,16 @@ public sealed class ReminderWorker : BackgroundService
             stale = (now - at).TotalHours > alertHours;
         if (backup.LastError.Length > 0)
             Notify.Monitoring(c, "alert", "Резервная копия не создана",
-                backup.LastError, "#/ops", $"backup-error:{dayKey}");
+                backup.LastError, "#/ops", $"backup-error:{dayKey}", "backup");
         else if (stale)
             Notify.Monitoring(c, "alert", "Резервная копия устарела",
                 backup.LastSuccessAt.Length == 0
                     ? "Проверенных копий ещё нет."
                     : $"Последняя копия: {backup.LastSuccessAt}.",
-                "#/ops", $"backup-stale:{dayKey}");
+                "#/ops", $"backup-stale:{dayKey}", "backup");
         else if (backup.ExternalDir.Length > 0 && backup.ExternalError.Length > 0)
             Notify.Monitoring(c, "alert", "Внешняя копия не создана",
-                backup.ExternalError, "#/ops", $"backup-external:{dayKey}");
+                backup.ExternalError, "#/ops", $"backup-external:{dayKey}", "backup");
 
         // Компьютер и диск: пороги задаются в настройках школы.
         var diskLimitGb = Math.Clamp(Notify.Int(c, "alert_disk_free_gb", 5), 1, 1000);
@@ -145,7 +150,7 @@ public sealed class ReminderWorker : BackgroundService
             if (removed > 0)
                 Notify.Staff(c, "info", "Очищены старые скриншоты обращений",
                     $"Удалено файлов: {removed}. Тексты обращений и ответы сохранены.",
-                    "#/feedback", $"screens-clean:{dayKey}");
+                    "#/feedback", $"screens-clean:{dayKey}", "general");
         }
     }
 }

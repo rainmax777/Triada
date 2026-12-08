@@ -5,7 +5,7 @@ import { OwnerDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
 import { openBugReport, FeedbackPage } from './views-feedback.js';
-import { OpsPage } from './views-ops.js';
+import { OpsPage, NotificationsPage } from './views-ops.js';
 import { openSearch } from './views-search.js';
 import {
   StudentsPage, ParentsPage, TrainersPage, GroupsPage, TariffsPage, CatalogsPage,
@@ -90,6 +90,7 @@ const ROUTES = {
   feedback: { title: 'Ошибки', render: FeedbackPage, owner: true },
   messages: { title: 'Настройка сообщений', render: MessagesPage, owner: true, permission: 'settings' },
   ops: { title: 'Операции', render: OpsPage, staff: true, permission: 'ops' },
+  notifications: { title: 'Уведомления', render: NotificationsPage },
   'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage, permission: 'trainer' },
   'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage, permission: 'trainer' },
   me: { title: 'Главная', render: MeHome },
@@ -138,6 +139,7 @@ const NAV = {
         { route: 'closures', label: 'Форс-мажор', icon: 'alert' },
         { route: 'audit', label: 'Журнал', icon: 'history' },
         { route: 'ops', label: 'Операции', icon: 'chart' },
+        { route: 'notifications', label: 'Уведомления', icon: 'inbox' },
         { route: 'updates', label: 'Обновления', icon: 'download' },
         { route: 'feedback', label: 'Ошибки', icon: 'alert' }
       ]
@@ -165,7 +167,8 @@ const NAV = {
       label: 'Школа',
       items: [
         { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
-        { route: 'ops', label: 'Операции', icon: 'chart' }
+        { route: 'ops', label: 'Операции', icon: 'chart' },
+        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
       ]
     }
   ],
@@ -175,7 +178,8 @@ const NAV = {
         { route: 'dashboard', label: 'Панель', icon: 'home' },
         { route: 'calendar', label: 'Мои занятия', icon: 'calendar' },
         { route: 'trainer-students', label: 'Мои ученики', icon: 'users' },
-        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' }
+        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' },
+        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
       ]
     }
   ],
@@ -185,7 +189,8 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонемент', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' },
+        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
       ]
     }
   ],
@@ -195,7 +200,8 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонементы', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' },
+        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
       ]
     }
   ]
@@ -466,6 +472,56 @@ function renderShell() {
     document.getElementById('scrim').hidden = !open;
   });
   document.getElementById('scrim').addEventListener('click', closeSidebar);
+  setupEdgeSwipe();
+}
+
+/* Свайп от левого края открывает меню на телефоне, свайп по меню — закрывает. */
+function setupEdgeSwipe() {
+  const sidebar = document.getElementById('sidebar');
+  const scrim = document.getElementById('scrim');
+  if (!sidebar || !scrim) return;
+  const mobile = () => window.matchMedia('(max-width: 780px)').matches;
+  const modalOpen = () => !!document.querySelector('.modal-backdrop');
+  const edge = 28; // ширина полосы у края экрана, с которой начинается жест
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+  let insideSidebar = false;
+
+  document.addEventListener('touchstart', (event) => {
+    tracking = false;
+    if (!mobile() || modalOpen() || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const open = sidebar.classList.contains('open');
+    insideSidebar = open && sidebar.contains(event.target);
+    // жест начинается у самого края (только когда меню закрыто) или внутри открытого меню
+    if (!insideSidebar && (open || touch.clientX > edge)) return;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    tracking = true;
+  }, { passive: true });
+
+  const finish = (event) => {
+    if (!tracking) return;
+    tracking = false;
+    const touch = event.changedTouches && event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - startX;
+    const dy = touch.clientY - startY;
+    // вертикальная прокрутка и короткие касания меню не трогают
+    if (Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 50) return;
+    if (insideSidebar) {
+      if (dx < 0) closeSidebar();
+      return;
+    }
+    if (dx > 0) {
+      sidebar.classList.add('open');
+      scrim.hidden = false;
+    }
+  };
+
+  document.addEventListener('touchend', finish, { passive: true });
+  document.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
 }
 
 function closeSidebar() {
@@ -610,69 +666,110 @@ async function mountPushSettings(box) {
     return;
   }
 
-  let info = { key: '', devices: 0 };
-  try {
-    info = await api.get('/api/push/key');
-  } catch (e) {
-    box.innerHTML = errorNotice(e);
-    return;
-  }
-
   let sub = null;
   try {
     sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
   } catch { /* подписки ещё нет */ }
+
+  let info = { key: '', devices: 0 };
+  let devices = [];
+  let prefs = [];
+  const load = async () => {
+    const [key, list, pref] = await Promise.all([
+      api.get('/api/push/key'),
+      api.post('/api/push/devices', { endpoint: sub ? sub.endpoint : '' }),
+      api.get('/api/push/prefs')
+    ]);
+    info = key;
+    devices = list.items || [];
+    prefs = (pref.items || []).filter((p) => p.applicable);
+  };
+  try { await load(); } catch (e) { box.innerHTML = errorNotice(e); return; }
+
   let note = '';
 
   const render = () => {
     box.innerHTML = `
-      <p class="small muted">Важные события — резервные копии, напоминания, заявки и назначения — приходят на это устройство, даже когда кабинет закрыт.</p>
+      <p class="small muted">Важные события — резервные копии, напоминания, оплаты и отмены занятий — приходят на это устройство, даже когда кабинет закрыт.</p>
       ${note ? `<div class="form-hint" style="margin:0 0 10px">${esc(note)}</div>` : ''}
       <div class="kv"><span class="k">Это устройство</span><span>${sub ? 'подключено' : 'не подключено'}</span></div>
       ${Number(info.devices) > 0 ? `<div class="kv"><span class="k">Всего устройств</span><span>${Number(info.devices)}</span></div>` : ''}
-      <button class="btn ${sub ? '' : 'btn-primary'}" data-act="push-toggle" type="button">${sub ? 'Отключить на этом устройстве' : 'Включить уведомления'}</button>`;
-    box.querySelector('[data-act="push-toggle"]').onclick = async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      note = '';
-      try {
-        if (sub) {
-          const previous = sub;
-          const result = await api.post('/api/push/unsubscribe', { endpoint: sub.endpoint });
-          sub = null;
-          info.devices = Number(result.devices) || 0;
-          await previous.unsubscribe().catch(() => {});
-          toast('Уведомления отключены', 'good');
+      <button class="btn ${sub ? '' : 'btn-primary'}" data-act="push-toggle" type="button">${sub ? 'Отключить на этом устройстве' : 'Включить уведомления'}</button>
+      ${devices.length ? `<div class="section-title">Устройства</div>
+        ${devices.map((d) => `<div class="small" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:3px 0">
+          <span>${esc(d.name)}${d.current ? ' · это устройство' : ''}
+            <span class="muted"> · ${esc((d.created_at || '').slice(0, 10))}</span></span>
+          ${d.current ? '' : `<button class="btn btn-sm" data-revoke="${d.id}" type="button">Отключить</button>`}
+        </div>`).join('')}` : ''}
+      ${prefs.length ? `<div class="section-title">Какие уведомления присылать</div>
+        ${prefs.map((p) => `<label class="small" style="display:flex;gap:8px;align-items:center;padding:2px 0">
+          <input type="checkbox" data-pref="${esc(p.key)}" ${p.enabled ? 'checked' : ''}>
+          <span>${esc(p.title)}</span></label>`).join('')}
+        <p class="small muted" style="margin:6px 0 0">Отключённое не приходит ни в кабинет, ни в push.</p>` : ''}`;
+
+    box.querySelector('[data-act="push-toggle"]').onclick = toggle;
+    box.querySelectorAll('[data-revoke]').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await api.post('/api/push/revoke', { id: Number(btn.dataset.revoke) });
+          await load();
+          render();
+          toast('Устройство отключено', 'good');
+        } catch (e) { toast(e.message, 'bad'); btn.disabled = false; }
+      };
+    });
+    box.querySelectorAll('[data-pref]').forEach((cb) => {
+      cb.onchange = async () => {
+        try {
+          await api.post('/api/push/prefs', { evt: cb.dataset.pref, enabled: cb.checked });
+          toast(cb.checked ? 'Уведомления включены' : 'Уведомления отключены', 'good');
+        } catch (e) { cb.checked = !cb.checked; toast(e.message, 'bad'); }
+      };
+    });
+  };
+
+  const toggle = async (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    note = '';
+    try {
+      if (sub) {
+        const previous = sub;
+        await api.post('/api/push/unsubscribe', { endpoint: sub.endpoint });
+        sub = null;
+        await previous.unsubscribe().catch(() => {});
+        toast('Уведомления отключены', 'good');
+      } else {
+        let permission = Notification.permission;
+        if (permission === 'default') permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          note = 'Браузер запретил уведомления. Разрешите их в настройках сайта и попробуйте снова.';
         } else {
-          let permission = Notification.permission;
-          if (permission === 'default') permission = await Notification.requestPermission();
-          if (permission !== 'granted') {
-            note = 'Браузер запретил уведомления. Разрешите их в настройках сайта и попробуйте снова.';
-          } else {
-            const reg = await navigator.serviceWorker.ready;
-            const created = await reg.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: pushKeyBytes(info.key)
-            });
-            try {
-              const result = await api.post('/api/push/subscribe', created.toJSON());
-              info.devices = Number(result.devices) || 1;
-              sub = created;
-              toast('Уведомления включены', 'good');
-            } catch (err) {
-              await created.unsubscribe().catch(() => {});
-              throw err;
-            }
+          const reg = await navigator.serviceWorker.ready;
+          const created = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: pushKeyBytes(info.key)
+          });
+          try {
+            await api.post('/api/push/subscribe', created.toJSON());
+            sub = created;
+            toast('Уведомления включены', 'good');
+          } catch (err) {
+            await created.unsubscribe().catch(() => {});
+            throw err;
           }
         }
-      } catch (err) {
-        note = err?.name === 'NotAllowedError'
-          ? 'Браузер запретил уведомления для этого сайта.'
-          : (err?.message || 'Не удалось изменить подписку');
       }
-      render();
-    };
+    } catch (err) {
+      note = err?.name === 'NotAllowedError'
+        ? 'Браузер запретил уведомления для этого сайта.'
+        : (err?.message || 'Не удалось изменить подписку');
+    }
+    try { await load(); } catch { /* список обновится при следующем открытии */ }
+    render();
   };
+
   render();
 }
 
@@ -685,6 +782,18 @@ async function syncPushSubscription() {
     if (sub) await api.post('/api/push/subscribe', sub.toJSON());
   } catch { /* уведомления не должны мешать входу и работе */ }
 }
+
+/* Значок приложения: сколько непрочитанных (если браузер поддерживает). */
+async function refreshUnreadBadge() {
+  if (typeof navigator.setAppBadge !== 'function') return;
+  try {
+    const d = await api.get('/api/ops/notifications/count');
+    const count = Number(d.unread) || 0;
+    if (count > 0) await navigator.setAppBadge(count);
+    else await navigator.clearAppBadge();
+  } catch { /* значок не должен мешать работе */ }
+}
+window.addEventListener('triada:unread', refreshUnreadBadge);
 
 /* Режим разработчика: выбор кабинета отдельно от своего профиля. */
 function openDeveloperMode() {
@@ -826,6 +935,7 @@ async function boot() {
   if (!location.hash) location.hash = '#/' + firstRoute();
   else await renderRoute();
   syncPushSubscription();
+  refreshUnreadBadge();
 }
 
 window.addEventListener('triada:unauthorized', () => {

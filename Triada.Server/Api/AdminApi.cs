@@ -671,6 +671,14 @@ public static class AdminApi
                          values.TryGetValue("group_id", out var slotGroup) && slotGroup is not null)
                     Pricing.SyncAutoBindings(c, Convert.ToInt64(slotGroup));
                 Audit.Write(c, owner.Id, "create", res.Table, id, "");
+                if (res.Table == "announcements")
+                {
+                    var title = values.TryGetValue("title", out var t) ? Convert.ToString(t) ?? "" : "";
+                    var audience = values.TryGetValue("audience", out var a) ? Convert.ToString(a) ?? "all" : "all";
+                    var groupId = values.TryGetValue("group_id", out var g) && g is not null
+                        ? Convert.ToInt64(g) : (long?)null;
+                    Notify.Announcement(c, id, title, audience, groupId);
+                }
                 return Api.Ok(new { id });
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
@@ -692,6 +700,7 @@ public static class AdminApi
             if (values.Count == 0 && !(res.Table == "tariffs" && body.ContainsKey("group_ids")))
                 return Api.Ok(new { ok = true });
             if (res.Table == "lessons") values["updated_at"] = Db.Now();
+            var lessonCancelledNow = false;
             using var c = db.Open();
             ApplyTrainerLinks(c, res, body, values);
             if (res.Table == "lessons")
@@ -699,6 +708,7 @@ public static class AdminApi
                 var old = c.Row("SELECT starts_at, status, location_id, group_id, duration_min, trainer_ids FROM lessons WHERE id=@id", ("@id", id));
                 if (old is null) return Api.Fail("Занятие не найдено", 404);
                 var status = values.TryGetValue("status", out var statusRaw) ? Convert.ToString(statusRaw) : Convert.ToString(old["status"]);
+                lessonCancelledNow = status == "cancelled" && Convert.ToString(old["status"]) != "cancelled";
                 var startsAt = values.TryGetValue("starts_at", out var startsRaw) ? Convert.ToString(startsRaw) : Convert.ToString(old["starts_at"]);
                 var locationRaw = values.TryGetValue("location_id", out var newLocRaw) ? newLocRaw : old["location_id"];
                 var groupRaw = values.TryGetValue("group_id", out var newGroupRaw) ? newGroupRaw : old["group_id"];
@@ -766,6 +776,8 @@ public static class AdminApi
                     Pricing.SyncAutoBindings(c, Convert.ToInt64(newSlotGroup));
             }
             Audit.Write(c, owner.Id, "update", res.Table, id, string.Join(",", values.Keys));
+            // отмена занятия не должна проходить молча: ученики и родители узнают сразу
+            if (lessonCancelledNow) Notify.LessonCancelled(c, id);
             return Api.Ok(new { ok = true });
         });
 
@@ -802,6 +814,12 @@ public static class AdminApi
                 var column = res.Table == "groups" ? "group_id" : "tariff_id";
                 c.Exec($"DELETE FROM group_tariffs WHERE {column}=@id", ("@id", id));
             }
+            // удаление будущего занятия для ученика — та же отмена, предупреждаем заранее
+            if (res.Table == "lessons" && c.Long("""
+                    SELECT COUNT(*) FROM lessons
+                    WHERE id=@id AND datetime(starts_at) >= datetime('now','localtime','-1 hour')
+                    """, ("@id", id)) > 0)
+                Notify.LessonCancelled(c, id);
             c.Delete(res.Table, id);
             if (deletedSlotGroup is not null) Pricing.SyncAutoBindings(c, deletedSlotGroup.Value);
             else if (res.Table == "directions") Pricing.SyncAutoBindings(c);

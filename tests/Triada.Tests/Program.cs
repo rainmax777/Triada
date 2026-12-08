@@ -68,6 +68,7 @@ var tests = new (string Name, Action Body)[]
     ("Мониторинг: время работы ПК, загрузка ЦП и память машины", MachineStatsSnapshot),
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
     ("Уведомления: адресаты мониторинга, посещений и тестового сообщения", NotificationAudience),
+    ("Уведомления: отмена отдельного занятия", LessonCancellationNotice),
     ("Push: подписки устройств, ключ VAPID и шифрование", PushSubscriptionsAndVapidKeys),
     ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
@@ -2199,6 +2200,42 @@ static void NotificationAudience()
     Check.Same(1L, t.Connection.Long(
             "SELECT COUNT(*) FROM notifications WHERE user_id=@u AND kind='test'", ("@u", trainer)),
         "тестовое сообщение — выбранному пользователю");
+}
+
+static void LessonCancellationNotice()
+{
+    using var t = new TestDb();
+    var student = AddUser(t.Connection, "student", "Ученик Отменённый");
+    var parent = AddUser(t.Connection, "parent", "Родитель Ученика");
+    t.Connection.Insert("parent_links", new Dictionary<string, object?>
+    {
+        ["parent_id"] = parent, ["student_id"] = student, ["relation"] = "мама"
+    });
+    var group = AddGroup(t.Connection, "Breaking · отмена");
+    Enroll(t.Connection, student, group);
+    var startsAt = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd") + "T18:00";
+    var lesson = t.Connection.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["starts_at"] = startsAt, ["duration_min"] = 60,
+        ["status"] = "cancelled", ["created_at"] = Db.Now()
+    });
+
+    Notify.LessonCancelled(t.Connection, lesson);
+    var recipients = t.Connection.Rows("SELECT user_id FROM notifications WHERE dedupe_key LIKE @k",
+            ("@k", $"lesson-cancelled:{lesson}%"))
+        .Select(r => Convert.ToInt64(r["user_id"])).ToList();
+    Check.Same(2, recipients.Count, "об отмене занятия — ученику и родителю");
+    Check.True(recipients.Contains(student) && recipients.Contains(parent), "ученик и родитель получили сообщение");
+    Check.True(t.Connection.Long("""
+            SELECT COUNT(*) FROM notifications
+            WHERE user_id=@u AND link='#/notifications' AND body LIKE '%18:00%' AND title='Занятие отменено'
+            """, ("@u", student)) == 1,
+        "в сообщении время занятия и ссылка в личные уведомления");
+
+    Notify.LessonCancelled(t.Connection, lesson);
+    Check.Same(2L, t.Connection.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @k",
+            ("@k", $"lesson-cancelled:{lesson}%")),
+        "повторная отмена не дублирует сообщение");
 }
 
 static void MachineStatsSnapshot()

@@ -43,6 +43,37 @@ public static class Notify
     public static int Int(SqliteConnection c, string key, int fallback)
         => int.TryParse(Value(c, key, ""), out var n) ? Math.Clamp(n, 0, 3650) : fallback;
 
+    /// <summary>Сколько уведомлений храним у человека: 0 — без ограничения.</summary>
+    public static int KeepLimit(SqliteConnection c) => Int(c, "notify_keep", 200);
+
+    /// <summary>Автоматическое ограничение: оставляет только последние уведомления человека.</summary>
+    public static int Trim(SqliteConnection c, long userId)
+    {
+        var keep = KeepLimit(c);
+        if (keep <= 0 || userId <= 0) return 0;
+        var total = Convert.ToInt64(c.Scalar("SELECT COUNT(*) FROM notifications WHERE user_id=@u",
+            ("@u", userId)) ?? 0L);
+        if (total <= keep) return 0;
+        return c.Exec("""
+            DELETE FROM notifications
+            WHERE user_id=@u AND id NOT IN (
+              SELECT id FROM notifications WHERE user_id=@u ORDER BY id DESC LIMIT @n)
+            """, ("@u", userId), ("@n", keep));
+    }
+
+    /// <summary>Та же уборка сразу для всех: вызывается после смены ограничения.</summary>
+    public static int TrimAll(SqliteConnection c, int keep)
+    {
+        if (keep <= 0) return 0;
+        return c.Exec("""
+            DELETE FROM notifications WHERE id IN (
+              SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id DESC) AS rn
+                FROM notifications
+              ) WHERE rn > @n)
+            """, ("@n", keep));
+    }
+
     /// <summary>Роли, которым сейчас положено событие: настройка матрицы или роли каталога.</summary>
     public static string[] RolesFor(SqliteConnection c, string evt)
     {
@@ -76,6 +107,7 @@ public static class Notify
                 """,
                 ("@u", userId), ("@k", kind), ("@t", title), ("@b", body), ("@l", link),
                 ("@d", dedupeKey), ("@n", Db.Now()));
+            Trim(c, userId);
             PushSignal.Pulse();
         }
         catch (SqliteException) { /* уведомление не должно ломать основную операцию */ }

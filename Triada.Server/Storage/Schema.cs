@@ -650,6 +650,7 @@ CREATE TABLE IF NOT EXISTS import_log (
             ("notify_unmarked_hours", "24"),
             ("notify_quiet_from", "22"),
             ("notify_quiet_to", "8"),
+            ("notify_keep", "200"),
             ("backup_alert_hours", "36"),
             ("conflict_block", "1"),
             ("alert_disk_free_gb", "5"),

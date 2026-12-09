@@ -212,6 +212,8 @@ public static class PushApi
                     to = Notify.Int(c, "notify_quiet_to", 8)
                 },
                 enabled = Notify.Enabled(c),
+                // сколько уведомлений хранится у человека; 0 — без ограничения
+                keep = Notify.KeepLimit(c),
                 // без цифр в плашке: текст остаётся только в приложении
                 generic = Notify.Value(c, "notify_generic", "0") == "1",
                 push = new
@@ -297,6 +299,21 @@ public static class PushApi
                 c.Exec("INSERT INTO settings(key,value) VALUES('notify_generic',@v) " +
                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     ("@v", body.Bool("generic", false) ? "1" : "0"));
+
+            // автоматическое ограничение: старые уведомления сверх лимита удаляются сразу
+            if (body.TryGetValue("keep", out var keepRaw))
+            {
+                var keepText = keepRaw.ValueKind == JsonValueKind.Number ? keepRaw.GetRawText()
+                    : keepRaw.ValueKind == JsonValueKind.String ? keepRaw.GetString() ?? "" : "";
+                if (int.TryParse(keepText, out var keepValue))
+                {
+                    var keep = Math.Clamp(keepValue, 0, 3650);
+                    c.Exec("INSERT INTO settings(key,value) VALUES('notify_keep',@v) " +
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        ("@v", keep.ToString()));
+                    Notify.TrimAll(c, keep);
+                }
+            }
 
             Audit.Write(c, owner.Id, "settings_update", "settings", null, $"уведомления: событий {saved}");
             return Api.Ok(new { ok = true, saved });

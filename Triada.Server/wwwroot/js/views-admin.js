@@ -2185,6 +2185,14 @@ export async function MessagesPage(root) {
             <button class="btn" data-act="save-quiet" type="button">Сохранить тихие часы</button>
           </div>
           <div class="card">
+            <div class="card-head"><h3>Хранение уведомлений</h3></div>
+            <p class="small muted" style="margin-top:0">Старые уведомления удаляются сами, когда их становится больше лимита.
+              Новые записи остаются. Человек может очистить свои уведомления кнопкой на странице «Уведомления».</p>
+            ${field({ name: 'keep', label: 'Хранить уведомлений у человека', type: 'number',
+              value: overview.keep ?? 200, min: 0, hint: '0 — хранить все, без ограничения' })}
+            <button class="btn" data-act="save-keep" type="button">Сохранить лимит</button>
+          </div>
+          <div class="card">
             <div class="card-head"><h3>Доставка</h3></div>
             <div class="kv"><span class="k">Устройств подключено</span><span>${overview.push.devices}</span></div>
             <div class="kv"><span class="k">Отправлено за сутки</span><span>${overview.push.sent24}</span></div>
@@ -2258,6 +2266,16 @@ export async function MessagesPage(root) {
         quiet_from: Number(v.quiet_from), quiet_to: Number(v.quiet_to)
       });
       toast('Тихие часы сохранены', 'good');
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  root.querySelector('[data-act="save-keep"]').onclick = async () => {
+    const v = formValues(root);
+    const keep = Math.max(0, Math.min(3650, Number(v.keep) || 0));
+    try {
+      await api.post('/api/admin/notifications/settings', { keep });
+      toast(keep > 0 ? `Храним последние ${keep} уведомлений` : 'Ограничение снято', 'good');
+      await MessagesPage(root);
     } catch (e) { toast(e.message, 'bad'); }
   };
 

@@ -341,6 +341,7 @@ async function renderNotifications(body) {
   const d = await api.get('/api/ops/notifications');
   const all = d.items || [];
   const unread = Number(d.unread) || 0;
+  const total = Number(d.total) || all.length;
   const q = notifySearch.trim().toLowerCase();
   const matched = all.filter((n) => (!unreadOnly || !n.read_at)
     && (!q || `${n.title} ${n.body}`.toLowerCase().includes(q)));
@@ -349,7 +350,8 @@ async function renderNotifications(body) {
     unreadOnly ? (matched.length ? `Непрочитанных: ${matched.length}` : 'Непрочитанных нет')
       : (unread ? `Непрочитанных: ${unread}` : 'Все прочитаны'),
     `<button class="btn btn-sm" data-act="filter" type="button">${unreadOnly ? 'Показать все' : `Только непрочитанные${unread ? ` (${unread})` : ''}`}</button>`
-    + (unread ? ' <button class="btn btn-sm" data-act="read-all" type="button">Отметить все прочитанными</button>' : ''))
+    + (unread ? ' <button class="btn btn-sm" data-act="read-all" type="button">Отметить все прочитанными</button>' : '')
+    + (total ? ' <button class="btn btn-sm btn-danger" data-act="clear" type="button">Очистить все</button>' : ''))
     + `<div class="card" style="margin-bottom:10px;padding:10px">
          <input class="input" id="notify-search" type="search" placeholder="Поиск по сообщениям" value="${esc(notifySearch)}">
        </div>`
@@ -407,6 +409,20 @@ async function renderNotifications(body) {
     try {
       await api.post('/api/ops/notifications/read', { all: true });
       window.dispatchEvent(new Event('triada:unread'));
+      await renderNotifications(body);
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+
+  // очистка: человек удаляет все свои уведомления одной кнопкой
+  const clearAll = body.querySelector('[data-act="clear"]');
+  if (clearAll) clearAll.onclick = async () => {
+    if (!(await confirmBox('Удалить все уведомления? Это действие нельзя отменить.',
+      { okText: 'Очистить' }))) return;
+    try {
+      await api.post('/api/ops/notifications/clear', {});
+      notifyLimit = 30;
+      window.dispatchEvent(new Event('triada:unread'));
+      toast('Уведомления очищены', 'good');
       await renderNotifications(body);
     } catch (e) { toast(e.message, 'bad'); }
   };

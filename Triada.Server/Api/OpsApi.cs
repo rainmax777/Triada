@@ -38,6 +38,7 @@ public static class OpsApi
             {
                 // считаем по всей таблице, а не только по загруженным 100 записям
                 unread = UnreadNotifications(c, user.Id),
+                total = c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u", ("@u", user.Id)),
                 items = rows
             });
         });
@@ -61,6 +62,15 @@ public static class OpsApi
                 c.Exec("UPDATE notifications SET read_at=@n WHERE id=@id AND user_id=@u",
                     ("@n", Db.Now()), ("@id", id), ("@u", user.Id));
             return Api.Ok(new { ok = true });
+        });
+
+        // очистка: человек удаляет все свои уведомления одной кнопкой
+        app.MapPost("/api/ops/notifications/clear", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            var deleted = c.Exec("DELETE FROM notifications WHERE user_id=@u", ("@u", user.Id));
+            return Api.Ok(new { ok = true, deleted });
         });
 
         // ---------- мониторинг сервера ----------

@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-09T10:09:03Z",
-    "latest":  "1.1.39",
+    "generatedAt":  "2026-12-09T11:17:52Z",
+    "latest":  "1.1.40",
     "releases":  [
+                     {
+                         "version":  "1.1.40",
+                         "releasedAt":  "2026-12-09",
+                         "notes":  "Ученики и родители: переключение календаря и списка. Администратор: главная с цифрами школы и расписание всех занятий. Ученик без родителя оплачивает сам.",
+                         "file":  "Triada-1.1.40.zip",
+                         "sizeBytes":  91669487,
+                         "sha256":  "62EF66162129B748FC96EA8DDC6A7409AF0868B7F39FDCDEA03E11F0FF7FF96A",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.40/Triada-1.1.40.zip"
+                     },
                      {
                          "version":  "1.1.39",
                          "releasedAt":  "2026-12-09",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91655553,
                          "sha256":  "9B83AF7F7E20D71C9271BED478E35192FEC6EA030F1D16D5CFABAEA0D37F6BA7",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.36/Triada-1.1.36.zip"
-                     },
-                     {
-                         "version":  "1.1.35",
-                         "releasedAt":  "2026-12-08",
-                         "notes":  "Уведомления: тихие часы по местному времени, ночная сводка одной плашкой, повторные попытки доставки (1/5/20/60 мин), матрица событий и личные настройки, кнопка повторной отправки, страница «Настройка сообщений».",
-                         "file":  "Triada-1.1.35.zip",
-                         "sizeBytes":  91650764,
-                         "sha256":  "4DF8C6A260ABDE7915E1F7D016F1D30BFCF4882EE755A35E339ADB394B89C225",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.35/Triada-1.1.35.zip"
                      }
                  ]
 }

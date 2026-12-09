@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-09T11:17:52Z",
-    "latest":  "1.1.40",
+    "generatedAt":  "2026-12-09T11:57:36Z",
+    "latest":  "1.1.41",
     "releases":  [
+                     {
+                         "version":  "1.1.41",
+                         "releasedAt":  "2026-12-09",
+                         "notes":  "Маскировка денег разработчика на Платежах, Счетах и Должниках; закрытие Операций для администратора; исправление среднего долга",
+                         "file":  "Triada-1.1.41.zip",
+                         "sizeBytes":  91670053,
+                         "sha256":  "90ECBC8FFADBDC9A4DD19E7CD51FD7CA5144B5D3F717A1938AB782DE5AC04977",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.41/Triada-1.1.41.zip"
+                     },
                      {
                          "version":  "1.1.40",
                          "releasedAt":  "2026-12-09",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91662147,
                          "sha256":  "9B6337A7608E726AC1718D230710AD3DC323CAC8B6EFFCFF208F5C5FD37AFEF3",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.37/Triada-1.1.37.zip"
-                     },
-                     {
-                         "version":  "1.1.36",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Суммы у разработчика маскируются: разделы видны, цифры заменены на «•••»; итоги считаются до маскировки. Уведомления: квитанции о показе, склейка всплеска, флажок «без цифр в плашке», алерт очереди, уборка старых данных, поиск и «показать ещё».",
-                         "file":  "Triada-1.1.36.zip",
-                         "sizeBytes":  91655553,
-                         "sha256":  "9B83AF7F7E20D71C9271BED478E35192FEC6EA030F1D16D5CFABAEA0D37F6BA7",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.36/Triada-1.1.36.zip"
                      }
                  ]
 }

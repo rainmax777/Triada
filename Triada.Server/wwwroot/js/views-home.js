@@ -120,6 +120,56 @@ export async function OwnerDashboard(root) {
   });
 }
 
+/* ================= администратор ================= */
+export async function AdminDashboard(root) {
+  const [data, anns] = await Promise.all([api.get('/api/dashboard'), api.get('/api/announcements')]);
+  const s = data.stats;
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Панель администратора</h1>
+        <div class="desc">${esc(fmtDateTime(new Date().toISOString()))} · ученики, занятия и заявки школы</div>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="#/calendar">Расписание</a>
+        <a class="btn" href="#/students">Ученики</a>
+        <a class="btn" href="#/requests">Заявки на оплату</a>
+      </div>
+    </div>
+
+    <div class="grid grid-4">
+      ${stat('Ученики', s.students, `${s.groups} групп · ${s.lessons_week} занятий на неделе`)}
+      ${stat('Занятия сегодня', s.lessons_today, 'нажмите на занятие в списке ниже', 'accent')}
+      ${stat('Новые заявки', s.requests_new, s.requests_new > 0 ? 'ждут решения' : 'нет новых', s.requests_new > 0 ? 'bad' : 'good')}
+      ${stat('Без отметок', s.unmarked, 'прошедших занятий', s.unmarked > 0 ? 'bad' : 'good')}
+    </div>
+
+    ${s.requests_new > 0 ? `<div class="notice" style="margin-top:16px">Новых заявок на оплату: <b>${s.requests_new}</b>.
+      <a href="#/requests" style="text-decoration:underline">Перейти к заявкам</a></div>` : ''}
+    ${s.unmarked > 0 ? `<div class="notice bad">Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>.
+      <a href="#/calendar" style="text-decoration:underline">Открыть расписание</a></div>` : ''}
+
+    <div class="grid grid-2" style="margin-top:18px">
+      <div class="card">
+        <div class="card-head"><h3>Занятия сегодня</h3><span class="badge">${data.today_lessons.length}</span>
+          <a class="btn btn-sm more" href="#/calendar">Календарь</a></div>
+        <div id="today-lessons">
+          ${data.today_lessons.length === 0 ? emptyState('Сегодня занятий нет') : data.today_lessons.map((l) => lessonRow(l, () => {},
+            `<span class="badge ${l.marked_count > 0 ? 'good' : ''}">${l.marked_count > 0 ? 'отмечено' : 'без отметок'}</span>
+             <span class="badge">${l.students_count} уч.</span>`)).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>Объявления</h3><a class="btn btn-sm more" href="#/announcements">Изменить</a></div>
+        ${anns.length === 0 ? emptyState('Объявлений нет') : anns.slice(0, 3).map(announcementCard).join('')}
+      </div>
+    </div>`;
+
+  bindLessons(root, (id) => openLessonModal(id, () => AdminDashboard(root)));
+}
+
 /* ================= преподаватель ================= */
 export async function TrainerDashboard(root) {
   const [data, anns] = await Promise.all([api.get('/api/dashboard'), api.get('/api/announcements')]);

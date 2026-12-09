@@ -1,8 +1,8 @@
 import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
 import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
-import { OwnerDashboard, TrainerDashboard, MeHome } from './views-home.js';
-import { OwnerCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
+import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './views-home.js';
+import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
 import { openBugReport, FeedbackPage } from './views-feedback.js';
 import { OpsPage, NotificationsPage } from './views-ops.js';
@@ -60,12 +60,14 @@ function logo(size = 38) {
 const ROUTES = {
   dashboard: {
     title: 'Панель',
-    render: (root) => (isOwner() ? OwnerDashboard(root) : isAdmin() ? StudentsPage(root) : TrainerDashboard(root))
+    render: (root) => (isOwner() ? OwnerDashboard(root)
+      : isAdmin() ? AdminDashboard(root) : TrainerDashboard(root))
   },
   calendar: {
     title: 'Расписание',
     permission: 'trainer',
-    render: (root) => (isOwner() ? OwnerCalendarPage(root) : TrainerCalendarPage(root))
+    render: (root) => (isOwner() ? OwnerCalendarPage(root)
+      : isAdmin() ? AdminCalendarPage(root) : TrainerCalendarPage(root))
   },
   students: { title: 'Ученики', render: StudentsPage, staff: true, permission: 'students' },
   parents: { title: 'Родители', render: ParentsPage, staff: true, permission: 'students' },
@@ -147,6 +149,9 @@ const NAV = {
   ],
   admin: [
     {
+      items: [{ route: 'dashboard', label: 'Панель', icon: 'home' }, { route: 'calendar', label: 'Расписание', icon: 'calendar' }]
+    },
+    {
       label: 'Работа',
       items: [
         { route: 'students', label: 'Ученики', icon: 'child' },
@@ -208,8 +213,8 @@ const NAV = {
 };
 
 function defaultRoute() {
-  if (state.user?.role === 'owner' || state.user?.role === 'trainer') return 'dashboard';
-  if (state.user?.role === 'admin') return 'students';
+  if (state.user?.role === 'owner' || state.user?.role === 'admin' || state.user?.role === 'trainer')
+    return 'dashboard';
   return 'me';
 }
 

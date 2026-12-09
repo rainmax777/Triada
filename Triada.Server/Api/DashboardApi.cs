@@ -96,6 +96,40 @@ public static class DashboardApi
                 });
             }
 
+            // администратор: сводка школы без денег владельца
+            if (user.Role == "admin")
+            {
+                var todayLessons = c.Rows("""
+                    SELECT l.*, g.name AS group_name, d.color AS direction_color,
+                           COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
+                               FROM users tu WHERE instr(',' || l.trainer_ids || ',', ',' || tu.id || ',') > 0), ''),
+                               (SELECT full_name FROM users WHERE id=l.trainer_id)) AS trainer_names,
+                           loc.name AS location_name,
+                           (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count,
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id) AS marked_count
+                    FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
+                    LEFT JOIN locations loc ON loc.id=l.location_id
+                    WHERE l.starts_at LIKE @d ORDER BY l.starts_at
+                    """, ("@d", today + "%"));
+                return Api.Ok(new
+                {
+                    role = "admin",
+                    stats = new
+                    {
+                        students = c.Long("SELECT COUNT(*) FROM users WHERE role='student' AND active=1"),
+                        groups = c.Long("SELECT COUNT(*) FROM groups WHERE active=1"),
+                        lessons_today = todayLessons.Count,
+                        lessons_week = c.Long("SELECT COUNT(*) FROM lessons WHERE starts_at >= @a AND starts_at < @b",
+                            ("@a", today), ("@b", DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"))),
+                        requests_new = c.Long("SELECT COUNT(*) FROM payment_requests WHERE status='new'"),
+                        unmarked = c.Long("SELECT COUNT(*) FROM lessons WHERE status='planned' AND starts_at < @n",
+                            ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")))
+                    },
+                    today_lessons = todayLessons
+                });
+            }
+
             if (user.Role == "trainer")
             {
                 var todayLessons = c.Rows("""

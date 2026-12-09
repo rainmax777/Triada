@@ -22,8 +22,14 @@ export function OwnerCalendarPage(root) {
   return calendarPage(root, 'owner');
 }
 
+// Администратор видит расписание всей школы, но не создаёт и не меняет занятия.
+export function AdminCalendarPage(root) {
+  return calendarPage(root, 'admin');
+}
+
 async function calendarPage(root, mode) {
   const isOwnerMode = mode === 'owner';
+  const isAdminMode = mode === 'admin';
   let filters = { trainerId: '', groupId: '' };
   let selectedDay = todayISO();
   let rows = [];
@@ -33,8 +39,10 @@ async function calendarPage(root, mode) {
   root.innerHTML = `
     <div class="page-head">
       <div>
-        <h1>${isOwnerMode ? 'Расписание школы' : 'Мои занятия'}</h1>
-        <div class="desc">${isOwnerMode ? 'Все группы и преподаватели. Нажмите на занятие, чтобы отметить посещения или изменить его.' : 'Нажмите на занятие, чтобы отметить посещения.'}</div>
+        <h1>${isOwnerMode || isAdminMode ? 'Расписание школы' : 'Мои занятия'}</h1>
+        <div class="desc">${isOwnerMode ? 'Все группы и преподаватели. Нажмите на занятие, чтобы отметить посещения или изменить его.'
+          : isAdminMode ? 'Все группы и преподаватели. Нажмите на занятие, чтобы отметить посещения.'
+          : 'Нажмите на занятие, чтобы отметить посещения.'}</div>
       </div>
       ${isOwnerMode ? `<div class="actions">
         <button class="btn btn-primary" data-act="new" type="button">+ Занятие</button>
@@ -98,6 +106,7 @@ async function calendarPage(root, mode) {
         if (filters.groupId) q.set('groupId', filters.groupId);
         rows = await api.get(`/api/admin/res/lessons?${q}`);
       } else {
+        // администратор получает все занятия школы, преподаватель — только свои
         rows = await api.get(`/api/trainer/lessons?from=${from}&to=${to}`);
       }
       cal.setLessons(rows);

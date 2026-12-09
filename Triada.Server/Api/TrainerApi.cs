@@ -15,12 +15,17 @@ public static class TrainerApi
             if (to.Length == 0) to = DateTime.Today.AddMonths(1).ToString("yyyy-MM-dd");
 
             using var c = db.Open();
-            long trainerFilter;
+            long? trainerFilter;
             if ((user.IsOwner || user.IsAdmin) && long.TryParse(ctx.Request.Query["trainerId"], out var tid))
                 trainerFilter = tid;
+            else if (user.IsOwner || user.IsAdmin)
+                trainerFilter = null; // владелец и администратор видят занятия всей школы
             else
                 trainerFilter = user.Id;
-            var rows = c.Rows("""
+            var trainerWhere = trainerFilter is null
+                ? "1=1"
+                : "(l.trainer_id=@t OR instr(',' || l.trainer_ids || ',', ',' || @t || ',') > 0)";
+            var rows = c.Rows($"""
                 SELECT l.*, g.name AS group_name, d.name AS direction_name, d.color AS direction_color,
                        COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
                            FROM users tu WHERE instr(',' || l.trainer_ids || ',', ',' || tu.id || ',') > 0), ''),
@@ -38,10 +43,12 @@ public static class TrainerApi
                 FROM lessons l LEFT JOIN groups g ON g.id=l.group_id
                 LEFT JOIN directions d ON d.id=g.direction_id
                 LEFT JOIN locations loc ON loc.id=l.location_id
-                WHERE (l.trainer_id=@t OR instr(',' || l.trainer_ids || ',', ',' || @t || ',') > 0)
+                WHERE {trainerWhere}
                   AND substr(l.starts_at,1,10) >= @f AND substr(l.starts_at,1,10) <= @to
                 ORDER BY l.starts_at
-                """, ("@t", trainerFilter), ("@f", from), ("@to", to));
+                """, trainerFilter is null
+                    ? new[] { ("@f", (object?)from), ("@to", (object?)to) }
+                    : new[] { ("@t", (object?)trainerFilter), ("@f", (object?)from), ("@to", (object?)to) });
             return Api.Ok(rows);
         });
 

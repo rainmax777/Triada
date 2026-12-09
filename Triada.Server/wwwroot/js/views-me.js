@@ -57,12 +57,19 @@ export async function MeSchedulePage(root) {
   let month = new Date();
   let selected = todayISO();
   let lessons = [];
+  let view = 'grid';
+  try { view = localStorage.getItem('triada.calview') === 'list' ? 'list' : 'grid'; } catch (e) { view = 'grid'; }
 
   root.innerHTML = `<div class="page-head">
       <div><h1>Расписание</h1><div class="desc">Личные занятия: предстоящие и прошедшие</div></div>
     </div>
     <div id="child-slot"></div>
-    <div class="card tight"><div id="cal"></div></div>
+    <div class="chips" id="view-switch" style="margin-bottom:12px">
+      <button class="chip" data-view="grid" type="button">Календарь</button>
+      <button class="chip" data-view="list" type="button">Список</button>
+    </div>
+    <div class="card tight" id="cal-card"><div id="cal"></div></div>
+    <div class="card tight" id="list"></div>
     <div id="day"></div>
     <div id="pay-hint"></div>`;
 
@@ -76,6 +83,7 @@ export async function MeSchedulePage(root) {
       lessons = await api.get(`/api/me/lessons?studentId=${current.id}&from=${from}&to=${to}`);
       if (cal) cal.setLessons(lessons);
       renderDay();
+      if (view === 'list') renderList();
     } catch (e) { toast(e.message, 'bad'); }
   }
 
@@ -111,6 +119,61 @@ export async function MeSchedulePage(root) {
       };
     });
   }
+
+  // Список по дням: все занятия месяца строками, без плиток.
+  function renderList() {
+    const box = root.querySelector('#list');
+    const byDay = new Map();
+    const shown = cal?.month || month;
+    const ym = `${shown.getFullYear()}-${String(shown.getMonth() + 1).padStart(2, '0')}`;
+    for (const l of lessons) {
+      const day = String(l.starts_at).slice(0, 10);
+      if (!day.startsWith(ym)) continue; // только показанный месяц
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day).push(l);
+    }
+    const days = [...byDay.keys()].sort();
+    box.innerHTML = days.length === 0 ? emptyState('В этом месяце занятий нет') : days.map((day) => {
+      const list = byDay.get(day).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+      return `<div class="card-head" style="margin:14px 0 6px"><h3>${esc(fmtDate(day))}</h3>
+          <span class="badge">${list.length} ${plural(list.length, ['занятие', 'занятия', 'занятий'])}</span></div>
+        ${list.map((l) => `
+          <div class="lesson-row" data-l="${l.id}">
+            <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
+            <div class="lesson-main">
+              <div class="nm">${esc(l.group_name)}</div>
+              <div class="meta">${esc(l.direction_name || '')} · ${esc(l.trainer_names || l.trainer_name || '')}${l.location_name ? ' · ' + esc(l.location_name) : ''}</div>
+            </div>
+            <div class="lesson-side">
+              ${l.status === 'cancelled' ? '<span class="badge bad">Отменено</span>'
+                : new Date(l.starts_at) > new Date()
+                  ? (Number(l.paid) ? '<span class="badge good">Оплачено</span>' : '<span class="badge warn">Оплата нужна</span>')
+                  : attendanceBadge(l.attendance)}
+            </div>
+          </div>`).join('')}`;
+    }).join('');
+
+    box.querySelectorAll('[data-l]').forEach((el) => {
+      el.onclick = () => {
+        const l = lessons.find((x) => Number(x.id) === Number(el.dataset.l));
+        if (l) showLesson(l);
+      };
+    });
+  }
+
+  // Вид запоминается в браузере и общий с расписанием сотрудников.
+  function setView(next) {
+    view = next === 'list' ? 'list' : 'grid';
+    try { localStorage.setItem('triada.calview', view); } catch (e) { /* приватный режим */ }
+    root.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    root.querySelector('#cal-card').style.display = view === 'list' ? 'none' : '';
+    root.querySelector('#list').style.display = view === 'list' ? '' : 'none';
+    root.querySelector('#day').style.display = view === 'list' ? 'none' : '';
+    if (view === 'list') renderList();
+  }
+
+  root.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+  setView(view);
 
   function showLesson(l) {
     const upcoming = l.status !== 'cancelled' && new Date(l.starts_at) > new Date();

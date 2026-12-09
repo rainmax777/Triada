@@ -1002,7 +1002,10 @@ export async function SubscriptionsPage(root) {
       ], rows, (s) => {
         const left = Number(s.lessons_total) === 0 ? '∞' : `${s.lessons_left}/${s.lessons_total}`;
         const discount = Number(s.discount_percent) || 0;
-        const basePrice = Number(s.base_price) || Number(s.price) || 0;
+        // скрытая цена остаётся «•••», а не превращается в 0
+        const baseHidden = isHidden(s.base_price) || isHidden(s.price);
+        const basePrice = baseHidden ? s.price : (Number(s.base_price) || Number(s.price) || 0);
+        const debtHidden = isHidden(s.debt);
         return `<tr data-id="${s.id}">
           <td><b>${esc(s.student_name)}</b><div class="small muted">${esc(s.student_phone || '')}</div></td>
           <td class="small">${esc(s.tariff_name || '—')}${s.group_name ? `<div class="small muted">${esc(s.group_name)}</div>` : ''}${discount > 0 ? `<div class="small muted">${s.discount_type === 'automatic' ? 'авто' : 'инд.'} −${discount}% · было ${money(basePrice)}</div>` : ''}</td>
@@ -1010,10 +1013,10 @@ export async function SubscriptionsPage(root) {
           <td class="num">${left}</td>
           <td class="num">${money(s.price)}</td>
           <td class="num">${money(s.amount_paid)}</td>
-          <td class="num ${Number(s.debt) > 0 ? 'strong' : ''}" ${Number(s.debt) > 0 ? 'style="color:#ff9c9c"' : ''}>${Number(s.debt) > 0 ? money(s.debt) : '—'}</td>
+          <td class="num ${debtHidden || Number(s.debt) > 0 ? 'strong' : ''}" ${debtHidden || Number(s.debt) > 0 ? 'style="color:#ff9c9c"' : ''}>${debtHidden ? money(s.debt) : (Number(s.debt) > 0 ? money(s.debt) : '—')}</td>
           <td>${subscriptionBadge(s.status)}</td>
           <td><div class="row-actions">
-            ${Number(s.debt) > 0 ? `<button class="btn btn-sm" data-pay="${s.student_id}" data-sub="${s.id}" data-amount="${s.debt}" type="button">Оплата</button>` : ''}
+            ${!debtHidden && Number(s.debt) > 0 ? `<button class="btn btn-sm" data-pay="${s.student_id}" data-sub="${s.id}" data-amount="${s.debt}" type="button">Оплата</button>` : ''}
             <button class="btn btn-sm" data-edit="${s.id}" type="button">Изменить</button>
             ${s.status === 'active' ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
             ${s.status === 'frozen' ? `<button class="btn btn-sm btn-primary" data-resume="${s.id}" type="button">Возобновить</button>` : ''}
@@ -1258,12 +1261,14 @@ async function loadFreezeHistory(r, row) {
 export async function DebtorsPage(root) {
   const rows = await api.get('/api/admin/debtors');
   const total = sumOf(rows, 'total_debt');
+  // средний долг нельзя считать из скрытых цифр: режим разработчика показывает «•••»
+  const average = isHidden(total) ? money(total) : money(rows.length ? total / rows.length : 0);
   root.innerHTML = head('Должники', 'Ученики с неоплаченными абонементами, счетами и занятиями',
     exportLink('debtors', {}, 'Экспорт'))
     + `<div class="grid grid-3" style="margin-bottom:14px">
         <div class="stat bad"><div class="label">Общий долг</div><div class="value">${money(total)}</div></div>
         <div class="stat"><div class="label">Должников</div><div class="value">${rows.length}</div></div>
-        <div class="stat"><div class="label">Средний долг</div><div class="value">${money(rows.length ? total / rows.length : 0)}</div></div>
+        <div class="stat"><div class="label">Средний долг</div><div class="value">${average}</div></div>
       </div>`
     + table([
       { label: 'Ученик' }, { label: 'Абонементы', num: true }, { label: 'Счета', num: true },

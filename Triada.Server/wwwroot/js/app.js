@@ -91,7 +91,8 @@ const ROUTES = {
   updates: { title: 'Обновления', render: UpdatesPage, owner: true, permission: 'updates' },
   feedback: { title: 'Ошибки', render: FeedbackPage, owner: true },
   messages: { title: 'Настройка сообщений', render: MessagesPage, owner: true, permission: 'settings' },
-  ops: { title: 'Операции', render: OpsPage, staff: true, permission: 'ops' },
+  // «Операции» — раздел владельца: администратору он не нужен
+  ops: { title: 'Операции', render: OpsPage, owner: true },
   notifications: { title: 'Уведомления', render: NotificationsPage },
   'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage, permission: 'trainer' },
   'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage, permission: 'trainer' },
@@ -172,7 +173,6 @@ const NAV = {
       label: 'Школа',
       items: [
         { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
-        { route: 'ops', label: 'Операции', icon: 'chart' },
         { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
       ]
     }

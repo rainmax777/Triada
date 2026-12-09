@@ -43,9 +43,13 @@ public static class Permissions
     public static PermissionDef? Find(string key) => ByKey.TryGetValue(key, out var def) ? def : null;
 
     /// <summary>Право относится к этой роли: разделы — администратору, dev.* — разработчику.</summary>
+    /// <remarks>
+    /// «Операции» у администратора закрыты: раздел доступен только владельцу.
+    /// </remarks>
     public static bool IsFor(string role, string key)
         => Find(key) is { } def &&
-           (role == "developer") == def.Key.StartsWith("dev.", StringComparison.OrdinalIgnoreCase);
+           (role == "developer") == def.Key.StartsWith("dev.", StringComparison.OrdinalIgnoreCase) &&
+           !(role == "admin" && key.Equals("ops", StringComparison.OrdinalIgnoreCase));
 
     public static IEnumerable<PermissionDef> For(string role) => All.Where(def => IsFor(role, def.Key));
 
@@ -101,8 +105,9 @@ public static class Permissions
         foreach (var def in All)
             result[def.Key] = IsFor(role, def.Key) && (developer ? def.DeveloperDefault : def.AdminDefault);
         if (role is not ("admin" or "developer")) return result;
+        // права, не относящиеся к роли, не применяем даже если они есть в базе
         foreach (var (key, allowed) in Overrides(c, userId))
-            if (result.ContainsKey(key)) result[key] = allowed;
+            if (result.ContainsKey(key) && IsFor(role, key)) result[key] = allowed;
         return result;
     }
 

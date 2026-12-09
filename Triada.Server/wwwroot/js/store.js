@@ -21,15 +21,11 @@ export const isOwner = () => state.user?.role === 'owner';
 export const isAdmin = () => state.user?.role === 'admin';
 export const canManage = () => isDeveloper() || isOwner() || isAdmin();
 // Право из карточки сотрудника: у остальных ролей ограничений в этом списке нет.
+// В кабинете другого сотрудника сервер отдаёт его права: разработчик видит
+// ровно тот же набор разделов, что и сам сотрудник, плюс свои dev.*-права.
 export const can = (key) => {
   const permissions = state.user?.permissions;
   if (!permissions) return true;
-  // разработчик по-прежнему читает школьные разделы: скрыты только свои dev.*-права,
-  // а суммы в финансовых разделах заменяет сервер (право dev.finance)
-  if (state.user?.isDeveloper) {
-    if (String(key).startsWith('dev.')) return permissions[key] === true;
-    return true;
-  }
   return permissions[key] !== false;
 };
 export const isTrainer = () => state.user?.role === 'trainer';

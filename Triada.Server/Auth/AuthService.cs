@@ -240,17 +240,8 @@ public sealed class AuthService
                 WHERE id=@id AND active=1 AND role IN ('owner','admin','trainer','student','parent')
                 """, ("@id", viewUserId));
             if (target is not null)
-            {
-                var viewed = user with
-                {
-                    Id = Convert.ToInt64(target["id"]),
-                    Role = (string)target["role"]!,
-                    ActualId = user.RealId,
-                    ActualRole = "developer"
-                };
-                if (viewed.Id != user.RealId) WriteViewAudit(db, user.RealId, viewed);
-                return viewed;
-            }
+                return AsViewed(user, db, Convert.ToInt64(target["id"]),
+                    (string)target["role"]!);
         }
 
         var requested = requestedRole.Trim().ToLowerInvariant();
@@ -271,8 +262,38 @@ public sealed class AuthService
             var found = c.Scalar(sql);
             if (found is not null) targetId = Convert.ToInt64(found);
         }
-        var result = user with { Id = targetId, Role = view, ActualId = user.RealId, ActualRole = "developer" };
-        if (result.Id != user.RealId) WriteViewAudit(db, user.RealId, result);
+        return AsViewed(user, db, targetId, view);
+    }
+
+    /// <summary>
+    /// Кабинет глазами выбранного пользователя: права разделов берутся из его карточки,
+    /// иначе разработчик видел разделы владельца, которых у администратора нет.
+    /// Свои dev.*-права разработчик сохраняет: ими закрыты финансы и персональные данные.
+    /// </summary>
+    private static CurrentUser AsViewed(CurrentUser developer, Db db, long targetId, string targetRole)
+    {
+        var viewed = developer with
+        {
+            Id = targetId,
+            Role = targetRole,
+            ActualId = developer.RealId,
+            ActualRole = "developer",
+            Permissions = ViewPermissions(developer, db, targetId, targetRole)
+        };
+        if (viewed.Id != developer.RealId) WriteViewAudit(db, developer.RealId, viewed);
+        return viewed;
+    }
+
+    /// <summary>Права выбранного кабинета; у владельца и остальных ролей ограничений нет.</summary>
+    private static IReadOnlyDictionary<string, bool>? ViewPermissions(CurrentUser developer, Db db,
+        long targetId, string targetRole)
+    {
+        if (targetRole is not ("admin" or "developer")) return null;
+        using var c = db.Open();
+        var result = Permissions.Load(c, targetId, targetRole);
+        if (developer.Permissions is { } own)
+            foreach (var (key, value) in own)
+                if (key.StartsWith("dev.", StringComparison.OrdinalIgnoreCase)) result[key] = value;
         return result;
     }
 

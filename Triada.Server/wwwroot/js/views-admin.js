@@ -2205,7 +2205,8 @@ export async function MessagesPage(root) {
           <div class="card">
             <div class="card-head"><h3>Тестовое сообщение</h3></div>
             <div class="form-row">
-              ${field({ name: 'user_search', label: 'Поиск человека', placeholder: 'Имя или роль' })}
+              ${field({ name: 'user_search', label: 'Поиск человека', placeholder: 'Имя или роль',
+                hint: 'Список сокращается, как только вы печатаете' })}
               ${field({ name: 'user_sort', label: 'Сортировка', type: 'select', options: [
                 { value: 'name', label: 'По имени' }, { value: 'role', label: 'По роли' }] })}
             </div>

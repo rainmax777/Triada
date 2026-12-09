@@ -2257,7 +2257,10 @@ static void NotificationAudience()
     if (dev == 0) dev = AddUser(t.Connection, "developer", "Разработчик");
     var trainer = AddUser(t.Connection, "trainer", "Преподаватель");
 
-    Notify.Owner(t.Connection, "warning", "Не отмечены посещения", "тест", "#/calendar", "att");
+    // неотмеченное занятие: владелец и администраторы видят все занятия,
+    // преподаватель получает только своё — его добавляет ReminderWorker
+    Notify.Send(t.Connection, "attendance", new[] { "owner", "admin" }, "warning",
+        "Не отмечены посещения", "тест", "#/calendar", "att");
     Notify.Monitoring(t.Connection, "alert", "Мало места на диске", "тест", "#/ops", "disk");
     Notify.Staff(t.Connection, "info", "Общее уведомление", "тест", "", "staff");
 
@@ -2269,9 +2272,10 @@ static void NotificationAudience()
         "SELECT COUNT(*) FROM users WHERE role=@r AND active=1", ("@r", role));
 
     var attendance = Recipients("att%");
-    Check.Same((int)Active("owner"), attendance.Count, "о посещениях — только владельцу");
-    Check.True(attendance.Contains(owner), "посещения получил владелец");
-    Check.True(!attendance.Contains(admin) && !attendance.Contains(dev), "посещения не уходят админу и разработчику");
+    Check.Same((int)(Active("owner") + Active("admin")), attendance.Count, "о посещениях — владельцу и администраторам");
+    Check.True(attendance.Contains(owner) && attendance.Contains(admin), "посещения получили владелец и администратор");
+    Check.True(!attendance.Contains(dev), "посещения не уходят разработчику");
+    Check.True(Notify.RolesFor(t.Connection, "attendance").Contains("trainer"), "преподаватель входит в событие посещений");
 
     var monitoring = Recipients("disk%");
     Check.Same((int)(Active("owner") + Active("developer")), monitoring.Count, "мониторинг — владельцу и разработчику");

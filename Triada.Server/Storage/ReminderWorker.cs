@@ -33,6 +33,19 @@ public sealed class ReminderWorker : BackgroundService
         }
     }
 
+    /// <summary>Преподаватели занятия: поле trainer_id и список trainer_ids.</summary>
+    private static IEnumerable<long> TrainersOf(Dictionary<string, object?> row)
+    {
+        var ids = new HashSet<long>();
+        if (row.TryGetValue("trainer_id", out var single) && single is not null)
+            if (long.TryParse(Convert.ToString(single), out var id)) ids.Add(id);
+        if (row.TryGetValue("trainer_ids", out var many) && many is not null)
+            foreach (var part in (Convert.ToString(many) ?? "").Split(',',
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (long.TryParse(part, out var id)) ids.Add(id);
+        return ids;
+    }
+
     private void Run()
     {
         using var c = _db.Open();
@@ -65,16 +78,23 @@ public sealed class ReminderWorker : BackgroundService
 
         var hours = Notify.Int(c, "notify_unmarked_hours", 24);
         var overdue = c.Rows("""
-            SELECT l.id, l.starts_at, g.name AS group_name
+            SELECT l.id, l.starts_at, g.name AS group_name,
+                   CASE WHEN l.trainer_id IS NULL OR l.trainer_id=0 THEN g.trainer_id ELSE l.trainer_id END AS trainer_id,
+                   CASE WHEN l.trainer_ids<>'' THEN l.trainer_ids ELSE g.trainer_ids END AS trainer_ids
             FROM lessons l LEFT JOIN groups g ON g.id=l.group_id
             WHERE l.status='planned' AND datetime(l.starts_at) < datetime(@limit)
             ORDER BY l.starts_at LIMIT 30
             """, ("@limit", now.AddHours(-hours).ToString("yyyy-MM-ddTHH:mm")));
         foreach (var row in overdue)
         {
-            Notify.Owner(c, "warning", "Не отмечены посещения",
-                $"Занятие «{row["group_name"]}» {row["starts_at"]}: отметьте посещения или завершите занятие.",
-                "#/calendar", $"lesson-unmarked:{row["id"]}", "attendance");
+            var body = $"Занятие «{row["group_name"]}» {row["starts_at"]}: отметьте посещения или завершите занятие.";
+            var key = $"lesson-unmarked:{row["id"]}";
+            // владелец и администраторы видят все занятия
+            Notify.Send(c, "attendance", new[] { "owner", "admin" }, "warning",
+                "Не отмечены посещения", body, "#/calendar", key);
+            // преподаватель получает только свои занятия
+            Notify.SendUsers(c, "attendance", TrainersOf(row), "warning",
+                "Не отмечены посещения", body, "#/calendar", key);
         }
 
         foreach (var row in c.Rows("""

@@ -17,7 +17,7 @@ public static class Notify
     {
         new("monitoring", "Мониторинг ПК", "Память, процессор, свободное место на диске", new[] { "owner", "developer" }),
         new("backup", "Резервные копии", "Копия не создана или устарела", new[] { "owner", "developer" }),
-        new("attendance", "Не отмечены посещения", "Занятия без отметок", new[] { "owner" }),
+        new("attendance", "Не отмечены посещения", "Занятия без отметок; преподаватель видит только свои", new[] { "owner", "admin", "trainer" }),
         new("requests", "Заявки на оплату", "Заявки ждут решения", new[] { "owner", "admin" }),
         new("subscriptions", "Абонементы заканчиваются", "Напоминания ученику, родителям и сотрудникам", new[] { "owner", "admin" }),
         new("trials", "Пробные занятия", "Пробные на сегодня", new[] { "owner", "admin" }),

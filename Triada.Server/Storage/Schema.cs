@@ -556,6 +556,9 @@ CREATE TABLE IF NOT EXISTS import_log (
             catch (SqliteException ex) when (ex.SqliteErrorCode == 1) { /* колонка уже есть */ }
         }
 
+        // ученик без родителя оплачивает сам: флажок в карточке включён
+        c.Exec("UPDATE students SET can_pay=1 WHERE user_id NOT IN (SELECT student_id FROM parent_links)");
+
         // старые записи с одним преподавателем дополняем новым полем
         c.Exec("UPDATE groups SET trainer_ids = CAST(trainer_id AS TEXT) WHERE trainer_ids='' AND trainer_id IS NOT NULL");
         c.Exec("UPDATE schedule_slots SET trainer_ids = CAST(trainer_id AS TEXT) WHERE trainer_ids='' AND trainer_id IS NOT NULL");

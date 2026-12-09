@@ -116,6 +116,18 @@ public static class AdminApi
             "pinned DESC, created_at DESC")
     };
 
+    /// <summary>
+    /// Ученик без родителя оплачивает сам: флажок в карточке включается сам,
+    /// чтобы карточка показывала то же, что получает ученик. С родителем оплата
+    /// остаётся выключенной, пока её не включат вручную.
+    /// </summary>
+    private static void NormalizeCanPay(SqliteConnection c, long studentId)
+    {
+        var parents = c.Long("SELECT COUNT(*) FROM parent_links WHERE student_id=@s", ("@s", studentId));
+        if (parents > 0) return;
+        c.Exec("UPDATE students SET can_pay=1 WHERE user_id=@s", ("@s", studentId));
+    }
+
     public static void Map(WebApplication app)
     {
         // ---------- пользователи ----------
@@ -270,6 +282,8 @@ public static class AdminApi
                             c.Exec("INSERT OR IGNORE INTO parent_links(parent_id,student_id,relation) VALUES(@p,@s,@r)",
                                 ("@p", id), ("@s", sid), ("@r", ""));
                         }
+                // ученик без родителя оплачивает сам — флажок включается сразу
+                if (role == "student") NormalizeCanPay(c, id);
                 tx.Commit();
             }
             Audit.Write(c, owner.Id, "user_create", "user", id, $"{role}: {fullName}");
@@ -381,6 +395,9 @@ public static class AdminApi
                 }
                 if (body.TryGetValue("student_ids", out var sids) && sids.ValueKind == JsonValueKind.Array && role == "parent")
                 {
+                    // дети до и после правки: у отвязанного ученика оплата включается
+                    var children = c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", id))
+                        .Select(r => Convert.ToInt64(r["student_id"])).ToHashSet();
                     c.Exec("DELETE FROM parent_links WHERE parent_id=@p", ("@p", id));
                     foreach (var s in sids.EnumerateArray())
                         if (Api.AsId(s) is long sid)
@@ -389,8 +406,11 @@ public static class AdminApi
                                 return Api.Fail("Один из учеников недоступен администратору", 403);
                             c.Exec("INSERT OR IGNORE INTO parent_links(parent_id,student_id,relation) VALUES(@p,@s,'')",
                                 ("@p", id), ("@s", sid));
+                            children.Add(sid);
                         }
+                    foreach (var sid in children) NormalizeCanPay(c, sid);
                 }
+                if (role == "student") NormalizeCanPay(c, id);
                 tx.Commit();
             }
             Audit.Write(c, owner.Id, "user_update", "user", id, string.Join(",", sets.Keys));
@@ -446,7 +466,13 @@ public static class AdminApi
             if (!CanManageRole(owner, (string)row["role"]!)) return Api.Fail("Недостаточно прав", 403);
             if (owner.IsAdmin && !AdminScope.CanAccessUser(owner, c, id, (string)row["role"]!))
                 return Api.Fail("Пользователь недоступен администратору", 403);
+            // если удаляем родителя, у его учеников оплата снова включена
+            var orphaned = (string)row["role"]! == "parent"
+                ? c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", id))
+                    .Select(r => Convert.ToInt64(r["student_id"])).ToList()
+                : new List<long>();
             c.Exec("DELETE FROM users WHERE id=@id", ("@id", id));
+            foreach (var sid in orphaned) NormalizeCanPay(c, sid);
             Audit.Write(c, owner.Id, "user_delete", "user", id, (string)row["full_name"]!);
             return Api.Ok(new { ok = true });
         });

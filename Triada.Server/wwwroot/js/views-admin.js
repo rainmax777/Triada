@@ -147,7 +147,7 @@ function openUserForm(role, user, onSaved) {
         return found ? found.id : '';
       }).filter(Boolean) })}
     ${field({ name: 'can_pay', label: 'Ученик оплачивает сам', type: 'checkbox', checked: Number(user?.can_pay) === 1,
-      hint: 'Если указан родитель, оплата по умолчанию отключена. Флажок включает оплату этому ученику.' })}
+      hint: 'Без родителя оплата включена всегда. Если указан родитель, оплата по умолчанию отключена — флажок включает её этому ученику.' })}
     ${field({ name: 'medical_note', label: 'Особенности здоровья / заметки', type: 'textarea', rows: 2, value: user?.medical_note || '' })}
     ${field({ name: 'address', label: 'Адрес', value: user?.address || '' })}`
     : role === 'parent' ? `
@@ -181,6 +181,21 @@ function openUserForm(role, user, onSaved) {
       ${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
   });
   const r = m.root;
+
+  // Без родителя ученик платит сам: флажок включён и не снимается.
+  if (role === 'student') {
+    const parentSelect = r.querySelector('select[name="parent_ids"]');
+    const canPay = r.querySelector('input[name="can_pay"]');
+    const syncCanPay = () => {
+      if (!parentSelect || !canPay) return;
+      const noParents = parentSelect.selectedOptions.length === 0;
+      if (noParents) canPay.checked = true;
+      canPay.disabled = noParents;
+    };
+    parentSelect?.addEventListener('change', syncCanPay);
+    syncCanPay();
+  }
+
   r.querySelector('[data-act="close"]').onclick = () => m.close();
   const exportBtn = r.querySelector('[data-act="export"]');
   if (exportBtn) exportBtn.onclick = () => {

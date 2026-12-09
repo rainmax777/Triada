@@ -18,6 +18,11 @@ public sealed class PushWorker : BackgroundService
     private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(3);
     private static readonly int[] BackoffMinutes = { 1, 5, 20, 60 };
     private const int MaxAttempts = 5;
+    // дневной всплеск: сообщения, пришедшие друг за другом, склеиваются короткой паузой
+    public const int BurstMinutes = 2;
+    public const int RetainReadDays = 90;
+    public const int RetainDeliveryDays = 60;
+    public const int StaleDeviceDays = 180;
 
     private readonly Db _db;
     private readonly ILogger<PushWorker> _logger;
@@ -87,8 +92,12 @@ public sealed class PushWorker : BackgroundService
             var kind = Convert.ToString(row["kind"]) ?? "info";
 
             var subscriptions = PushNotifications.Subscriptions(c, userId);
-            // ночные сообщения ждут окончания тихих часов, важные алерты — нет
-            var hold = quiet.Active && kind != "alert";
+            // Ночью ждём конца тихих часов, днём — короткая пауза, если у человека уже
+            // есть неотправленное сообщение. Тревоги не ждут никогда.
+            var hold = kind == "alert" ? Hold.None
+                : quiet.Active ? Hold.Quiet
+                : HasFreshPending(c, userId) ? Hold.Burst
+                : Hold.None;
             foreach (var sub in subscriptions)
                 c.Exec("""
                     INSERT OR IGNORE INTO push_deliveries
@@ -96,22 +105,42 @@ public sealed class PushWorker : BackgroundService
                     VALUES(@n, @s, @u, @st, @next, @at)
                     """,
                     ("@n", id), ("@s", sub.Id), ("@u", userId),
-                    ("@st", hold ? "held" : "pending"),
-                    ("@next", hold ? quiet.Until : ""), ("@at", Db.Now()));
+                    ("@st", hold == Hold.None ? "pending" : "held"),
+                    ("@next", hold switch
+                    {
+                        Hold.Quiet => quiet.Until,
+                        Hold.Burst => DateTime.Now.AddMinutes(BurstMinutes).ToString("yyyy-MM-dd HH:mm:ss"),
+                        _ => ""
+                    }), ("@at", Db.Now()));
 
             c.Exec("UPDATE notifications SET push_state=@v WHERE id=@id",
                 ("@v", subscriptions.Count == 0 ? "nodevices" : "queued"), ("@id", id));
         }
     }
 
+    private enum Hold { None, Quiet, Burst }
+
+    /// <summary>У человека уже есть свежая доставка в очереди: новую ставим рядом, чтобы ушла сводкой.</summary>
+    private static bool HasFreshPending(SqliteConnection c, long userId)
+        => c.Long("""
+            SELECT COUNT(*) FROM push_deliveries
+            WHERE user_id=@u AND status IN ('pending','retry','held') AND created_at>=@since
+            """,
+            ("@u", userId),
+            ("@since", DateTime.Now.AddMinutes(-BurstMinutes).ToString("yyyy-MM-dd HH:mm:ss"))) > 0;
+
     /// <summary>Тихие часы: ночные сообщения не будят, если это не алерт.</summary>
     private static (bool Active, string Until) QuietWindow(SqliteConnection c)
     {
         var from = Math.Clamp(Notify.Int(c, "notify_quiet_from", 22), 0, 23);
         var to = Math.Clamp(Notify.Int(c, "notify_quiet_to", 8), 0, 23);
-        if (from == to) return (false, "");
+        return InQuietWindow(from, to, DateTime.Now);
+    }
 
-        var now = DateTime.Now;
+    /// <summary>Правило окна без базы и без часов: вынесено ради тестов границ.</summary>
+    public static (bool Active, string Until) InQuietWindow(int from, int to, DateTime now)
+    {
+        if (from == to) return (false, "");
         var start = now.Date.AddHours(from);
         var end = now.Date.AddHours(to);
         if (from < to)
@@ -208,6 +237,10 @@ public sealed class PushWorker : BackgroundService
                     ? DateTime.Now.AddMinutes(5).ToString("yyyy-MM-dd HH:mm:ss") : ""),
                 ("@at", Db.Now()), ("@u", userId), ("@s", subId));
 
+            if (result.Result == PushResult.Sent)
+                update.Exec("UPDATE push_subscriptions SET last_ok=@at WHERE id=@id",
+                    ("@at", Db.Now()), ("@id", subId));
+
             foreach (var id in notificationIds) PushDelivery.Refresh(update, id);
             if (result.Result == PushResult.Sent)
                 _logger.LogInformation("Push digest: {Count} уведомлений одной сводкой", notificationIds.Count);
@@ -234,6 +267,10 @@ public sealed class PushWorker : BackgroundService
                 ORDER BY d.id LIMIT 200
                 """, ("@max", MaxAttempts));
 
+        // «Без цифр в плашке»: push-провайдер и экран блокировки видят только общий текст
+        bool generic;
+        using (var g = _db.Open()) generic = Notify.Value(g, "notify_generic", "0") == "1";
+
         var affected = new HashSet<long>();
 
         foreach (var row in due)
@@ -245,9 +282,12 @@ public sealed class PushWorker : BackgroundService
             var attempts = Convert.ToInt32(row["attempts"]);
             var kind = Convert.ToString(row["kind"]) ?? "info";
 
-            var payload = PushNotifications.Payload(notificationId, kind,
-                Convert.ToString(row["title"]) ?? "", Convert.ToString(row["body"]) ?? "",
-                Convert.ToString(row["link"]) ?? "");
+            var payload = generic
+                ? PushNotifications.Payload(notificationId, kind, "ТриадА",
+                    "Новое уведомление в приложении", Convert.ToString(row["link"]) ?? "")
+                : PushNotifications.Payload(notificationId, kind,
+                    Convert.ToString(row["title"]) ?? "", Convert.ToString(row["body"]) ?? "",
+                    Convert.ToString(row["link"]) ?? "");
             var urgency = kind == "alert" ? "high" : kind == "info" ? "low" : "normal";
             var sub = new PushNotifications.Subscription(subscriptionId, userId,
                 Convert.ToString(row["endpoint"]) ?? "", Convert.ToString(row["p256dh"]) ?? "",
@@ -279,6 +319,8 @@ public sealed class PushWorker : BackgroundService
             else if (result == PushResult.Sent)
             {
                 Store(c, id, "sent", attempts + 1, code, "", "");
+                c.Exec("UPDATE push_subscriptions SET last_ok=@at WHERE id=@id",
+                    ("@at", Db.Now()), ("@id", subscriptionId));
             }
             else
             {
@@ -325,6 +367,18 @@ public sealed class PushWorker : BackgroundService
     {
         using var c = _db.Open();
         var day = Db.Today().Replace("-", "");
+        Prune(c);
+
+        // Очередь, которая не рассасывается, — признак проблемы, а не нормы
+        var old = DateTime.Now.AddHours(-1).ToString("yyyy-MM-dd HH:mm:ss");
+        var backlog = c.Long("""
+            SELECT COUNT(*) FROM push_deliveries
+            WHERE status IN ('pending','retry') AND created_at<=@o
+            """, ("@o", old));
+        if (backlog >= 20)
+            Notify.Monitoring(c, "alert", "Очередь уведомлений не уходит",
+                $"Больше часа ждут отправки: {backlog}. Проверьте интернет и подписки устройств.",
+                "#/messages", "push-backlog:" + day);
         var devices = c.Long("SELECT COUNT(*) FROM push_subscriptions");
         if (devices == 0)
         {
@@ -343,6 +397,30 @@ public sealed class PushWorker : BackgroundService
             Notify.Monitoring(c, "alert", "Уведомления не доставляются",
                 $"За сутки не удалось отправить ни одного push (ошибок: {failed}). Проверьте подписки устройств и интернет.",
                 "#/messages", "push-broken:" + day);
+    }
+
+    /// <summary>
+    /// Уборка старых данных раз в сутки: прочитанные уведомления, завершённые доставки
+    /// и устройства без успешной отправки за полгода (их подписка давно не живая).
+    /// </summary>
+    public static void Prune(SqliteConnection c)
+    {
+        var day = Db.Today();
+        if (Notify.Value(c, "push_pruned_on", "") == day) return;
+        string Before(int days) => DateTime.Now.AddDays(-days).ToString("yyyy-MM-dd HH:mm:ss");
+
+        c.Exec("DELETE FROM notifications WHERE read_at<>'' AND created_at<@d",
+            ("@d", Before(RetainReadDays)));
+        c.Exec("""
+            DELETE FROM push_deliveries WHERE created_at<@d
+              AND status IN ('sent','digest','failed','gone')
+            """, ("@d", Before(RetainDeliveryDays)));
+        c.Exec("DELETE FROM push_subscriptions WHERE last_ok<>'' AND last_ok<@d",
+            ("@d", Before(StaleDeviceDays)));
+        // подписки удалены выше — их доставки больше никому не нужны
+        c.Exec("DELETE FROM push_deliveries WHERE subscription_id NOT IN (SELECT id FROM push_subscriptions)");
+        c.Exec("INSERT INTO settings(key,value) VALUES('push_pruned_on',@v) " +
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("@v", day));
     }
 }
 

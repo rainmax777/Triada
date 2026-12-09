@@ -698,7 +698,7 @@ async function mountPushSettings(box) {
       ${devices.length ? `<div class="section-title">Устройства</div>
         ${devices.map((d) => `<div class="small" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:3px 0">
           <span>${esc(d.name)}${d.current ? ' · это устройство' : ''}
-            <span class="muted"> · ${esc((d.created_at || '').slice(0, 10))}</span></span>
+            <span class="muted"> · добавлено ${esc((d.created_at || '').slice(0, 10))}${d.last_ok ? ` · последний push ${esc(d.last_ok.slice(0, 10))}` : ' · push ещё не приходил'}</span></span>
           ${d.current ? '' : `<button class="btn btn-sm" data-revoke="${d.id}" type="button">Отключить</button>`}
         </div>`).join('')}` : ''}
       ${prefs.length ? `<div class="section-title">Какие уведомления присылать</div>

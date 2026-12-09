@@ -254,7 +254,8 @@ public static class Api
         "amount", "price", "base_price", "amount_paid", "debt", "sub_debt", "invoice_debt",
         "total_debt", "debt_total", "tariff_price", "admin_salary", "salary", "pay_value",
         "payments_base", "accrued", "paid", "balance", "income", "expenses", "profit",
-        "avg_payment"
+        "avg_payment", "unpaid_lessons_amount", "unpaid_amount", "payment_diff",
+        "paid_payments", "diff", "revenue"
     };
 
     /// <summary>Суммы в строке ответа: цифры заменяются на «•••».</summary>
@@ -269,8 +270,26 @@ public static class Api
         List<Dictionary<string, object?>> rows)
     {
         if (!FinanceHidden(user)) return rows;
-        foreach (var row in rows) MaskMoney(row);
+        foreach (var row in rows) { MaskMoney(row); MaskNestedMoney(row); }
         return rows;
+    }
+
+    /// <summary>
+    /// Суммы внутри вложенных строк: абонемент в сводке ученика, платежи в карточке.
+    /// Без этого цифры оставались видны разработчику в подобъектах ответа.
+    /// </summary>
+    private static void MaskNestedMoney(Dictionary<string, object?> row)
+    {
+        foreach (var key in row.Keys.ToList())
+        {
+            if (row[key] is Dictionary<string, object?> nested)
+            {
+                MaskMoney(nested);
+                MaskNestedMoney(nested);
+            }
+            else if (row[key] is List<Dictionary<string, object?>> list)
+                foreach (var item in list) { MaskMoney(item); MaskNestedMoney(item); }
+        }
     }
 
     /// <summary>Отдельная сумма в ответе: разработчику без dev.finance — без цифр.</summary>
@@ -282,7 +301,7 @@ public static class Api
         if (!user.IsDeveloper) return;
         if (!user.Can("dev.contacts")) MaskContacts(row);
         if (personal && !user.Can("dev.personal")) MaskTextFields(row);
-        if (FinanceHidden(user)) MaskMoney(row);
+        if (FinanceHidden(user)) { MaskMoney(row); MaskNestedMoney(row); }
     }
 
     private static void MaskTextFields(Dictionary<string, object?> row)

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
+using Triada.Auth;
 using Triada.Data;
 
 namespace Triada.Api;
@@ -27,7 +28,9 @@ public static class OpsApi
                 SELECT n.*,
                   (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id) AS deliveries,
                   (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
-                     AND d.status IN ('sent','digest')) AS delivered
+                     AND d.status IN ('sent','digest')) AS delivered,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
+                     AND d.shown_at<>'') AS shown
                 FROM notifications n WHERE n.user_id=@u
                 ORDER BY (n.read_at='') DESC, n.id DESC LIMIT 100
                 """, ("@u", user.Id));
@@ -267,11 +270,11 @@ public static class OpsApi
         // ---------- сверка оплат ----------
         app.MapGet("/api/ops/reconciliation", (HttpContext ctx, Db db) =>
         {
-            ctx.Require("owner", "admin");
+            var user = ctx.Require("owner", "admin");
             var from = ctx.Request.Query["from"].ToString();
             var to = ctx.Request.Query["to"].ToString();
             using var c = db.Open();
-            return Api.Ok(Reconciliation(c, from, to));
+            return Api.Ok(Reconciliation(c, user, from, to));
         });
 
         // ---------- аналитика удержания и загрузки ----------
@@ -280,7 +283,8 @@ public static class OpsApi
             ctx.Require("owner", "admin");
             using var c = db.Open();
             var months = Math.Clamp(int.TryParse(ctx.Request.Query["months"], out var m) ? m : 6, 3, 24);
-            return Api.Ok(Analytics(c, months));
+            var viewer = ctx.Require("owner", "admin");
+            return Api.Ok(Analytics(c, viewer, months));
         });
 
         // ---------- самопроверка (деньги, абонементы, восстановление) ----------
@@ -443,7 +447,7 @@ public static class OpsApi
         => Notify.Value(c, "conflict_block", "1") != "0";
 
     // ======================= сверка =======================
-    private static object Reconciliation(SqliteConnection c, string from, string to)
+    private static object Reconciliation(SqliteConnection c, CurrentUser user, string from, string to)
     {
         var filter = "";
         var args = new List<(string, object?)>();
@@ -500,31 +504,36 @@ public static class OpsApi
             WHERE p.student_id<>s.student_id
             """);
 
+        // проблемы ищем по цифрам — до того, как разработчику суммы заменяются на «•••»
+        var problems = subs.Where(s => Math.Abs(Convert.ToDouble(s["diff"])) > 0.01 ||
+                                       Math.Abs(Convert.ToDouble(s["payment_diff"])) > 0.01).ToList();
+        Api.MaskFor(user, subs);
+        Api.MaskFor(user, unlinked);
+
         return new
         {
             totals = new
             {
-                payments = Math.Round(Convert.ToDouble(totals?["payments"] ?? 0d), 2),
-                linked = Math.Round(Convert.ToDouble(totals?["linked"] ?? 0d), 2),
-                unlinked = Math.Round(Convert.ToDouble(totals?["unlinked"] ?? 0d), 2),
+                payments = Api.Money(user, Convert.ToDouble(totals?["payments"] ?? 0d)),
+                linked = Api.Money(user, Convert.ToDouble(totals?["linked"] ?? 0d)),
+                unlinked = Api.Money(user, Convert.ToDouble(totals?["unlinked"] ?? 0d)),
                 count = Convert.ToInt64(totals?["count"] ?? 0L),
-                subscriptions_expected = Math.Round(expected, 2),
-                subscriptions_allocated = Math.Round(allocated, 2),
-                subscriptions_difference = Math.Round(allocated - expected, 2),
-                open_invoices = Math.Round(openInvoices, 2),
+                subscriptions_expected = Api.Money(user, expected),
+                subscriptions_allocated = Api.Money(user, allocated),
+                subscriptions_difference = Api.Money(user, allocated - expected),
+                open_invoices = Api.Money(user, openInvoices),
                 unlinked_count = unlinked.Count,
                 mismatches_count = mismatches.Count
             },
             subscriptions = subs,
-            problem_subscriptions = subs.Where(s => Math.Abs(Convert.ToDouble(s["diff"])) > 0.01 ||
-                                                    Math.Abs(Convert.ToDouble(s["payment_diff"])) > 0.01).ToList(),
+            problem_subscriptions = problems,
             unlinked,
             mismatches
         };
     }
 
     // ======================= аналитика =======================
-    private static object Analytics(SqliteConnection c, int months)
+    private static object Analytics(SqliteConnection c, CurrentUser user, int months)
     {
         var list = new List<object>();
         var retention = new List<object>();
@@ -566,7 +575,7 @@ public static class OpsApi
                 new_students = newStudents,
                 lessons,
                 visits,
-                revenue = Math.Round(revenue, 2),
+                revenue = Api.Money(user, revenue),
                 active_students = active,
                 retention_base = baseCount,
                 retained,

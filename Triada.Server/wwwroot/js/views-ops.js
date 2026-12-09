@@ -69,6 +69,8 @@ let stopMonitorLive = null;
 
 /* карточка «Непрочитанных уведомлений» включает фильтр и переключает вкладку */
 let unreadOnly = false;
+let notifySearch = '';
+let notifyLimit = 30;
 let opsSelectTab = null;
 
 export async function OpsPage(root) {
@@ -86,6 +88,8 @@ export async function OpsPage(root) {
   const body = root.querySelector('#ops-body');
   const buttons = [...root.querySelectorAll('[data-ops-tab]')];
   unreadOnly = false;
+  notifySearch = '';
+  notifyLimit = 30;
   const select = async (key) => {
     if (stopMonitorLive) { stopMonitorLive(); stopMonitorLive = null; }
     tab = key;
@@ -337,12 +341,18 @@ async function renderNotifications(body) {
   const d = await api.get('/api/ops/notifications');
   const all = d.items || [];
   const unread = Number(d.unread) || 0;
-  const items = unreadOnly ? all.filter((n) => !n.read_at) : all;
+  const q = notifySearch.trim().toLowerCase();
+  const matched = all.filter((n) => (!unreadOnly || !n.read_at)
+    && (!q || `${n.title} ${n.body}`.toLowerCase().includes(q)));
+  const items = matched.slice(0, notifyLimit);
   body.innerHTML = head(unreadOnly ? 'Непрочитанные уведомления' : 'Уведомления',
-    unreadOnly ? (items.length ? `Непрочитанных: ${items.length}` : 'Непрочитанных нет')
+    unreadOnly ? (matched.length ? `Непрочитанных: ${matched.length}` : 'Непрочитанных нет')
       : (unread ? `Непрочитанных: ${unread}` : 'Все прочитаны'),
     `<button class="btn btn-sm" data-act="filter" type="button">${unreadOnly ? 'Показать все' : `Только непрочитанные${unread ? ` (${unread})` : ''}`}</button>`
-    + (items.length ? ' <button class="btn btn-sm" data-act="read-all" type="button">Отметить все прочитанными</button>' : ''))
+    + (unread ? ' <button class="btn btn-sm" data-act="read-all" type="button">Отметить все прочитанными</button>' : ''))
+    + `<div class="card" style="margin-bottom:10px;padding:10px">
+         <input class="input" id="notify-search" type="search" placeholder="Поиск по сообщениям" value="${esc(notifySearch)}">
+       </div>`
     + (items.length ? `<div style="display:flex;flex-direction:column;gap:8px">${items.map((n) => `
         <div class="card" style="padding:12px;${n.read_at ? 'opacity:.65' : 'border-left:3px solid var(--accent)'}">
           <div style="display:flex;gap:10px;justify-content:space-between;align-items:flex-start">
@@ -351,17 +361,37 @@ async function renderNotifications(body) {
               <div class="small" style="margin-top:3px">${esc(n.body)}</div>
               <div class="small muted" style="margin-top:5px">${esc(fmtDateTime(n.created_at))}</div>
               ${isOwner() && Number(n.deliveries) > 0
-                ? `<div class="small muted" style="margin-top:3px">push: доставлено ${Number(n.delivered) || 0} из ${Number(n.deliveries)}</div>` : ''}
+                ? `<div class="small muted" style="margin-top:3px">push: доставлено ${Number(n.delivered) || 0} из ${Number(n.deliveries)}${Number(n.shown) ? ` · показано на устройстве ${Number(n.shown)}` : ''}</div>` : ''}
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0">
               ${n.link ? `<a class="btn btn-sm" href="${esc(n.link)}">Открыть</a>` : ''}
               ${n.read_at ? '' : `<button class="btn btn-sm" data-read="${n.id}" type="button">Прочитано</button>`}
             </div>
           </div>
-        </div>`).join('')}</div>` : emptyState(unreadOnly ? 'Непрочитанных уведомлений нет' : 'Уведомлений пока нет'));
+        </div>`).join('')}</div>`
+      + (matched.length > items.length
+        ? `<div style="margin-top:10px"><button class="btn" data-act="more" type="button">Показать ещё (${matched.length - items.length})</button></div>`
+        : '')
+      : emptyState(q ? 'Ничего не найдено' : unreadOnly ? 'Непрочитанных уведомлений нет' : 'Уведомлений пока нет'));
 
   const filter = body.querySelector('[data-act="filter"]');
-  if (filter) filter.onclick = () => { unreadOnly = !unreadOnly; renderNotifications(body); };
+  if (filter) filter.onclick = () => { unreadOnly = !unreadOnly; notifyLimit = 30; renderNotifications(body); };
+
+  const more = body.querySelector('[data-act="more"]');
+  if (more) more.onclick = () => { notifyLimit += 30; renderNotifications(body); };
+
+  const searchBox = body.querySelector('#notify-search');
+  if (searchBox) searchBox.oninput = () => {
+    notifySearch = searchBox.value;
+    notifyLimit = 30;
+    const caret = searchBox.selectionStart;
+    renderNotifications(body).then(() => {
+      const again = body.querySelector('#notify-search');
+      if (!again) return;
+      again.focus();
+      try { again.setSelectionRange(caret, caret); } catch { /* поле поиска не критично */ }
+    });
+  };
 
   body.querySelectorAll('[data-read]').forEach((btn) => {
     btn.onclick = async () => {

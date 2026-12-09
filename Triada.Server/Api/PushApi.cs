@@ -79,7 +79,7 @@ public static class PushApi
             var current = body.Str("endpoint").Trim();
             using var c = db.Open();
             var items = c.Rows("""
-                SELECT id, endpoint, user_agent, created_at FROM push_subscriptions
+                SELECT id, endpoint, user_agent, created_at, last_ok FROM push_subscriptions
                 WHERE user_id=@u ORDER BY id DESC
                 """, ("@u", user.RealId))
                 .Select(r => new
@@ -87,6 +87,7 @@ public static class PushApi
                     id = Convert.ToInt64(r["id"]),
                     name = DeviceName(Convert.ToString(r["user_agent"]) ?? ""),
                     created_at = Convert.ToString(r["created_at"]) ?? "",
+                    last_ok = Convert.ToString(r["last_ok"]) ?? "",
                     current = current.Length > 0 &&
                               string.Equals(Convert.ToString(r["endpoint"]), current, StringComparison.Ordinal)
                 }).ToList();
@@ -105,6 +106,25 @@ public static class PushApi
                 Audit.Write(c, user.RealId, "push_unsubscribe", "push", id, "устройство отключено из профиля");
             return Api.Ok(new { ok = removed > 0, devices = PushNotifications.DeviceCount(c, user.RealId) });
         }).AllowDeveloperWrite();
+
+        // Квитанция от service worker: плашка показана. Превращает «доставлено»
+        // из «push-служба приняла» в «на устройстве действительно появилось».
+        app.MapPost("/api/push/receipt", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            if (!body.TryGetValue("ids", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return Api.Ok(new { ok = true, saved = 0 });
+            var ids = arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number)
+                .Select(x => x.GetInt64()).Distinct().Take(50).ToList();
+            if (ids.Count == 0) return Api.Ok(new { ok = true, saved = 0 });
+            using var c = db.Open();
+            var saved = c.Exec($"""
+                UPDATE push_deliveries SET shown_at=@at
+                WHERE user_id=@u AND shown_at='' AND notification_id IN ({string.Join(",", ids)})
+                """, ("@at", Db.Now()), ("@u", user.RealId));
+            return Api.Ok(new { ok = true, saved });
+        });
 
         // ---------- личные предпочтения ----------
 
@@ -174,6 +194,8 @@ public static class PushApi
                      AND d.status IN ('sent','digest')) AS delivered,
                   (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=notifications.id
                      AND d.status IN ('failed','gone')) AS failed,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=notifications.id
+                     AND d.shown_at<>'') AS shown,
                   (SELECT d.error FROM push_deliveries d WHERE d.notification_id=notifications.id AND d.error<>''
                      ORDER BY d.updated_at DESC LIMIT 1) AS last_error,
                   (SELECT full_name FROM users u WHERE u.id=notifications.user_id) AS user_name
@@ -190,9 +212,14 @@ public static class PushApi
                     to = Notify.Int(c, "notify_quiet_to", 8)
                 },
                 enabled = Notify.Enabled(c),
+                // без цифр в плашке: текст остаётся только в приложении
+                generic = Notify.Value(c, "notify_generic", "0") == "1",
                 push = new
                 {
                     devices = c.Long("SELECT COUNT(*) FROM push_subscriptions"),
+                    // успешная отправка лишь принята push-службой; shown — плашка реально появилась
+                    shown24 = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE shown_at>=@s", ("@s", since)),
+                    retry = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status='retry'"),
                     sent24 = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status IN ('sent','digest') AND updated_at>=@s",
                         ("@s", since)),
                     failed24 = c.Long("SELECT COUNT(*) FROM push_deliveries WHERE status IN ('failed','gone') AND updated_at>=@s",
@@ -211,6 +238,7 @@ public static class PushApi
                     deliveries = Convert.ToInt64(r["deliveries"]),
                     delivered = Convert.ToInt64(r["delivered"]),
                     failed = Convert.ToInt64(r["failed"]),
+                    shown = Convert.ToInt64(r["shown"]),
                     last_error = Convert.ToString(r["last_error"]) ?? ""
                 }).ToList()
             });
@@ -264,6 +292,11 @@ public static class PushApi
                 c.Exec("INSERT INTO settings(key,value) VALUES('notify_enabled',@v) " +
                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     ("@v", body.Bool("enabled", true) ? "1" : "0"));
+
+            if (body.ContainsKey("generic"))
+                c.Exec("INSERT INTO settings(key,value) VALUES('notify_generic',@v) " +
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("@v", body.Bool("generic", false) ? "1" : "0"));
 
             Audit.Write(c, owner.Id, "settings_update", "settings", null, $"уведомления: событий {saved}");
             return Api.Ok(new { ok = true, saved });

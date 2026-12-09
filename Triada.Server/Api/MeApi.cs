@@ -198,7 +198,7 @@ public static class MeApi
                                    && (total == 0 || left > 0) ? 1 : 0;
                 r["freezes"] = Freezes.History(c, id);
             }
-            return Api.Ok(rows);
+            return Api.Ok(Api.MaskMoney(ctx.Require(), rows));
         });
 
         app.MapPost("/api/me/subscriptions/{id:long}/freeze", async (HttpContext ctx, Db db, long id) =>
@@ -240,22 +240,26 @@ public static class MeApi
 
         app.MapGet("/api/me/payments", (HttpContext ctx, Db db) =>
         {
+            var user = ctx.Require();
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
             if (studentId == 0) return Api.Ok(Array.Empty<object>());
             using var c = db.Open();
-            return Api.Ok(c.Rows("""
+            var rows = c.Rows("""
                 SELECT p.*, t.name AS tariff_name FROM payments p
                 LEFT JOIN subscriptions s ON s.id=p.subscription_id LEFT JOIN tariffs t ON t.id=s.tariff_id
                 WHERE p.student_id=@s ORDER BY p.paid_on DESC, p.id DESC
-                """, ("@s", studentId)));
+                """, ("@s", studentId));
+            return Api.Ok(Api.MaskMoney(user, rows));
         });
 
         app.MapGet("/api/me/invoices", (HttpContext ctx, Db db) =>
         {
+            var user = ctx.Require();
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
             if (studentId == 0) return Api.Ok(Array.Empty<object>());
             using var c = db.Open();
-            return Api.Ok(c.Rows("SELECT * FROM invoices WHERE student_id=@s ORDER BY status='paid', due_on", ("@s", studentId)));
+            var rows = c.Rows("SELECT * FROM invoices WHERE student_id=@s ORDER BY status='paid', due_on", ("@s", studentId));
+            return Api.Ok(Api.MaskMoney(user, rows));
         });
 
         app.MapGet("/api/me/groups", (HttpContext ctx, Db db) =>
@@ -281,10 +285,11 @@ public static class MeApi
         // тарифы, доступные ученику по группам, в которых он занимается
         app.MapGet("/api/me/tariffs", (HttpContext ctx, Db db) =>
         {
+            var user = ctx.Require();
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
             if (studentId == 0) return Api.Ok(Array.Empty<object>());
             using var c = db.Open();
-            return Api.Ok(c.Rows($"""
+            var rows = c.Rows($"""
                 SELECT g.id AS group_id, g.name AS group_name,
                        d.name AS direction_name, d.color AS direction_color,
                        t.id AS tariff_id, t.name AS tariff_name, t.kind, t.price,
@@ -298,15 +303,17 @@ public static class MeApi
                 ORDER BY g.name COLLATE ru,
                          CASE t.kind WHEN 'lessons' THEN 0 WHEN 'monthly' THEN 1 ELSE 2 END,
                          t.price
-                """, ("@s", studentId)));
+                """, ("@s", studentId));
+            return Api.Ok(Api.MaskMoney(user, rows));
         });
 
         app.MapGet("/api/me/payment-requests", (HttpContext ctx, Db db) =>
         {
+            var user = ctx.Require();
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
             if (studentId == 0) return Api.Ok(Array.Empty<object>());
             using var c = db.Open();
-            return Api.Ok(c.Rows("""
+            var rows = c.Rows("""
                 SELECT pr.*, COALESCE(pt.name, t.name) AS tariff_name, g.name AS group_name
                 FROM payment_requests pr
                 LEFT JOIN subscriptions s ON s.id=pr.subscription_id
@@ -314,7 +321,8 @@ public static class MeApi
                 LEFT JOIN tariffs pt ON pt.id=pr.tariff_id
                 LEFT JOIN groups g ON g.id=pr.group_id
                 WHERE pr.student_id=@s ORDER BY pr.created_at DESC LIMIT 20
-                """, ("@s", studentId)));
+                """, ("@s", studentId));
+            return Api.Ok(Api.MaskMoney(user, rows));
         });
 
         app.MapGet("/api/me/subscription-offer", (HttpContext ctx, Db db) =>

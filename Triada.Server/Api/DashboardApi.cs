@@ -53,8 +53,9 @@ public static class DashboardApi
                 var income = c.Num("SELECT COALESCE(SUM(amount),0) FROM payments WHERE paid_on LIKE @m", ("@m", month + "%"));
                 var expenses = c.Num("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE spent_on LIKE @m", ("@m", month + "%"));
                 var debtRows = Debtors(c);
-                Api.MaskFor(user, debtRows);
+                // итог считаем до маскировки: разработчику цифры заменяются на «•••» после
                 var debt = debtRows.Sum(r => Convert.ToDouble(r["total_debt"]));
+                Api.MaskFor(user, debtRows);
                 var todayLessons = c.Rows("""
                     SELECT l.*, g.name AS group_name, d.color AS direction_color, u.full_name AS trainer_name,
                            COALESCE(NULLIF((SELECT GROUP_CONCAT(tu.full_name, ', ')
@@ -80,17 +81,17 @@ public static class DashboardApi
                         lessons_today = todayLessons.Count,
                         lessons_week = c.Long("SELECT COUNT(*) FROM lessons WHERE starts_at >= @a AND starts_at < @b",
                             ("@a", today), ("@b", DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"))),
-                        income_month = Math.Round(income, 2),
-                        expenses_month = Math.Round(expenses, 2),
-                        profit_month = Math.Round(income - expenses, 2),
-                        debt_total = Math.Round(debt, 2),
+                        income_month = Api.Money(user, income),
+                        expenses_month = Api.Money(user, expenses),
+                        profit_month = Api.Money(user, income - expenses),
+                        debt_total = Api.Money(user, debt),
                         debtors_count = debtRows.Count,
                         requests_new = c.Long("SELECT COUNT(*) FROM payment_requests WHERE status='new'"),
                         unmarked = c.Long("SELECT COUNT(*) FROM lessons WHERE status='planned' AND starts_at < @n",
                             ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")))
                     },
                     today_lessons = todayLessons,
-                    recent_payments = recentPayments,
+                    recent_payments = Api.MaskMoney(user, recentPayments),
                     debtors = debtRows.Take(5)
                 });
             }
@@ -142,7 +143,10 @@ public static class DashboardApi
             else studentIds.AddRange(c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", user.Id))
                 .Select(r => Convert.ToInt64(r["student_id"])));
 
-                        var children = studentIds.Select(id => StudentSummary(c, id)).ToList();
+            var children = studentIds.Select(id => StudentSummary(c, id)).ToList();
+            // итоги по детям тоже считаем до маскировки
+            var upcoming = children.Sum(ch => Convert.ToInt64(ch.GetValueOrDefault("upcoming_count") ?? 0L));
+            var debtTotal = children.Sum(ch => Convert.ToDouble(ch.GetValueOrDefault("debt") ?? 0d));
             Api.MaskFor(user, children);
             var announcementsCount = c.Long("SELECT COUNT(*) FROM announcements WHERE audience IN ('all', @r)", ("@r", user.Role == "student" ? "students" : "parents"));
             Dictionary<string, object?>? closure = null;
@@ -171,8 +175,8 @@ public static class DashboardApi
                 role = user.Role,
                 stats = new
                 {
-                    upcoming = children.Sum(ch => Convert.ToInt64(ch.GetValueOrDefault("upcoming_count") ?? 0L)),
-                    debt = children.Sum(ch => Convert.ToDouble(ch.GetValueOrDefault("debt") ?? 0d)),
+                    upcoming = upcoming,
+                    debt = Api.Money(user, debtTotal),
                     announcements = announcementsCount,
                     active_subscriptions = children.Count(ch => ch.GetValueOrDefault("active_subscription") is not null)
                 },

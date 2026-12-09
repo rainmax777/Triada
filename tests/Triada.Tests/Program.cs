@@ -69,6 +69,9 @@ var tests = new (string Name, Action Body)[]
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
     ("Уведомления: адресаты мониторинга, посещений и тестового сообщения", NotificationAudience),
     ("Уведомления: отмена отдельного занятия", LessonCancellationNotice),
+    ("Уведомления: окно тихих часов и его границы", NoticeQuietWindowBounds),
+    ("Уведомления: уборка старых доставок и устройств", NoticePruneOldData),
+    ("Разработчик: суммы скрыты, итоги не падают", DeveloperMoneyMasking),
     ("Push: подписки устройств, ключ VAPID и шифрование", PushSubscriptionsAndVapidKeys),
     ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
@@ -2156,6 +2159,91 @@ static void UnreadNotificationsPerProfile()
         ("@n", Db.Now()), ("@id", bUnread));
     Check.Same(0, OpsApi.UnreadNotifications(t.Connection, b), "после прочтения у профиля Б");
     Check.Same(2, OpsApi.UnreadNotifications(t.Connection, a), "у профиля А счётчик не меняется");
+}
+
+static void NoticeQuietWindowBounds()
+{
+    var night = PushWorker.InQuietWindow(22, 8, new DateTime(2026, 5, 10, 23, 30, 0));
+    Check.True(night.Active, "23:30 попадает в окно 22–8");
+    Check.Same("2026-05-11 08:00:00", night.Until, "окно кончается утром следующего дня");
+    Check.True(!PushWorker.InQuietWindow(22, 8, new DateTime(2026, 5, 10, 12, 0, 0)).Active,
+        "днём окно не действует");
+    Check.True(PushWorker.InQuietWindow(22, 8, new DateTime(2026, 5, 10, 3, 0, 0)).Active,
+        "после полуночи окно ещё открыто");
+    var day = PushWorker.InQuietWindow(9, 10, new DateTime(2026, 5, 10, 9, 59, 0));
+    Check.True(day.Active && day.Until == "2026-05-10 10:00:00", "дневное окно закрывается в 10:00");
+    Check.True(!PushWorker.InQuietWindow(9, 10, new DateTime(2026, 5, 10, 10, 0, 0)).Active,
+        "ровно в 10:00 сообщения уже не держатся");
+    Check.True(!PushWorker.InQuietWindow(8, 8, new DateTime(2026, 5, 10, 8, 30, 0)).Active,
+        "одинаковые часы выключают окно");
+}
+
+static void NoticePruneOldData()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var user = AddUser(c, "student", "Ученик Старый");
+    var fresh = AddUser(c, "student", "Ученик Свежий");
+    string Ago(int days) => DateTime.Now.AddDays(-days).ToString("yyyy-MM-dd HH:mm:ss");
+
+    var oldNotice = c.Insert("notifications", new Dictionary<string, object?>
+    {
+        ["user_id"] = user, ["kind"] = "info", ["title"] = "старое", ["body"] = "",
+        ["link"] = "", ["dedupe_key"] = "old", ["created_at"] = Ago(200), ["read_at"] = Ago(200)
+    });
+    var newNotice = c.Insert("notifications", new Dictionary<string, object?>
+    {
+        ["user_id"] = fresh, ["kind"] = "info", ["title"] = "свежее", ["body"] = "",
+        ["link"] = "", ["dedupe_key"] = "new", ["created_at"] = Ago(1), ["read_at"] = Ago(1)
+    });
+    var oldDevice = c.Insert("push_subscriptions", new Dictionary<string, object?>
+    {
+        ["user_id"] = user, ["endpoint"] = "https://old.example/1", ["p256dh"] = "k",
+        ["auth"] = "a", ["user_agent"] = "", ["created_at"] = Ago(300), ["last_ok"] = Ago(300)
+    });
+    var freshDevice = c.Insert("push_subscriptions", new Dictionary<string, object?>
+    {
+        ["user_id"] = fresh, ["endpoint"] = "https://new.example/1", ["p256dh"] = "k",
+        ["auth"] = "a", ["user_agent"] = "", ["created_at"] = Ago(1), ["last_ok"] = Ago(1)
+    });
+    foreach (var (notice, device) in new[] { (oldNotice, oldDevice), (newNotice, freshDevice) })
+        c.Insert("push_deliveries", new Dictionary<string, object?>
+        {
+            ["notification_id"] = notice, ["subscription_id"] = device, ["user_id"] = user,
+            ["status"] = "sent", ["attempts"] = 1, ["code"] = 200, ["error"] = "",
+            ["next_at"] = "", ["created_at"] = notice == oldNotice ? Ago(200) : Ago(1),
+            ["updated_at"] = Ago(1)
+        });
+
+    PushWorker.Prune(c);
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM notifications WHERE id=@i", ("@i", oldNotice)),
+        "прочитанное старое уведомление удалено");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE id=@i", ("@i", newNotice)),
+        "свежее уведомление осталось");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM push_subscriptions WHERE id=@i", ("@i", oldDevice)),
+        "устройство без push полгода удалено");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM push_subscriptions WHERE id=@i", ("@i", freshDevice)),
+        "рабочее устройство осталось");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM push_deliveries WHERE created_at<@d", ("@d", Ago(100))),
+        "старые доставки удалены");
+}
+
+static void DeveloperMoneyMasking()
+{
+    var dev = new CurrentUser(1, "developer", "Разработчик", "dev", "", "",
+        1, "developer", false, new Dictionary<string, bool>());
+    var row = new Dictionary<string, object?>
+    {
+        ["debt"] = 1250.0,
+        ["active_subscription"] = new Dictionary<string, object?> { ["price"] = 800.0, ["name"] = "Абонемент" }
+    };
+    Api.MaskFor(dev, row);
+    Check.True(row["debt"] is string, "долг скрыт от разработчика");
+    var sub = (Dictionary<string, object?>)row["active_subscription"]!;
+    Check.True(sub["price"] is string, "цена внутри абонемента тоже скрыта");
+    Check.Same("Абонемент", sub["name"], "название абонемента осталось видно");
+
+    Check.True(Api.FinanceHidden(dev), "без права dev.finance цифры закрыты");
 }
 
 static void NotificationAudience()

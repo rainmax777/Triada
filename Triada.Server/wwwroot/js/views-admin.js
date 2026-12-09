@@ -2145,7 +2145,7 @@ export async function MessagesPage(root) {
           <div class="muted">${esc(n.user_name || '')} · ${esc(fmtDateTime(n.created_at))}</div>
           ${n.last_error ? `<div class="small muted">${esc(n.last_error)}</div>` : ''}</td>
         <td class="small"><span class="badge ${tone}">${esc(label)}</span>
-          ${Number(n.deliveries) > 0 ? `<div class="muted">${n.delivered} из ${n.deliveries}${n.failed ? ` · ошибок ${n.failed}` : ''}</div>` : ''}</td>
+          ${Number(n.deliveries) > 0 ? `<div class="muted">${n.delivered} из ${n.deliveries}${Number(n.shown) ? ` · показано ${n.shown}` : ''}${n.failed ? ` · ошибок ${n.failed}` : ''}</div>` : ''}</td>
         <td>${canRetry ? `<button class="btn btn-sm" data-resend="${n.id}" type="button">Повторить</button>` : ''}</td>
       </tr>`;
     }, 'Сообщений пока нет');
@@ -2176,8 +2176,15 @@ export async function MessagesPage(root) {
             <div class="card-head"><h3>Доставка</h3></div>
             <div class="kv"><span class="k">Устройств подключено</span><span>${overview.push.devices}</span></div>
             <div class="kv"><span class="k">Отправлено за сутки</span><span>${overview.push.sent24}</span></div>
+            <div class="kv"><span class="k">Показано на устройствах</span><span>${overview.push.shown24 ?? 0}</span></div>
             <div class="kv"><span class="k">Ошибок за сутки</span><span>${overview.push.failed24}</span></div>
+            <div class="kv"><span class="k">Ждут повтора</span><span>${overview.push.retry ?? 0}</span></div>
             <div class="kv"><span class="k">Ждут отправки</span><span>${overview.push.pending}</span></div>
+            <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+              <input type="checkbox" data-act="notify-generic" ${overview.generic ? 'checked' : ''}>
+              <span>Без цифр в плашке: в push только «Новое уведомление»</span></label>
+            <p class="small muted" style="margin:6px 0 0">Включите, если на экране блокировки не должно быть текста
+              (сумм, имён). Само сообщение останется в кабинете.</p>
             ${overview.push.devices === 0
               ? '<div class="notice bad" style="margin-top:10px">Ни одно устройство не подключено к уведомлениям — push не уходит. Включите уведомления в «Пароль и профиль» на телефоне или ПК.</div>' : ''}
             <div class="section-title">Получатели</div>
@@ -2208,6 +2215,14 @@ export async function MessagesPage(root) {
       } catch (e) { cb.checked = !cb.checked; toast(e.message, 'bad'); }
     };
   });
+
+  root.querySelector('[data-act="notify-generic"]').onchange = async (event) => {
+    const cb = event.currentTarget;
+    try {
+      await api.post('/api/admin/notifications/settings', { generic: cb.checked });
+      toast(cb.checked ? 'Плашки без текста включены' : 'Плашки с текстом включены', 'good');
+    } catch (e) { cb.checked = !cb.checked; toast(e.message, 'bad'); }
+  };
 
   root.querySelector('[data-act="notify-enabled"]').onchange = async (event) => {
     const cb = event.currentTarget;

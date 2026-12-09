@@ -1,6 +1,6 @@
 /* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера,
    push-уведомления о важных событиях. */
-const CACHE = 'triada-v5';
+const CACHE = 'triada-v6';
 const SHELL = [
   '/',
   '/index.html',
@@ -83,6 +83,17 @@ self.addEventListener('push', (event) => {
   };
   event.waitUntil((async () => {
     await self.registration.showNotification(title, options);
+    // квитанция о показе: сервер отличает «push-служба приняла» от «плашка появилась»
+    if (data.id) {
+      try {
+        await fetch('/api/push/receipt', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: [Number(data.id)] })
+        });
+      } catch { /* квитанция не критична */ }
+    }
     // значок на иконке приложения: сколько непрочитанных
     try {
       if (typeof self.navigator !== 'undefined' && self.navigator.setAppBadge) {

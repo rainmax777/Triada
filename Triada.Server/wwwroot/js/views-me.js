@@ -243,7 +243,8 @@ export async function MeSubscriptionsPage(root) {
 
   root.innerHTML = `<div class="page-head">
       <div><h1>Абонементы</h1><div class="desc">Сколько занятий осталось, до какой даты действует, что оплачено</div></div>
-      <div class="actions"><a class="btn btn-primary" href="#/me-payments">Оплатить</a></div>
+      ${state.user?.role === 'student' && !state.user.canPay ? ''
+        : '<div class="actions"><a class="btn btn-primary" href="#/me-payments">Оплатить</a></div>'}
     </div>
     <div id="child-slot"></div>
     <div id="sub-body"><div class="empty">Загрузка…</div></div>`;
@@ -366,6 +367,12 @@ export async function MeSubscriptionsPage(root) {
 
 /* ================= оплата ================= */
 export async function MePaymentsPage(root) {
+  // ученику с родителем оплата закрыта: платит родитель
+  if (state.user?.role === 'student' && !state.user.canPay) {
+    root.innerHTML = `<div class="page-head"><h1>Оплата</h1></div>
+      ${emptyState('Оплату вносит родитель. Если вы платите сами, попросите администратора школы включить оплату в вашей карточке.')}`;
+    return;
+  }
   const children = await api.get('/api/me/children');
   if (!children.length) {
     root.innerHTML = emptyState('Нет привязанных учеников. Обратитесь к администратору школы.');

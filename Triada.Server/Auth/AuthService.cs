@@ -14,7 +14,7 @@ public sealed record LoginResult(CurrentUser? User, string? Token, TimeSpan Retr
 
 public sealed record CurrentUser(long Id, string Role, string Name, string Login, string Phone, string Email,
     long? ActualId = null, string? ActualRole = null, bool MustChangePassword = false,
-    IReadOnlyDictionary<string, bool>? Permissions = null)
+    IReadOnlyDictionary<string, bool>? Permissions = null, bool CanPay = false)
 {
     public bool IsDeveloper => (ActualRole ?? Role) == "developer";
     public long RealId => ActualId ?? Id;
@@ -308,7 +308,22 @@ public sealed class AuthService
             role == "developer" ? id : null,
             role == "developer" ? role : null,
             mustChange,
-            permissions);
+            permissions,
+            role == "student" && StudentCanPay(c, id));
+    }
+
+    /// <summary>
+    /// Ученик оплачивает сам, если у него нет родителей. Если родитель указан,
+    /// оплата выключена, пока администратор не включит её в карточке ученика.
+    /// </summary>
+    private static bool StudentCanPay(SqliteConnection c, long id)
+    {
+        var row = c.Row("""
+            SELECT COALESCE((SELECT can_pay FROM students WHERE user_id=@id),0) AS can_pay,
+                   (SELECT COUNT(*) FROM parent_links WHERE student_id=@id) AS parents
+            """, ("@id", id));
+        if (row is null) return false;
+        return Convert.ToInt64(row["can_pay"]) == 1 || Convert.ToInt64(row["parents"]) == 0;
     }
 
     /// <summary>

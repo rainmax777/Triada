@@ -362,7 +362,9 @@ function renderShell() {
   let nav = (NAV[state.user.role] || NAV.student)
     .map((group) => ({ ...group, items: [...group.items] }))
     // закрытые владельцем разделы не показываем в меню: сервер всё равно ответит 403
-    .map((group) => ({ ...group, items: group.items.filter((item) => canOpenRoute(item.route)) }))
+    // ученику с родителем оплата закрыта, пока её не включат в карточке
+    .map((group) => ({ ...group, items: group.items.filter((item) => canOpenRoute(item.route)
+      && !(item.route === 'me-payments' && state.user.role === 'student' && !state.user.canPay)) }))
     .filter((group) => group.items.length > 0);
   // Администратор с профилем преподавателя сохраняет доступ к своим занятиям и зарплате.
   if (state.user.role === 'admin' && hasTrainerProfile() && can('trainer')) {

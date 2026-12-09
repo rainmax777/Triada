@@ -146,6 +146,8 @@ function openUserForm(role, user, onSaved) {
         const found = (state.meta.parents || []).find((x) => x.full_name === p);
         return found ? found.id : '';
       }).filter(Boolean) })}
+    ${field({ name: 'can_pay', label: 'Ученик оплачивает сам', type: 'checkbox', checked: Number(user?.can_pay) === 1,
+      hint: 'Если указан родитель, оплата по умолчанию отключена. Флажок включает оплату этому ученику.' })}
     ${field({ name: 'medical_note', label: 'Особенности здоровья / заметки', type: 'textarea', rows: 2, value: user?.medical_note || '' })}
     ${field({ name: 'address', label: 'Адрес', value: user?.address || '' })}`
     : role === 'parent' ? `
@@ -2104,8 +2106,18 @@ export async function MessagesPage(root) {
     return;
   }
 
-  const options = users.filter((u) => u.active)
-    .map((u) => ({ value: u.id, label: `${u.full_name} · ${roleLabel(u.role)}` }));
+  const ROLE_ORDER = { owner: 0, admin: 1, developer: 2, trainer: 3, student: 4, parent: 5 };
+  const people = users.filter((u) => u.active)
+    .map((u) => ({ value: u.id, name: u.full_name || '', role: u.role }));
+  const sortPeople = (mode) => people.slice().sort((a, b) => {
+    if (mode === 'role') {
+      const d = (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9);
+      if (d !== 0) return d;
+    }
+    return a.name.localeCompare(b.name, 'ru', { sensitivity: 'base' });
+  });
+  const options = sortPeople('name')
+    .map((p) => ({ value: p.value, label: `${p.name} · ${roleLabel(p.role)}` }));
   const ROLE_NAMES = {
     owner: 'Владелец', admin: 'Администратор', developer: 'Разработчик',
     trainer: 'Преподаватель', student: 'Ученик', parent: 'Родитель'
@@ -2192,7 +2204,13 @@ export async function MessagesPage(root) {
           </div>
           <div class="card">
             <div class="card-head"><h3>Тестовое сообщение</h3></div>
+            <div class="form-row">
+              ${field({ name: 'user_search', label: 'Поиск человека', placeholder: 'Имя или роль' })}
+              ${field({ name: 'user_sort', label: 'Сортировка', type: 'select', options: [
+                { value: 'name', label: 'По имени' }, { value: 'role', label: 'По роли' }] })}
+            </div>
             ${field({ name: 'user_id', label: 'Кому', type: 'select', options: [{ value: '', label: '— выберите пользователя —' }, ...options] })}
+            <div class="small muted" id="user-count" style="margin:-6px 0 10px"></div>
             ${field({ name: 'text', label: 'Текст сообщения', type: 'textarea', rows: 3, value: 'Проверка уведомлений ТриадА.' })}
             <button class="btn btn-primary" data-act="send" type="button">Отправить тестовое сообщение</button>
             <div id="msg-result" style="margin-top:10px"></div>
@@ -2252,6 +2270,27 @@ export async function MessagesPage(root) {
       } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
     };
   });
+
+  // Выбор человека для тестового сообщения: поиск по имени и роли, список сортируется.
+  const userSelect = root.querySelector('select[name="user_id"]');
+  const userSearch = root.querySelector('input[name="user_search"]');
+  const userSort = root.querySelector('select[name="user_sort"]');
+  const userCount = root.querySelector('#user-count');
+  const fillUsers = () => {
+    const q = String(userSearch.value || '').trim().toLowerCase();
+    const list = sortPeople(userSort.value).filter((p) => !q
+      || `${p.name} ${roleLabel(p.role)}`.toLowerCase().includes(q));
+    const keep = userSelect.value;
+    userSelect.innerHTML = '<option value="">— выберите пользователя —</option>'
+      + list.map((p) => `<option value="${esc(p.value)}">${esc(`${p.name} · ${roleLabel(p.role)}`)}</option>`).join('');
+    if (keep && list.some((p) => String(p.value) === String(keep))) userSelect.value = keep;
+    userCount.textContent = list.length === 0
+      ? 'Никого не найдено'
+      : `Найдено: ${list.length} из ${people.length}`;
+  };
+  userSearch.oninput = fillUsers;
+  userSort.onchange = fillUsers;
+  fillUsers();
 
   const btnSend = root.querySelector('[data-act="send"]');
   btnSend.onclick = async () => {

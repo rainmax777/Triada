@@ -200,7 +200,8 @@ export async function MeHome(root) {
 
       ${Number(ch.debt) > 0 ? `<div class="notice" style="margin-top:14px;margin-bottom:0">
         Задолженность: <b>${money(ch.debt)}</b>
-        <a href="#/me-payments" style="text-decoration:underline;margin-left:8px">Оплатить</a></div>` : ''}
+        ${state.user?.role === 'student' && !state.user.canPay ? ''
+          : '<a href="#/me-payments" style="text-decoration:underline;margin-left:8px">Оплатить</a>'}</div>` : ''}
     </div>`;
   }).join('');
 
@@ -208,9 +209,9 @@ export async function MeHome(root) {
     <div class="page-head">
       <div><h1>${children.length > 1 ? 'Мои дети' : 'Мой кабинет'}</h1>
         <div class="desc">Расписание, абонементы и оплата</div></div>
-      <div class="actions">
+      ${state.user?.role === 'student' && !state.user.canPay ? '' : `<div class="actions">
         <a class="btn btn-primary" href="#/me-payments">Оплатить абонемент</a>
-      </div>
+      </div>`}
     </div>
 
     ${closure ? `<div class="notice bad" style="margin-bottom:16px">

@@ -338,6 +338,9 @@ public static class MeApi
         app.MapPost("/api/me/payment-requests", async (HttpContext ctx, Db db) =>
         {
             var user = ctx.Require("student", "parent");
+            // у ученика с родителем оплата по умолчанию закрыта: платит родитель
+            if (user.IsStudent && !user.CanPay)
+                return Api.Fail("Оплату вносит родитель. Включить оплату ученику может администратор школы.", 403);
             var body = await Api.Body(ctx);
             var studentId = ResolveStudent(ctx, db, body.LngOrNull("studentId"));
             if (studentId == 0) return Api.Fail("Ученик не найден");

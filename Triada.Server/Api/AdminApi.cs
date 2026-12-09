@@ -132,6 +132,7 @@ public static class AdminApi
             var sql = $"""
                 SELECT u.id, u.role, u.full_name, u.login, u.phone, u.email, u.active, u.note, u.created_at,
                        s.birth_date, s.status AS student_status, s.address, s.source, s.trial_date, s.medical_note,
+                       s.can_pay,
                        s.location_id, loc.name AS location_name,
                        t.specialization, t.pay_type, t.pay_value, t.hired_on, t.bio,
                        a.salary AS admin_salary, a.hired_on AS admin_hired_on,
@@ -229,7 +230,8 @@ public static class AdminApi
                         ["user_id"] = id, ["location_id"] = locationId,
                         ["birth_date"] = body.Str("birth_date"), ["address"] = body.Str("address"),
                         ["source"] = body.Str("source"), ["trial_date"] = body.Str("trial_date"),
-                        ["medical_note"] = body.Str("medical_note"), ["status"] = body.Str("status", "active")
+                        ["medical_note"] = body.Str("medical_note"), ["status"] = body.Str("status", "active"),
+                        ["can_pay"] = body.Bool("can_pay") ? 1 : 0
                     });
                 if (role == "trainer")
                     c.Insert("trainers", new Dictionary<string, object?>
@@ -317,6 +319,7 @@ public static class AdminApi
                     if (body.ContainsKey("trial_date")) s["trial_date"] = body.Str("trial_date");
                     if (body.ContainsKey("medical_note")) s["medical_note"] = body.Str("medical_note");
                     if (body.ContainsKey("status")) s["status"] = body.Str("status");
+                    if (body.ContainsKey("can_pay")) s["can_pay"] = body.Bool("can_pay") ? 1 : 0;
                     if (body.ContainsKey("location_id"))
                     {
                         var loc = body.LngOrNull("location_id");

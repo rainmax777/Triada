@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS students (
   source       TEXT NOT NULL DEFAULT '',
   trial_date   TEXT NOT NULL DEFAULT '',
   medical_note TEXT NOT NULL DEFAULT '',
-  status       TEXT NOT NULL DEFAULT 'active'   -- active | paused | left
+  status       TEXT NOT NULL DEFAULT 'active',  -- active | paused | left
+  can_pay      INTEGER NOT NULL DEFAULT 0       -- 1: ученик оплачивает сам, даже если есть родитель
 );
 
 CREATE TABLE IF NOT EXISTS trainers (
@@ -547,7 +548,8 @@ CREATE TABLE IF NOT EXISTS import_log (
                      "ALTER TABLE lessons ADD COLUMN substituted_at TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE notifications ADD COLUMN push_state TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE push_subscriptions ADD COLUMN last_ok TEXT NOT NULL DEFAULT ''",
-                     "ALTER TABLE push_deliveries ADD COLUMN shown_at TEXT NOT NULL DEFAULT ''"
+                     "ALTER TABLE push_deliveries ADD COLUMN shown_at TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0"
                  })
         {
             try { c.Exec(sql); }

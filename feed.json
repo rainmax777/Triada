@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-09T09:44:59Z",
-    "latest":  "1.1.37",
+    "generatedAt":  "2026-12-09T10:02:00Z",
+    "latest":  "1.1.38",
     "releases":  [
+                     {
+                         "version":  "1.1.38",
+                         "releasedAt":  "2026-12-09",
+                         "notes":  "Неотмеченные занятия: администраторы получают все занятия, преподаватель — только свои. Поиск в тестовом сообщении: подсказка под полем.",
+                         "file":  "Triada-1.1.38.zip",
+                         "sizeBytes":  91662645,
+                         "sha256":  "0108D587A22A324BE22310C380C6CBC1D18EDA866669900F327780CE676EFCA3",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.38/Triada-1.1.38.zip"
+                     },
                      {
                          "version":  "1.1.37",
                          "releasedAt":  "2026-12-09",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91621327,
                          "sha256":  "E965A4AD7F7E8425110F7BC2F4E7E168F79BD680971D1003852DACCA8A2DE172",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.34/Triada-1.1.34.zip"
-                     },
-                     {
-                         "version":  "1.1.33",
-                         "releasedAt":  "2026-12-07",
-                         "notes":  "Push-уведомления: проверка публичного адреса подписки, исправление расшифровки, упрощение воркера.",
-                         "file":  "Triada-1.1.33.zip",
-                         "sizeBytes":  91615029,
-                         "sha256":  "C611DA87043B2AC5FFA5AB53C23869F96AD40EBBB2A30F20BA724CB6D8FB85BE",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.33/Triada-1.1.33.zip"
                      }
                  ]
 }

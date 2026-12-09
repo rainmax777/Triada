@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-08T06:26:29Z",
-    "latest":  "1.1.35",
+    "generatedAt":  "2026-12-09T09:15:57Z",
+    "latest":  "1.1.36",
     "releases":  [
+                     {
+                         "version":  "1.1.36",
+                         "releasedAt":  "2026-12-09",
+                         "notes":  "Суммы у разработчика маскируются: разделы видны, цифры заменены на «•••»; итоги считаются до маскировки. Уведомления: квитанции о показе, склейка всплеска, флажок «без цифр в плашке», алерт очереди, уборка старых данных, поиск и «показать ещё».",
+                         "file":  "Triada-1.1.36.zip",
+                         "sizeBytes":  91655553,
+                         "sha256":  "9B83AF7F7E20D71C9271BED478E35192FEC6EA030F1D16D5CFABAEA0D37F6BA7",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.36/Triada-1.1.36.zip"
+                     },
                      {
                          "version":  "1.1.35",
                          "releasedAt":  "2026-12-08",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91569365,
                          "sha256":  "B4F79E0A1EDAD02633FF14B00208CEF3D8C771D582082B57871E6201F5603D3B",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.31/Triada-1.1.31.zip"
-                     },
-                     {
-                         "version":  "1.1.30",
-                         "releasedAt":  "2026-12-04",
-                         "notes":  "Иерархия ролей: администратор получает права преподавателя во всех разделах. Папку данных можно вынести из папки сборки через TRIADA_DATA_DIR.",
-                         "file":  "Triada-1.1.30.zip",
-                         "sizeBytes":  91569288,
-                         "sha256":  "2775FC9A114B3150C1780CA163E5B514BF5995F1B6E541094FC4D32CCDBA100F",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.30/Triada-1.1.30.zip"
                      }
                  ]
 }

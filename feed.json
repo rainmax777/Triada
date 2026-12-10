@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-09T11:57:36Z",
-    "latest":  "1.1.41",
+    "generatedAt":  "2026-12-10T05:30:15Z",
+    "latest":  "1.1.43",
     "releases":  [
+                     {
+                         "version":  "1.1.43",
+                         "releasedAt":  "2026-12-10",
+                         "notes":  "Свои уведомления разработчика и общая карточка уведомлений; без задержки для видимых пушей; надёжная сборка сжатых файлов",
+                         "file":  "Triada-1.1.43.zip",
+                         "sizeBytes":  91673975,
+                         "sha256":  "062DC8CC2D5936A72723168F7E3371339C0FD4ADAF0887505E024365893D142F",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.43/Triada-1.1.43.zip"
+                     },
                      {
                          "version":  "1.1.41",
                          "releasedAt":  "2026-12-09",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91662645,
                          "sha256":  "0108D587A22A324BE22310C380C6CBC1D18EDA866669900F327780CE676EFCA3",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.38/Triada-1.1.38.zip"
-                     },
-                     {
-                         "version":  "1.1.37",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Расписание: переключение плиточного календаря и списка. Ученик с родителем: оплата отключена, включается в карточке ученика. Настройка сообщений: поиск и сортировка людей.",
-                         "file":  "Triada-1.1.37.zip",
-                         "sizeBytes":  91662147,
-                         "sha256":  "9B6337A7608E726AC1718D230710AD3DC323CAC8B6EFFCFF208F5C5FD37AFEF3",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.37/Triada-1.1.37.zip"
                      }
                  ]
 }

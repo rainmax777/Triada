@@ -20,58 +20,10 @@ public static class OpsApi
     public static void Map(WebApplication app)
     {
         // ---------- уведомления ----------
-        app.MapGet("/api/ops/notifications", (HttpContext ctx, Db db) =>
-        {
-            var user = ctx.Require();
-            using var c = db.Open();
-            var rows = c.Rows("""
-                SELECT n.*,
-                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id) AS deliveries,
-                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
-                     AND d.status IN ('sent','digest')) AS delivered,
-                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
-                     AND d.shown_at<>'') AS shown
-                FROM notifications n WHERE n.user_id=@u
-                ORDER BY (n.read_at='') DESC, n.id DESC LIMIT 100
-                """, ("@u", user.Id));
-            return Api.Ok(new
-            {
-                // считаем по всей таблице, а не только по загруженным 100 записям
-                unread = UnreadNotifications(c, user.Id),
-                total = c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u", ("@u", user.Id)),
-                items = rows
-            });
-        });
-
-        // счётчик для значка приложения: без загрузки списка
-        app.MapGet("/api/ops/notifications/count", (HttpContext ctx, Db db) =>
-        {
-            var user = ctx.Require();
-            using var c = db.Open();
-            return Api.Ok(new { unread = UnreadNotifications(c, user.Id) });
-        });
-
-        app.MapPost("/api/ops/notifications/read", async (HttpContext ctx, Db db) =>
-        {
-            var user = ctx.Require();
-            var body = await Api.Body(ctx);
-            using var c = db.Open();
-            if (body.Bool("all")) c.Exec("UPDATE notifications SET read_at=@n WHERE user_id=@u AND read_at=''",
-                ("@n", Db.Now()), ("@u", user.Id));
-            else if (body.LngOrNull("id") is long id)
-                c.Exec("UPDATE notifications SET read_at=@n WHERE id=@id AND user_id=@u",
-                    ("@n", Db.Now()), ("@id", id), ("@u", user.Id));
-            return Api.Ok(new { ok = true });
-        });
-
-        // очистка: человек удаляет все свои уведомления одной кнопкой
-        app.MapPost("/api/ops/notifications/clear", (HttpContext ctx, Db db) =>
-        {
-            var user = ctx.Require();
-            using var c = db.Open();
-            var deleted = c.Exec("DELETE FROM notifications WHERE user_id=@u", ("@u", user.Id));
-            return Api.Ok(new { ok = true, deleted });
-        });
+        // /api/ops — выбранный кабинет, /api/me — своя учётная запись разработчика.
+        // Свои уведомления можно отмечать и чистить; чужой кабинет остаётся только для чтения.
+        MapNotifications(app, "/api/ops/notifications", user => user.Id, withCount: true, allowDeveloperWrite: false);
+        MapNotifications(app, "/api/me/notifications", user => user.RealId, withCount: false, allowDeveloperWrite: true);
 
         // ---------- мониторинг сервера ----------
         app.MapGet("/api/ops/monitoring", (HttpContext ctx, Db db) =>
@@ -793,6 +745,72 @@ public static class OpsApi
         if (span.TotalSeconds <= 0 || Environment.ProcessorCount <= 0) return 0;
         var share = used.TotalSeconds / (span.TotalSeconds * Environment.ProcessorCount) * 100;
         return Math.Round(Math.Clamp(share, 0, 100), 1);
+    }
+
+    /// <summary>
+    /// Уведомления одного человека. id берётся из выбранного кабинета (/api/ops)
+    /// или из своей учётной записи (/api/me), поэтому код общий.
+    /// </summary>
+    private static void MapNotifications(WebApplication app, string path,
+        Func<CurrentUser, long> ownerId, bool withCount, bool allowDeveloperWrite)
+    {
+        app.MapGet(path, (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var id = ownerId(user);
+            using var c = db.Open();
+            var rows = c.Rows("""
+                SELECT n.*,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id) AS deliveries,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
+                     AND d.status IN ('sent','digest')) AS delivered,
+                  (SELECT COUNT(*) FROM push_deliveries d WHERE d.notification_id=n.id
+                     AND d.shown_at<>'') AS shown
+                FROM notifications n WHERE n.user_id=@u
+                ORDER BY (n.read_at='') DESC, n.id DESC LIMIT 100
+                """, ("@u", id));
+            return Api.Ok(new
+            {
+                // считаем по всей таблице, а не только по загруженным 100 записям
+                unread = UnreadNotifications(c, id),
+                total = c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u", ("@u", id)),
+                items = rows
+            });
+        });
+
+        // счётчик для значка приложения: без загрузки списка
+        if (withCount)
+            app.MapGet(path + "/count", (HttpContext ctx, Db db) =>
+            {
+                var user = ctx.Require();
+                using var c = db.Open();
+                return Api.Ok(new { unread = UnreadNotifications(c, ownerId(user)) });
+            });
+
+        var read = app.MapPost(path + "/read", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var id = ownerId(user);
+            var body = await Api.Body(ctx);
+            using var c = db.Open();
+            if (body.Bool("all")) c.Exec("UPDATE notifications SET read_at=@n WHERE user_id=@u AND read_at=''",
+                ("@n", Db.Now()), ("@u", id));
+            else if (body.LngOrNull("id") is long notificationId)
+                c.Exec("UPDATE notifications SET read_at=@n WHERE id=@id AND user_id=@u",
+                    ("@n", Db.Now()), ("@id", notificationId), ("@u", id));
+            return Api.Ok(new { ok = true });
+        });
+        if (allowDeveloperWrite) read.AllowDeveloperWrite();
+
+        // очистка: человек удаляет все свои уведомления одной кнопкой
+        var clear = app.MapPost(path + "/clear", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            using var c = db.Open();
+            var deleted = c.Exec("DELETE FROM notifications WHERE user_id=@u", ("@u", ownerId(user)));
+            return Api.Ok(new { ok = true, deleted });
+        });
+        if (allowDeveloperWrite) clear.AllowDeveloperWrite();
     }
 
     /// <summary>Непрочитанные уведомления конкретного пользователя (выбранного профиля).</summary>

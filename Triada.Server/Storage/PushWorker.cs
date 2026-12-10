@@ -92,11 +92,12 @@ public sealed class PushWorker : BackgroundService
             var kind = Convert.ToString(row["kind"]) ?? "info";
 
             var subscriptions = PushNotifications.Subscriptions(c, userId);
-            // Ночью ждём конца тихих часов, днём — короткая пауза, если у человека уже
-            // есть неотправленное сообщение. Тревоги не ждут никогда.
+            // Ночью ждём конца тихих часов. Тревоги и предупреждения не ждут никогда:
+            // короткая пауза для склейки остаётся только у обычных сообщений.
+            var important = kind is "alert" or "warning";
             var hold = kind == "alert" ? Hold.None
                 : quiet.Active ? Hold.Quiet
-                : HasFreshPending(c, userId) ? Hold.Burst
+                : !important && HasFreshPending(c, userId) ? Hold.Burst
                 : Hold.None;
             foreach (var sub in subscriptions)
                 c.Exec("""
@@ -210,7 +211,8 @@ public sealed class PushWorker : BackgroundService
             var sub = new PushNotifications.Subscription(subId, userId,
                 Convert.ToString(group["endpoint"]) ?? "", Convert.ToString(group["p256dh"]) ?? "",
                 Convert.ToString(group["auth"]) ?? "");
-            var result = await PushNotifications.SendAsync(keys, sub, payload, token, "low");
+            // сводка тоже видимая: будим телефон сразу
+            var result = await PushNotifications.SendAsync(keys, sub, payload, token, "high");
 
             using var update = _db.Open();
             if (result.Result == PushResult.Gone)
@@ -288,7 +290,8 @@ public sealed class PushWorker : BackgroundService
                 : PushNotifications.Payload(notificationId, kind,
                     Convert.ToString(row["title"]) ?? "", Convert.ToString(row["body"]) ?? "",
                     Convert.ToString(row["link"]) ?? "");
-            var urgency = kind == "alert" ? "high" : kind == "info" ? "low" : "normal";
+            // все видимые пуши идут с высоким приоритетом: телефон не откладывает их в спящем режиме
+            var urgency = "high";
             var sub = new PushNotifications.Subscription(subscriptionId, userId,
                 Convert.ToString(row["endpoint"]) ?? "", Convert.ToString(row["p256dh"]) ?? "",
                 Convert.ToString(row["auth"]) ?? "");

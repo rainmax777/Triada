@@ -15,4 +15,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
   </ItemGroup>
 
+  <!-- Сборщик .NET берёт .gz из кэша obj и иногда кладёт в него файл из нулей.
+       После публикации проверяем сжатие и пересобираем битые файлы. -->
+  <Target Name="RepairGzipAssets" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\tools\fix-precompressed.ps1&quot; -Root &quot;$(PublishDir)&quot;" />
+  </Target>
+
 </Project>

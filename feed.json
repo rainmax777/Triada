@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-11T10:26:10Z",
-    "latest":  "1.1.45",
+    "generatedAt":  "2026-12-11T15:09:37Z",
+    "latest":  "1.1.46",
     "releases":  [
+                     {
+                         "version":  "1.1.46",
+                         "releasedAt":  "2026-12-11",
+                         "notes":  "Свайп меню: плавное движение за пальцем, приоритет над возвратом браузера, нажатия в полосе у края работают.",
+                         "file":  "Triada-1.1.46.zip",
+                         "sizeBytes":  91684541,
+                         "sha256":  "EE0648E7DFC5E40D0035CB886F00B79F17EDF5DA5FBF9A3B8CAA550BBFE0FD41",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.46/Triada-1.1.46.zip"
+                     },
                      {
                          "version":  "1.1.45",
                          "releasedAt":  "2026-12-11",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91670053,
                          "sha256":  "90ECBC8FFADBDC9A4DD19E7CD51FD7CA5144B5D3F717A1938AB782DE5AC04977",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.41/Triada-1.1.41.zip"
-                     },
-                     {
-                         "version":  "1.1.40",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Ученики и родители: переключение календаря и списка. Администратор: главная с цифрами школы и расписание всех занятий. Ученик без родителя оплачивает сам.",
-                         "file":  "Triada-1.1.40.zip",
-                         "sizeBytes":  91669487,
-                         "sha256":  "62EF66162129B748FC96EA8DDC6A7409AF0868B7F39FDCDEA03E11F0FF7FF96A",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.40/Triada-1.1.40.zip"
                      }
                  ]
 }

@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-10T05:30:15Z",
-    "latest":  "1.1.43",
+    "generatedAt":  "2026-12-11T07:03:35Z",
+    "latest":  "1.1.44",
     "releases":  [
+                     {
+                         "version":  "1.1.44",
+                         "releasedAt":  "2026-12-11",
+                         "notes":  "Показ push по каждому устройству: квитанция несёт id подписки, сводка тихих часов тоже присылает квитанцию, квитанция старого service worker без устройства не помечает чужие устройства; service worker обновляется сразу",
+                         "file":  "Triada-1.1.44.zip",
+                         "sizeBytes":  91680918,
+                         "sha256":  "29BE24D3C5D790618CE52E29B6F3E56108669CE4DEE8726401D7F4A29C51DFAE",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.44/Triada-1.1.44.zip"
+                     },
                      {
                          "version":  "1.1.43",
                          "releasedAt":  "2026-12-10",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91664692,
                          "sha256":  "43362281510D22D95879A03C4743F5BE252565403A83F0056A4829947FAF70A1",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.39/Triada-1.1.39.zip"
-                     },
-                     {
-                         "version":  "1.1.38",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Неотмеченные занятия: администраторы получают все занятия, преподаватель — только свои. Поиск в тестовом сообщении: подсказка под полем.",
-                         "file":  "Triada-1.1.38.zip",
-                         "sizeBytes":  91662645,
-                         "sha256":  "0108D587A22A324BE22310C380C6CBC1D18EDA866669900F327780CE676EFCA3",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.38/Triada-1.1.38.zip"
                      }
                  ]
 }

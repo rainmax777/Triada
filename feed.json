@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-11T15:09:37Z",
-    "latest":  "1.1.46",
+    "generatedAt":  "2026-12-11T15:41:38Z",
+    "latest":  "1.1.47",
     "releases":  [
+                     {
+                         "version":  "1.1.47",
+                         "releasedAt":  "2026-12-11",
+                         "notes":  "Свайп меню: полоса у края 28px гасит возврат браузера, меню открывается и закрывается одним классом .open, перенаправление нажатий убрано.",
+                         "file":  "Triada-1.1.47.zip",
+                         "sizeBytes":  91684586,
+                         "sha256":  "B11D378DFA221D1F60D2310DF0F12985DBB0BB0AD503FFD71C3569DD9E4E1355",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.47/Triada-1.1.47.zip"
+                     },
                      {
                          "version":  "1.1.46",
                          "releasedAt":  "2026-12-11",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91673975,
                          "sha256":  "062DC8CC2D5936A72723168F7E3371339C0FD4ADAF0887505E024365893D142F",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.43/Triada-1.1.43.zip"
-                     },
-                     {
-                         "version":  "1.1.41",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Маскировка денег разработчика на Платежах, Счетах и Должниках; закрытие Операций для администратора; исправление среднего долга",
-                         "file":  "Triada-1.1.41.zip",
-                         "sizeBytes":  91670053,
-                         "sha256":  "90ECBC8FFADBDC9A4DD19E7CD51FD7CA5144B5D3F717A1938AB782DE5AC04977",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.41/Triada-1.1.41.zip"
                      }
                  ]
 }

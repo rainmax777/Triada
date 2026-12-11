@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-11T07:03:35Z",
-    "latest":  "1.1.44",
+    "generatedAt":  "2026-12-11T10:26:10Z",
+    "latest":  "1.1.45",
     "releases":  [
+                     {
+                         "version":  "1.1.45",
+                         "releasedAt":  "2026-12-11",
+                         "notes":  "В профиле разработчика одна кнопка «Сообщения об ошибках»: отправка обращения и свои сообщения в одном окне",
+                         "file":  "Triada-1.1.45.zip",
+                         "sizeBytes":  91680468,
+                         "sha256":  "235556444219D68D627AD93B0B83744410C3BE667411C084439C2571C5BB3EDF",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.45/Triada-1.1.45.zip"
+                     },
                      {
                          "version":  "1.1.44",
                          "releasedAt":  "2026-12-11",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91669487,
                          "sha256":  "62EF66162129B748FC96EA8DDC6A7409AF0868B7F39FDCDEA03E11F0FF7FF96A",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.40/Triada-1.1.40.zip"
-                     },
-                     {
-                         "version":  "1.1.39",
-                         "releasedAt":  "2026-12-09",
-                         "notes":  "Уведомления: кнопка «Очистить все» на странице уведомлений. В «Настройке сообщений» задаётся лимит хранения: лишние старые уведомления удаляются сами (по умолчанию 200).",
-                         "file":  "Triada-1.1.39.zip",
-                         "sizeBytes":  91664692,
-                         "sha256":  "43362281510D22D95879A03C4743F5BE252565403A83F0056A4829947FAF70A1",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.39/Triada-1.1.39.zip"
                      }
                  ]
 }

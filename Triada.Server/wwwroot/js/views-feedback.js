@@ -42,9 +42,9 @@ async function deleteReport(id, onDone) {
 }
 
 /* ================= форма для пользователя ================= */
-export function openBugReport() {
+export function openBugReport(options = {}) {
   const m = openModal({
-    title: 'Сообщить об ошибке',
+    title: options.title || 'Сообщить об ошибке',
     wide: true,
     content: `
       <p class="small muted">Опишите, что произошло. Можно приложить скриншот — разработчик увидит обращение и ответит здесь.</p>
@@ -68,6 +68,7 @@ export function openBugReport() {
     try {
       const rows = await api.get('/api/feedback?mine=1');
       mine.innerHTML = `<div class="section-title">Мои обращения</div>
+        ${options.manage && rows.length ? '<button class="btn btn-sm btn-danger" data-act="clear" type="button" style="margin-bottom:10px">Очистить все</button>' : ''}
         ${rows.length === 0 ? emptyState('Обращений пока нет') : rows.map((r) => `
           ${reportBody(r)}
           <div class="row-actions" style="margin:-6px 0 12px">
@@ -75,6 +76,21 @@ export function openBugReport() {
           </div>`).join('')}`;
       mine.querySelectorAll('[data-bug-del]').forEach((btn) => {
         btn.onclick = () => deleteReport(Number(btn.dataset.bugDel), loadMine);
+      });
+      mine.querySelector('[data-act="clear"]')?.addEventListener('click', async () => {
+        if (!(await confirmBox('Удалить все ваши обращения? Они уйдут в корзину, восстановить их сможет разработчик или владелец.', {
+          title: 'Очистка обращений', okText: 'Очистить все'
+        }))) return;
+        const btn = mine.querySelector('[data-act="clear"]');
+        btn.disabled = true;
+        try {
+          for (const r of rows) await api.del(`/api/feedback/${r.id}`);
+          toast('Все обращения убраны в корзину', 'good');
+          await loadMine();
+        } catch (e) {
+          toast(e.message, 'bad');
+          await loadMine();
+        }
       });
     } catch (e) {
       mine.innerHTML = `${errorNotice(e)}`;
@@ -109,66 +125,6 @@ export function openBugReport() {
   };
 
   loadMine();
-}
-
-/* ================= мои сообщения в профиле разработчика ================= */
-export function openMyMessages() {
-  const m = openModal({
-    title: 'Мои сообщения',
-    wide: true,
-    content: `
-      <p class="small muted">Здесь ваши обращения, отправленные кнопкой «Сообщить об ошибке». Удалённое уходит в корзину и не пропадает сразу.</p>
-      <div id="my-messages-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"></div>
-      <div id="my-messages-box"><div class="empty">Загрузка сообщений…</div></div>`,
-    footer: '<button class="btn" data-act="close" type="button">Закрыть</button>'
-  });
-
-  const root = m.root;
-  const box = root.querySelector('#my-messages-box');
-  const actions = root.querySelector('#my-messages-actions');
-  let rows = [];
-
-  root.querySelector('[data-act="close"]').onclick = () => m.close();
-
-  async function load() {
-    box.innerHTML = '<div class="empty">Загрузка сообщений…</div>';
-    try {
-      rows = await api.get('/api/feedback?mine=1');
-      actions.innerHTML = rows.length
-        ? `<button class="btn btn-sm btn-danger" data-act="clear" type="button">Очистить все</button>`
-        : '';
-      box.innerHTML = rows.length === 0
-        ? emptyState('Сообщений пока нет')
-        : rows.map((r) => `
-          ${reportBody(r)}
-          <div class="row-actions" style="margin:-6px 0 12px">
-            <button class="btn btn-sm btn-danger" data-msg-del="${r.id}" type="button">Удалить</button>
-          </div>`).join('');
-      box.querySelectorAll('[data-msg-del]').forEach((btn) => {
-        btn.onclick = () => deleteReport(Number(btn.dataset.msgDel), load);
-      });
-      actions.querySelector('[data-act="clear"]')?.addEventListener('click', async () => {
-        if (!(await confirmBox('Удалить все ваши сообщения? Они уйдут в корзину, восстановить их сможет разработчик или владелец.', {
-          title: 'Очистка сообщений', okText: 'Очистить все'
-        }))) return;
-        const btn = actions.querySelector('[data-act="clear"]');
-        btn.disabled = true;
-        try {
-          for (const r of rows) await api.del(`/api/feedback/${r.id}`);
-          toast('Все сообщения убраны в корзину', 'good');
-          await load();
-        } catch (e) {
-          toast(e.message, 'bad');
-          await load();
-        }
-      });
-    } catch (e) {
-      actions.innerHTML = '';
-      box.innerHTML = `${errorNotice(e)}`;
-    }
-  }
-
-  load();
 }
 
 /* ================= журнал для разработчика/владельца ================= */

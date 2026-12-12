@@ -21,7 +21,7 @@ function applyTestStand() {
 import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
-import { openBugReport, openMyMessages, FeedbackPage } from './views-feedback.js';
+import { openBugReport, FeedbackPage } from './views-feedback.js';
 import { OpsPage, NotificationsPage, openMyNotifications } from './views-ops.js';
 import { openSearch } from './views-search.js';
 import {
@@ -450,11 +450,10 @@ function renderShell() {
           </div>
           ${dev
             ? '<button class="btn btn-sm btn-block" data-act="my-notifications" type="button">Мои уведомления</button>'
-              + '<button class="btn btn-sm btn-block" data-act="my-messages" type="button" style="margin-top:6px">Мои сообщения</button>'
-            : '<button class="btn btn-sm btn-block" data-act="help" type="button">Инструкция</button>'}
-          ${dev ? '' : bugButton}
+              + '<button class="btn btn-sm btn-block" data-act="bug" data-bug-title="Сообщения об ошибках" data-bug-manage="1" type="button" style="margin-top:6px">Сообщения об ошибках</button>'
+            : '<button class="btn btn-sm btn-block" data-act="help" type="button">Инструкция</button>'
+              + bugButton}
           <button class="btn btn-sm btn-block" data-act="profile" type="button" style="margin-top:6px">Пароль и профиль</button>
-          ${dev ? bugButton : ''}
           <button class="btn btn-sm btn-block" data-act="install" type="button" style="margin-top:6px" hidden>Установить приложение</button>
           <button class="btn btn-ghost btn-sm btn-block" data-act="logout" type="button" style="margin-top:6px">Выйти</button>
         </div>
@@ -484,9 +483,10 @@ function renderShell() {
   document.querySelectorAll('[data-act="search"]').forEach((b) => b.addEventListener('click', openSearch));
   document.querySelectorAll('[data-act="dev-view"]').forEach((b) => b.addEventListener('click', openDeveloperMode));
   setupInstallButton();
-  document.querySelectorAll('[data-act="bug"]').forEach((b) => b.addEventListener('click', openBugReport));
+  document.querySelectorAll('[data-act="bug"]').forEach((b) => b.addEventListener('click', () => openBugReport({
+    title: b.dataset.bugTitle, manage: b.dataset.bugManage === '1'
+  })));
   document.querySelectorAll('[data-act="help"]').forEach((b) => b.addEventListener('click', openHelp));
-  document.querySelectorAll('[data-act="my-messages"]').forEach((b) => b.addEventListener('click', openMyMessages));
   document.querySelectorAll('[data-act="my-notifications"]').forEach((b) => b.addEventListener('click', openMyNotifications));
   document.querySelectorAll('[data-act="logout"]').forEach((b) => b.addEventListener('click', logout));
   document.getElementById('view-role')?.addEventListener('change', (e) => {

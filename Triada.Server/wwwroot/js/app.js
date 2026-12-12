@@ -459,6 +459,7 @@ function renderShell() {
         </div>
       </aside>
       <div class="scrim" id="scrim" hidden></div>
+      <div class="edge-zone" aria-hidden="true"></div>
       <div class="main">
         <header class="topbar">
           <button class="icon-btn burger" id="burger" type="button" aria-label="Меню">${icon('menu')}</button>
@@ -499,67 +500,121 @@ function renderShell() {
 
   const burger = document.getElementById('burger');
   burger.addEventListener('click', () => {
-    const sidebar = document.getElementById('sidebar');
-    const open = sidebar.classList.toggle('open');
-    document.getElementById('scrim').hidden = !open;
+    setSidebarOpen(!document.getElementById('sidebar').classList.contains('open'));
   });
   document.getElementById('scrim').addEventListener('click', closeSidebar);
   setupEdgeSwipe();
 }
 
-/* Свайп от левого края открывает меню на телефоне, свайп по меню — закрывает. */
+/* Свайп от левого края открывает меню на телефоне, свайп по меню — закрывает.
+   Меню идёт за пальцем; горизонтальный жест гасит прокрутку и возврат браузера. */
 function setupEdgeSwipe() {
   const sidebar = document.getElementById('sidebar');
   const scrim = document.getElementById('scrim');
   if (!sidebar || !scrim) return;
   const mobile = () => window.matchMedia('(max-width: 780px)').matches;
   const modalOpen = () => !!document.querySelector('.modal-backdrop');
-  const edge = 28; // ширина полосы у края экрана, с которой начинается жест
+  // Полоса у края экрана задана в CSS переменной --edge: число живёт в одном месте.
+  const edgeWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--edge')) || 28;
+  const START = 6;   // сдвиг, после которого ясно направление жеста
+  let width = 280;   // ширина меню
   let startX = 0;
   let startY = 0;
+  let touchId = null;   // палец, который ведёт жест
+  let closing = false;  // жест закрывает открытое меню
   let tracking = false;
-  let insideSidebar = false;
+  let decided = false;  // направление жеста уже ясно
+
+  // Одна величина — доля открытого меню от 0 до 1. По ней же идёт затемнение.
+  const show = (progress) => {
+    const p = Math.max(0, Math.min(1, progress));
+    sidebar.style.transform = `translateX(${(p - 1) * 100}%)`;
+    scrim.hidden = p === 0;
+    scrim.style.opacity = p === 0 ? '' : String(p);
+  };
+  // Встроенные стили убираем: дальше положение задаёт класс .open с переходом.
+  const clear = () => {
+    sidebar.style.transition = '';
+    sidebar.style.transform = '';
+    scrim.style.opacity = '';
+  };
+  const progressOf = (x) => (closing ? width + x - startX : x - startX) / width;
+  // ищем именно тот палец, с которого начат жест
+  const findTouch = (list) => {
+    for (const t of list || []) if (t.identifier === touchId) return t;
+    return null;
+  };
 
   document.addEventListener('touchstart', (event) => {
-    tracking = false;
+    if (tracking) return; // второй палец не сбрасывает уже начатый жест
+    closing = false;
+    decided = false;
     if (!mobile() || modalOpen() || event.touches.length !== 1) return;
     const touch = event.touches[0];
-    const open = sidebar.classList.contains('open');
-    insideSidebar = open && sidebar.contains(event.target);
-    // жест начинается у самого края (только когда меню закрыто) или внутри открытого меню
-    if (!insideSidebar && (open || touch.clientX > edge)) return;
+    if (sidebar.classList.contains('open')) {
+      if (!sidebar.contains(event.target)) return; // свайп по затемнению меню не трогает
+      closing = true;
+    } else if (touch.clientX > edgeWidth()) {
+      return; // жест начался не у края экрана
+    }
     startX = touch.clientX;
     startY = touch.clientY;
+    touchId = touch.identifier;
+    width = sidebar.offsetWidth || 280;
     tracking = true;
+    sidebar.style.transition = 'none'; // без задержки: меню движется за пальцем
   }, { passive: true });
 
-  const finish = (event) => {
+  document.addEventListener('touchmove', (event) => {
     if (!tracking) return;
-    tracking = false;
-    const touch = event.changedTouches && event.changedTouches[0];
+    const touch = findTouch(event.touches);
     if (!touch) return;
     const dx = touch.clientX - startX;
     const dy = touch.clientY - startY;
-    // вертикальная прокрутка и короткие касания меню не трогают
-    if (Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 50) return;
-    if (insideSidebar) {
-      if (dx < 0) closeSidebar();
-      return;
+    if (!decided) {
+      if (Math.abs(dx) < START && Math.abs(dy) < START) return;
+      if (Math.abs(dy) >= Math.abs(dx)) { tracking = false; clear(); return; } // это прокрутка
+      decided = true;
     }
-    if (dx > 0) {
-      sidebar.classList.add('open');
-      scrim.hidden = false;
-    }
+    // горизонтальный жест наш: гасим прокрутку и переход назад браузером
+    if (event.cancelable) event.preventDefault();
+    show(progressOf(touch.clientX));
+  }, { passive: false });
+
+  // Отпускание: меню открыто при доле 0.5 и больше. Без движения и при отмене
+  // жеста состояние остаётся прежним.
+  const finish = (event, cancelled) => {
+    const touch = findTouch(event.changedTouches);
+    if (!tracking || !touch) return; // отпустили не тот палец — жест продолжается
+    tracking = false;
+    const open = cancelled || !decided ? closing : progressOf(touch.clientX) >= 0.5;
+    clear();
+    setSidebarOpen(open);
   };
 
-  document.addEventListener('touchend', finish, { passive: true });
-  document.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+  document.addEventListener('touchend', (event) => finish(event, false), { passive: true });
+  document.addEventListener('touchcancel', (event) => finish(event, true), { passive: true });
+}
+
+/* Положение меню и затемнение задаёт один класс .open. */
+function setSidebarOpen(open) {
+  const sidebar = document.getElementById('sidebar');
+  const scrim = document.getElementById('scrim');
+  if (sidebar) {
+    sidebar.classList.toggle('open', open);
+    if (!open) {
+      sidebar.style.transition = '';
+      sidebar.style.transform = '';
+    }
+  }
+  if (scrim) {
+    scrim.hidden = !open;
+    if (!open) scrim.style.opacity = '';
+  }
 }
 
 function closeSidebar() {
-  document.getElementById('sidebar')?.classList.remove('open');
-  const scrim = document.getElementById('scrim');
-  if (scrim) scrim.hidden = true;
+  setSidebarOpen(false);
 }
 
 /* ---------- инструкция ---------- */

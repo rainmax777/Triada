@@ -151,15 +151,17 @@ small { color: var(--muted); }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  position: sticky; top: 0; z-index: 20;
+  position: sticky; top: 0; z-index: 20; min-width: 0;
   display: flex; align-items: center; gap: 14px;
   padding: 14px 28px;
   background: rgba(10, 10, 13, .82);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
 }
-.topbar .title { font-size: 17px; font-weight: 700; }
+.topbar .title { font-size: 17px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .spacer { flex: 1; }
+#today-badge { flex: 0 0 auto; white-space: nowrap; }
+.topbar .date-short { display: none; }
 .burger { display: none; }
 .content { padding: 26px 28px 64px; max-width: 1280px; width: 100%; }
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-bottom: 22px; }
@@ -299,6 +301,15 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 /* ---------- calendar ---------- */
 .cal-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .cal-toolbar .month { font-size: 17px; font-weight: 800; min-width: 170px; text-transform: capitalize; }
+/* день в списке не уходит под липкую панель при прокрутке к «Сегодня» */
+#list [data-day] { scroll-margin-top: 118px; }
+/* панель списочного вида липнет под верхней строкой: «Сегодня» видна при прокрутке */
+.list-toolbar {
+  position: sticky; z-index: 6;
+  background: var(--surface);
+  padding: 8px 0 10px; margin: -4px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
 .cal-scroll { overflow-x: auto; }
 .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; min-width: 660px; }
 .cal-dow { font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); text-align: center; padding: 4px 0 6px; font-weight: 700; }
@@ -426,7 +437,9 @@ td.num, th.num { text-align: right; white-space: nowrap; }
   .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); z-index: 25; }
   .burger { display: grid; }
   .content { padding: 18px 14px 90px; }
-  .topbar { padding: 10px 14px; }
+  .topbar { padding: 10px 14px; gap: 8px; }
+  .topbar .date-full { display: none; }
+  .topbar .date-short { display: inline; }
   .page-head { margin-bottom: 16px; }
   .page-head .actions { margin-left: 0; width: 100%; }
   .grid-2, .grid-3, .grid-4 { grid-template-columns: minmax(0, 1fr); }

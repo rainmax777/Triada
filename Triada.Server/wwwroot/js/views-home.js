@@ -2,9 +2,10 @@ import { api } from './api.js';
 import { state } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, attendanceBadge, announcementCard, emptyState,
-  avatar, plural, methodBadge
+  avatar, plural, methodBadge, bindActivate
 } from './ui.js';
 import { openLessonForm, openLessonModal, openGenerateModal } from './views-schedule.js';
+import { openMeLesson, openMeSubscription } from './views-me.js';
 import { openPaymentForm } from './views-admin.js';
 
 function stat(label, value, hint = '', cls = '') {
@@ -69,7 +70,8 @@ export async function OwnerDashboard(root) {
           <a class="btn btn-sm more" href="#/calendar">Календарь</a></div>
         <div id="today-lessons">
           ${data.today_lessons.length === 0 ? emptyState('Сегодня занятий нет') : data.today_lessons.map((l) => lessonRow(l, () => {},
-            `<span class="badge ${l.marked_count > 0 ? 'good' : ''}">${l.marked_count > 0 ? 'отмечено' : 'без отметок'}</span>
+            `<span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+             <span class="badge ${l.marked_count > 0 ? 'good' : ''}">${l.marked_count > 0 ? 'отмечено' : 'без отметок'}</span>
              <span class="badge">${l.students_count} уч.</span>`)).join('')}
         </div>
       </div>
@@ -156,7 +158,8 @@ export async function AdminDashboard(root) {
           <a class="btn btn-sm more" href="#/calendar">Календарь</a></div>
         <div id="today-lessons">
           ${data.today_lessons.length === 0 ? emptyState('Сегодня занятий нет') : data.today_lessons.map((l) => lessonRow(l, () => {},
-            `<span class="badge ${l.marked_count > 0 ? 'good' : ''}">${l.marked_count > 0 ? 'отмечено' : 'без отметок'}</span>
+            `<span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+             <span class="badge ${l.marked_count > 0 ? 'good' : ''}">${l.marked_count > 0 ? 'отмечено' : 'без отметок'}</span>
              <span class="badge">${l.students_count} уч.</span>`)).join('')}
         </div>
       </div>
@@ -194,7 +197,8 @@ export async function TrainerDashboard(root) {
         <div class="card-head"><h3>Сегодня по расписанию</h3><a class="btn btn-sm more" href="#/calendar">Календарь</a></div>
         ${data.today_lessons.length === 0 ? emptyState('Сегодня занятий нет') : data.today_lessons.map((l) => lessonRow(l,
           () => openLessonModal(l.id, () => TrainerDashboard(root)),
-          `<span class="badge">${l.attended_count || 0}/${l.students_count} отмечено</span>`)).join('')}
+          `<span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+           <span class="badge">${l.attended_count || 0}/${l.students_count} отмечено</span>`)).join('')}
       </div>
       <div class="card">
         <div class="card-head"><h3>Объявления школы</h3></div>
@@ -232,17 +236,29 @@ export async function MeHome(root) {
       <div class="grid grid-2">
         <div>
           <div class="section-title" style="margin-top:0">Ближайшее занятие</div>
-          ${next ? `<div class="strong">${esc(fmtDate(next.starts_at))}, ${esc(fmtTime(next.starts_at))}</div>
-            <div class="small muted">${esc(next.group_name)} · ${esc(next.trainer_names || next.trainer_name || '')}${next.location_name ? ' · ' + esc(next.location_name) : ''}</div>`
+          ${next ? `<div class="lesson-row" data-next="${next.id}" data-child="${ch.id}" style="margin-bottom:8px">
+            <div class="lesson-time">${esc(fmtTime(next.starts_at))}<small>${esc(fmtDate(next.starts_at))}</small></div>
+            <div class="lesson-main">
+              <div class="nm">${esc(next.group_name || 'Занятие')}</div>
+              <div class="meta">${esc(next.trainer_names || next.trainer_name || '')}${next.location_name ? ' · ' + esc(next.location_name) : ''}</div>
+            </div>
+            <div class="lesson-side">
+              <span class="badge info">Записались: ${Number(next.rsvp_count) || 0}</span>
+            </div>
+          </div>
+          <div class="small muted">Нажмите на занятие, чтобы открыть его и подтвердить посещение</div>`
             : '<div class="muted">Пока нет запланированных занятий</div>'}
           <div class="small muted" style="margin-top:10px">Посещений в этом месяце: <b style="color:var(--text)">${ch.attended_month}</b>${ch.missed_month ? `, пропусков: ${ch.missed_month}` : ''}</div>
         </div>
         <div>
           <div class="section-title" style="margin-top:0">Абонемент</div>
           ${sub ? `
-            <div class="strong">${esc(sub.tariff_name || 'Абонемент')}</div>
-            <div class="small muted">${unlimited ? 'Безлимит' : `${left} из ${total} ${plural(total, ['занятия', 'занятий', 'занятий'])} осталось`} · до ${esc(fmtDate(sub.ends_on))}</div>
-            <div class="progress" style="margin-top:10px"><i style="width:${Math.min(100, Math.max(4, pct))}%"></i></div>
+            <div data-sub-home="${sub.id}" data-child="${ch.id}" role="button" tabindex="0" style="cursor:pointer">
+              <div class="strong">${esc(sub.tariff_name || 'Абонемент')}</div>
+              <div class="small muted">${unlimited ? 'Безлимит' : `${left} из ${total} ${plural(total, ['занятия', 'занятий', 'занятий'])} осталось`} · до ${esc(fmtDate(sub.ends_on))}</div>
+              <div class="progress" style="margin-top:10px"><i style="width:${Math.min(100, Math.max(4, pct))}%"></i></div>
+            </div>
+            <div class="small muted" style="margin-top:8px">Нажмите на абонемент, чтобы открыть его</div>
             ${Number(sub.lessons_total) !== 0 && left === 0 ? '<div class="notice bad" style="margin-top:10px;padding:7px 10px">Занятия в абонементе закончились</div>' : ''}
           ` : '<div class="muted">Активного абонемента нет</div>'}
         </div>
@@ -276,4 +292,17 @@ export async function MeHome(root) {
       <div class="card-head"><h3>Новости школы</h3></div>
       ${anns.length === 0 ? emptyState('Объявлений нет') : anns.slice(0, 4).map(announcementCard).join('')}
     </div>`;
+
+  // Абонемент открывается карточкой: остаток, срок, оплата, заморозка.
+  root.querySelectorAll('[data-sub-home]').forEach((el) => {
+    bindActivate(el, () => openMeSubscription(Number(el.dataset.subHome), Number(el.dataset.child), () => MeHome(root)));
+  });
+
+  // Ближайшее занятие открывается как обычное занятие: детали и подтверждение.
+  root.querySelectorAll('[data-next]').forEach((el) => {
+    el.onclick = () => {
+      const ch = children.find((c) => Number(c.id) === Number(el.dataset.child));
+      if (ch?.next_lesson) openMeLesson(ch.next_lesson, ch.id, () => MeHome(root));
+    };
+  });
 }

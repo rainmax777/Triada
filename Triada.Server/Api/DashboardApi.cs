@@ -62,7 +62,8 @@ public static class DashboardApi
                                FROM users tu WHERE instr(',' || l.trainer_ids || ',', ',' || tu.id || ',') > 0), ''), u.full_name) AS trainer_names,
                            loc.name AS location_name,
                            (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
-                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count
+                           (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count,
+                           (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status IN ('will','late')) AS rsvp_count
                     FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
                     LEFT JOIN users u ON u.id=l.trainer_id LEFT JOIN locations loc ON loc.id=l.location_id
                     WHERE l.starts_at LIKE @d ORDER BY l.starts_at
@@ -107,6 +108,7 @@ public static class DashboardApi
                            loc.name AS location_name,
                            (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
                            (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count,
+                           (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status IN ('will','late')) AS rsvp_count,
                            (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id) AS marked_count
                     FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
                     LEFT JOIN locations loc ON loc.id=l.location_id
@@ -139,6 +141,7 @@ public static class DashboardApi
                                (SELECT full_name FROM users WHERE id=l.trainer_id)) AS trainer_names,
                            (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=l.group_id AND e.active=1) AS students_count,
                            (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id AND a.status IN ('present','late')) AS attended_count,
+                           (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status IN ('will','late')) AS rsvp_count,
                            (SELECT COUNT(*) FROM attendance a WHERE a.lesson_id=l.id) AS marked_count
                     FROM lessons l LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id
                     LEFT JOIN locations loc ON loc.id=l.location_id
@@ -228,7 +231,8 @@ public static class DashboardApi
                    tu.full_name AS trainer_name,
                    COALESCE(NULLIF((SELECT GROUP_CONCAT(tu2.full_name, ', ')
                        FROM users tu2 WHERE instr(',' || l.trainer_ids || ',', ',' || tu2.id || ',') > 0), ''), tu.full_name) AS trainer_names,
-                   loc.name AS location_name
+                   loc.name AS location_name,
+                   (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status IN ('will','late')) AS rsvp_count
             FROM lessons l
             JOIN enrollments e ON e.group_id=l.group_id AND e.student_id=@s AND e.active=1
             LEFT JOIN groups g ON g.id=l.group_id LEFT JOIN directions d ON d.id=g.direction_id

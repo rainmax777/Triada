@@ -369,6 +369,59 @@ export class Calendar {
   }
 }
 
+/* ---------- списочный вид расписания ---------- */
+// Та же панель месяца, что и у календаря: нужна списку, где плиток нет.
+// Панель липнет под верхней строкой, чтобы кнопка «Сегодня» была под рукой при прокрутке.
+export function listToolbar(month) {
+  const top = (document.querySelector('.topbar')?.offsetHeight || 0) + 1;
+  return `<div class="cal-toolbar list-toolbar" style="top:${top}px">
+    <button class="icon-btn" data-month="prev" type="button" aria-label="Предыдущий месяц">‹</button>
+    <button class="icon-btn" data-month="next" type="button" aria-label="Следующий месяц">›</button>
+    <div class="month">${esc(monthTitle(month))}</div>
+    <button class="btn btn-sm" data-month="today" type="button">Сегодня</button>
+  </div>`;
+}
+
+export function bindListToolbar(box, { onPrev, onNext, onToday }) {
+  box.querySelectorAll('[data-month]').forEach((b) => {
+    b.onclick = () => {
+      const act = b.dataset.month;
+      if (act === 'prev') onPrev();
+      else if (act === 'next') onNext();
+      else if (act === 'today') onToday();
+    };
+  });
+}
+
+// Прокрутка к сегодняшнему дню: свой блок «сегодня», иначе ближайший будущий.
+export function scrollToToday(box) {
+  const today = todayISO();
+  const marks = [...box.querySelectorAll('[data-day]')];
+  const target = marks.find((el) => el.dataset.day === today) || marks.find((el) => el.dataset.day > today);
+  if (target) target.scrollIntoView({ block: 'start' });
+}
+
+// Порядок дней в списке: сегодня, затем будущие, затем прошедшие.
+export function daysTodayFirst(days, today = todayISO()) {
+  return [
+    ...days.filter((d) => d === today),
+    ...days.filter((d) => d > today),
+    ...days.filter((d) => d < today).reverse()
+  ];
+}
+
+// Клик или Enter/Пробел по строке. Кнопки и ссылки внутри работают сами.
+export function bindActivate(el, run) {
+  const act = (e) => {
+    if (e.type === 'click' && e.target.closest('button, a')) return;
+    run();
+  };
+  el.onclick = act;
+  el.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(e); }
+  };
+}
+
 /* ---------- таблица ---------- */
 export function table(columns, rows, renderRow, emptyText = 'Пока пусто') {
   if (!rows || rows.length === 0) return emptyState(emptyText);

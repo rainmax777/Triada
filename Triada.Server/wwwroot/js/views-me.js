@@ -3,7 +3,7 @@ import { state, setting } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox, field, formValues,
   toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS,
-  sumMoney, errorNotice
+  sumMoney, errorNotice, listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate
 } from './ui.js';
 
 const CHILD_KEY = 'triada.child';
@@ -45,6 +45,78 @@ function bindChildSelector(root, children, currentId, onChange) {
   });
 }
 
+/* ================= занятие ученика ================= */
+// Загружает занятие с сервера и показывает его: из кабинета и с главной страницы.
+export async function openMeLesson(lesson, studentId, onSaved) {
+  const day = String(lesson?.starts_at || '').slice(0, 10);
+  if (!day) return;
+  let full = lesson;
+  try {
+    const rows = await api.get(`/api/me/lessons?studentId=${studentId}&from=${day}&to=${day}`);
+    full = rows.find((r) => Number(r.id) === Number(lesson.id)) || lesson;
+  } catch (e) {
+    toast(e.message, 'bad');
+    return;
+  }
+  showLessonModal(full, studentId, onSaved);
+}
+
+function showLessonModal(l, studentId, onSaved) {
+  const upcoming = l.status !== 'cancelled' && new Date(l.starts_at) > new Date();
+  const count = Number(l.rsvp_count) || 0;
+  const m = openModal({
+    title: l.group_name,
+    content: `
+      <div class="kv"><span class="k">Дата и время</span><span>${esc(fmtDate(l.starts_at))}, ${esc(fmtTime(l.starts_at))} (${l.duration_min} мин)</span></div>
+      <div class="kv"><span class="k">Направление</span><span>${esc(l.direction_name || '—')}</span></div>
+      <div class="kv"><span class="k">Преподаватели</span><span>${esc(l.trainer_names || l.trainer_name || '—')}</span></div>
+      <div class="kv"><span class="k">Место</span><span>${esc(l.location_name || '—')}${l.location_address ? ' · ' + esc(l.location_address) : ''}</span></div>
+      ${l.topic ? `<div class="kv"><span class="k">Тема</span><span>${esc(l.topic)}</span></div>` : ''}
+      <div class="kv"><span class="k">Статус</span><span>${lessonStatusBadge(l.status)}</span></div>
+      ${l.notice ? `<div class="notice" style="margin:10px 0">${esc(l.notice)}</div>` : ''}
+      <div class="kv"><span class="k">Записались</span><span>${count} ${plural(count, ['человек', 'человека', 'человек'])} · буду: ${Number(l.rsvp_will) || 0}, возможно опоздают: ${Number(l.rsvp_late) || 0}</span></div>
+      <div class="kv"><span class="k">Посещение</span><span>${attendanceBadge(l.attendance)}</span></div>
+      <div class="kv"><span class="k">Занятие оплачено</span><span>${Number(l.paid) ? '<span class="badge good">Да</span>' : '<span class="badge warn">Нет</span>'}</span></div>
+      ${l.attendance_comment ? `<div class="kv"><span class="k">Комментарий преподавателя</span><span>${esc(l.attendance_comment)}</span></div>` : ''}
+      ${upcoming ? `
+        <div class="section-title">Подтверждение посещения</div>
+        <div class="chips" id="rsvp-chips">
+          ${Object.entries(RSVP_LABELS).map(([value, label]) => `<button class="chip ${l.rsvp_status === value ? 'active' : ''}" data-rsvp="${value}" type="button">${esc(label)}</button>`).join('')}
+        </div>
+        ${field({ name: 'rsvp_comment', label: 'Комментарий', type: 'textarea', rows: 2, value: l.rsvp_comment || '', placeholder: 'Например: приду позже или буду с формы' })}
+        <button class="btn btn-primary btn-block" data-act="save-rsvp" type="button">Сохранить подтверждение</button>` : ''}`
+  });
+
+  if (!upcoming) return;
+
+  let chosen = l.rsvp_status || '';
+  const chips = m.root.querySelectorAll('[data-rsvp]');
+  chips.forEach((button) => {
+    button.onclick = () => {
+      chosen = button.dataset.rsvp;
+      chips.forEach((other) => other.classList.toggle('active', other === button));
+    };
+  });
+
+  const save = m.root.querySelector('[data-act="save-rsvp"]');
+  save.onclick = async () => {
+    if (!chosen) return toast('Выберите вариант', 'bad');
+    const comment = m.root.querySelector('textarea[name="rsvp_comment"]').value;
+    save.disabled = true;
+    save.textContent = 'Сохраняем…';
+    try {
+      await api.post(`/api/me/lessons/${l.id}/rsvp`, { studentId, status: chosen, comment });
+      toast('Подтверждение сохранено', 'good');
+      m.close();
+      if (onSaved) onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      save.disabled = false;
+      save.textContent = 'Сохранить подтверждение';
+    }
+  };
+}
+
 /* ================= расписание ученика ================= */
 export async function MeSchedulePage(root) {
   const children = await api.get('/api/me/children');
@@ -57,8 +129,9 @@ export async function MeSchedulePage(root) {
   let month = new Date();
   let selected = todayISO();
   let lessons = [];
-  let view = 'grid';
-  try { view = localStorage.getItem('triada.calview') === 'list' ? 'list' : 'grid'; } catch (e) { view = 'grid'; }
+  // По умолчанию список: на телефоне он читается лучше плиток.
+  let view = 'list';
+  try { view = localStorage.getItem('triada.calview') === 'grid' ? 'grid' : 'list'; } catch (e) { view = 'list'; }
 
   root.innerHTML = `<div class="page-head">
       <div><h1>Расписание</h1><div class="desc">Личные занятия: предстоящие и прошедшие</div></div>
@@ -121,21 +194,24 @@ export async function MeSchedulePage(root) {
   }
 
   // Список по дням: все занятия месяца строками, без плиток.
+  // Сверху сегодняшний день, затем будущие, затем прошедшие.
+  let scrollToday = false;
   function renderList() {
     const box = root.querySelector('#list');
-    const byDay = new Map();
     const shown = cal?.month || month;
     const ym = `${shown.getFullYear()}-${String(shown.getMonth() + 1).padStart(2, '0')}`;
+    const today = todayISO();
+    const byDay = new Map();
     for (const l of lessons) {
       const day = String(l.starts_at).slice(0, 10);
       if (!day.startsWith(ym)) continue; // только показанный месяц
       if (!byDay.has(day)) byDay.set(day, []);
       byDay.get(day).push(l);
     }
-    const days = [...byDay.keys()].sort();
-    box.innerHTML = days.length === 0 ? emptyState('В этом месяце занятий нет') : days.map((day) => {
+    const order = daysTodayFirst([...byDay.keys()].sort(), today);
+    box.innerHTML = listToolbar(shown) + (order.length === 0 ? emptyState('В этом месяце занятий нет') : order.map((day) => {
       const list = byDay.get(day).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
-      return `<div class="card-head" style="margin:14px 0 6px"><h3>${esc(fmtDate(day))}</h3>
+      return `<div class="card-head" style="margin:14px 0 6px" data-day="${day}"><h3>${esc(day === today ? 'Сегодня · ' + fmtDate(day) : fmtDate(day))}</h3>
           <span class="badge">${list.length} ${plural(list.length, ['занятие', 'занятия', 'занятий'])}</span></div>
         ${list.map((l) => `
           <div class="lesson-row" data-l="${l.id}">
@@ -149,9 +225,10 @@ export async function MeSchedulePage(root) {
                 : new Date(l.starts_at) > new Date()
                   ? (Number(l.paid) ? '<span class="badge good">Оплачено</span>' : '<span class="badge warn">Оплата нужна</span>')
                   : attendanceBadge(l.attendance)}
+              <span class="badge info">Записались: ${Number(l.rsvp_count) || 0}</span>
             </div>
           </div>`).join('')}`;
-    }).join('');
+    }).join(''));
 
     box.querySelectorAll('[data-l]').forEach((el) => {
       el.onclick = () => {
@@ -159,7 +236,24 @@ export async function MeSchedulePage(root) {
         if (l) showLesson(l);
       };
     });
+    bindListToolbar(box, {
+      onPrev: () => cal.setMonth(new Date(shown.getFullYear(), shown.getMonth() - 1, 1)),
+      onNext: () => cal.setMonth(new Date(shown.getFullYear(), shown.getMonth() + 1, 1)),
+      onToday: () => {
+        selected = todayISO();
+        scrollToday = true;
+        const now = new Date();
+        cal.setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+      }
+    });
+    if (scrollToday) {
+      scrollToday = false;
+      scrollToToday(box);
+    }
   }
+
+  // Открыть занятие: детали и подтверждение посещения.
+  const showLesson = (l) => openMeLesson(l, current.id, load);
 
   // Вид запоминается в браузере и общий с расписанием сотрудников.
   function setView(next) {
@@ -174,62 +268,6 @@ export async function MeSchedulePage(root) {
 
   root.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
   setView(view);
-
-  function showLesson(l) {
-    const upcoming = l.status !== 'cancelled' && new Date(l.starts_at) > new Date();
-    const count = Number(l.rsvp_count) || 0;
-    const m = openModal({
-      title: l.group_name,
-      content: `
-        <div class="kv"><span class="k">Дата и время</span><span>${esc(fmtDate(l.starts_at))}, ${esc(fmtTime(l.starts_at))} (${l.duration_min} мин)</span></div>
-        <div class="kv"><span class="k">Направление</span><span>${esc(l.direction_name || '—')}</span></div>
-        <div class="kv"><span class="k">Преподаватели</span><span>${esc(l.trainer_names || l.trainer_name || '—')}</span></div>
-        <div class="kv"><span class="k">Место</span><span>${esc(l.location_name || '—')}${l.location_address ? ' · ' + esc(l.location_address) : ''}</span></div>
-        ${l.topic ? `<div class="kv"><span class="k">Тема</span><span>${esc(l.topic)}</span></div>` : ''}
-        <div class="kv"><span class="k">Статус</span><span>${lessonStatusBadge(l.status)}</span></div>
-        ${l.notice ? `<div class="notice" style="margin:10px 0">${esc(l.notice)}</div>` : ''}
-        <div class="kv"><span class="k">Записались</span><span>${count} ${plural(count, ['человек', 'человека', 'человек'])} · буду: ${Number(l.rsvp_will) || 0}, возможно опоздают: ${Number(l.rsvp_late) || 0}</span></div>
-        <div class="kv"><span class="k">Посещение</span><span>${attendanceBadge(l.attendance)}</span></div>
-        <div class="kv"><span class="k">Занятие оплачено</span><span>${Number(l.paid) ? '<span class="badge good">Да</span>' : '<span class="badge warn">Нет</span>'}</span></div>
-        ${l.attendance_comment ? `<div class="kv"><span class="k">Комментарий преподавателя</span><span>${esc(l.attendance_comment)}</span></div>` : ''}
-        ${upcoming ? `
-          <div class="section-title">Подтверждение посещения</div>
-          <div class="chips" id="rsvp-chips">
-            ${Object.entries(RSVP_LABELS).map(([value, label]) => `<button class="chip ${l.rsvp_status === value ? 'active' : ''}" data-rsvp="${value}" type="button">${esc(label)}</button>`).join('')}
-          </div>
-          ${field({ name: 'rsvp_comment', label: 'Комментарий', type: 'textarea', rows: 2, value: l.rsvp_comment || '', placeholder: 'Например: приду позже или буду с формы' })}
-          <button class="btn btn-primary btn-block" data-act="save-rsvp" type="button">Сохранить подтверждение</button>` : ''}`
-    });
-
-    if (!upcoming) return;
-
-    let chosen = l.rsvp_status || '';
-    const chips = m.root.querySelectorAll('[data-rsvp]');
-    chips.forEach((button) => {
-      button.onclick = () => {
-        chosen = button.dataset.rsvp;
-        chips.forEach((other) => other.classList.toggle('active', other === button));
-      };
-    });
-
-    const save = m.root.querySelector('[data-act="save-rsvp"]');
-    save.onclick = async () => {
-      if (!chosen) return toast('Выберите вариант', 'bad');
-      const comment = m.root.querySelector('textarea[name="rsvp_comment"]').value;
-      save.disabled = true;
-      save.textContent = 'Сохраняем…';
-      try {
-        await api.post(`/api/me/lessons/${l.id}/rsvp`, { studentId: current.id, status: chosen, comment });
-        toast('Подтверждение сохранено', 'good');
-        m.close();
-        await load();
-      } catch (e) {
-        toast(e.message, 'bad');
-        save.disabled = false;
-        save.textContent = 'Сохранить подтверждение';
-      }
-    };
-  }
 
   function mountChild() {
     root.querySelector('#child-slot').innerHTML = childSelector(children, current.id);
@@ -295,6 +333,69 @@ function openFreezeDialog(sub, studentId, onDone) {
   };
 }
 
+/* Общее тело абонемента: остаток, срок, заморозки, оплата.
+   Кнопки заморозки и возобновления включаются флагом buttons. */
+function subscriptionDetails(s, { buttons = false } = {}) {
+  const unlimited = Number(s.lessons_total) === 0;
+  const total = Number(s.lessons_total) || 0;
+  const left = Number(s.lessons_left) || 0;
+  const pct = unlimited ? 100 : Math.round(((total - left) / Math.max(total, 1)) * 100);
+  const frozen = s.status === 'frozen';
+  return `
+    <div class="kv"><span class="k">Осталось занятий</span><span class="strong">${unlimited ? 'безлимит' : `${left} из ${total}`}</span></div>
+    <div class="progress" style="margin:10px 0 4px"><i style="width:${Math.min(100, Math.max(4, pct))}%"></i></div>
+    <div class="small muted">${Number(s.days_left) >= 0 ? `до окончания ${s.days_left} ${plural(s.days_left, ['день', 'дня', 'дней'])}` : 'срок истёк'}</div>
+    ${frozen ? `<div class="notice" style="margin-top:10px">Абонемент на паузе${s.frozen_until ? ` до ${esc(fmtDate(s.frozen_until))}` : ''}. Остаток занятий сохранён — после возобновления срок сдвинется на дни паузы.${buttons ? `
+      <div style="margin-top:8px"><button class="btn btn-sm" data-resume="${s.id}" type="button">Возобновить</button></div>` : ''}</div>` : ''}
+    ${!frozen && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      Заморозка: доступно ${Number(s.freeze_left)} из ${s.freeze_days} дн.
+      ${buttons && Number(s.can_freeze) ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
+    </div>` : ''}
+    ${(s.freezes || []).length ? `<div class="small muted" style="margin-top:8px">Заморозки: ${(s.freezes || []).map((f) => `${fmtDate(f.starts_on)} — ${f.ends_on ? fmtDate(f.ends_on) : 'сейчас'}${Number(f.days) ? ` (${f.days} дн.)` : ''}`).join('; ')}</div>` : ''}
+    <div class="kv" style="margin-top:8px"><span class="k">Стоимость</span><span>${money(s.price)}</span></div>
+    ${Number(s.discount_percent) > 0 ? `<div class="kv"><span class="k">Скидка</span><span>−${Number(s.discount_percent)}% · ${s.discount_type === 'automatic' ? 'автоматическая' : 'индивидуальная'}</span></div>` : ''}
+    <div class="kv"><span class="k">Оплачено</span><span class="${Number(s.debt) > 0 ? 'strong' : ''}">${money(s.amount_paid)}${Number(s.debt) > 0 ? ` · долг ${money(s.debt)}` : ''}</span></div>`;
+}
+
+/* Карточка абонемента: открывается по клику на главной и в списке абонементов. */
+export async function openMeSubscription(sub, studentId, onChanged) {
+  const id = Number(sub?.id || sub);
+  if (!id || !studentId) return;
+  let items;
+  try { items = await api.get(`/api/me/subscriptions?studentId=${studentId}`); }
+  catch (e) { toast(e.message, 'bad'); return; }
+  const s = (items || []).find((x) => Number(x.id) === id);
+  if (!s) { toast('Абонемент не найден', 'bad'); return; }
+  const frozen = s.status === 'frozen';
+  const canFreeze = !frozen && Number(s.freeze_days) > 0 && Number(s.can_freeze);
+  const m = openModal({
+    title: s.tariff_name || 'Абонемент',
+    content: `
+      <div class="small muted" style="margin-bottom:12px">${s.group_name ? esc(s.group_name) + ' · ' : ''}${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))} ${subscriptionBadge(s.status)}</div>
+      ${subscriptionDetails(s)}`,
+    footer: `<button class="btn" data-act="close" type="button">Закрыть</button>
+      ${canFreeze ? '<button class="btn" data-act="freeze" type="button">Заморозить</button>' : ''}
+      ${frozen ? '<button class="btn btn-primary" data-act="resume" type="button">Возобновить</button>' : ''}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const freezeBtn = r.querySelector('[data-act="freeze"]');
+  if (freezeBtn) freezeBtn.onclick = () => {
+    m.close();
+    openFreezeDialog(s, studentId, () => onChanged?.());
+  };
+  const resumeBtn = r.querySelector('[data-act="resume"]');
+  if (resumeBtn) resumeBtn.onclick = async () => {
+    if (!(await confirmBox('Возобновить занятия? Срок абонемента продлится на число дней паузы, остаток занятий не изменится.'))) return;
+    try {
+      const res = await api.post(`/api/me/subscriptions/${s.id}/resume`, { studentId });
+      toast(`Занятия возобновлены: срок продлён на ${res.days} дн. до ${fmtDate(res.ends_on)}`, 'good');
+      m.close();
+      onChanged?.();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
 /* ================= абонементы ================= */
 export async function MeSubscriptionsPage(root) {
   const children = await api.get('/api/me/children');
@@ -331,12 +432,8 @@ export async function MeSubscriptionsPage(root) {
           <a href="#/me-payments" style="text-decoration:underline;margin-left:6px">Как оплатить</a></div>` : ''}
 
         <div class="grid grid-2">
-          ${active.length === 0 ? emptyState('Активного абонемента нет. Оплатите новый в разделе «Оплата».') : active.map((s) => {
-            const unlimited = Number(s.lessons_total) === 0;
-            const total = Number(s.lessons_total);
-            const left = Number(s.lessons_left);
-            const pct = unlimited ? 100 : Math.round(((total - left) / Math.max(total, 1)) * 100);
-            return `<div class="card">
+          ${active.length === 0 ? emptyState('Активного абонемента нет. Оплатите новый в разделе «Оплата».') : active.map((s) => `
+            <div class="card" data-sub="${s.id}" role="button" tabindex="0" style="cursor:pointer">
               <div class="card-head">
                 <div>
                   <h3>${esc(s.tariff_name || 'Абонемент')}</h3>
@@ -344,21 +441,8 @@ export async function MeSubscriptionsPage(root) {
                 </div>
                 <div class="more">${subscriptionBadge(s.status)}</div>
               </div>
-              <div class="kv"><span class="k">Осталось занятий</span><span class="strong">${unlimited ? 'безлимит' : `${left} из ${total}`}</span></div>
-              <div class="progress" style="margin:10px 0 4px"><i style="width:${Math.min(100, Math.max(4, pct))}%"></i></div>
-              <div class="small muted">${Number(s.days_left) >= 0 ? `до окончания ${s.days_left} ${plural(s.days_left, ['день', 'дня', 'дней'])}` : 'срок истёк'}</div>
-              ${s.status === 'frozen' ? `<div class="notice" style="margin-top:10px">Абонемент на паузе${s.frozen_until ? ` до ${esc(fmtDate(s.frozen_until))}` : ''}. Остаток занятий сохранён — после возобновления срок сдвинется на дни паузы.
-                <div style="margin-top:8px"><button class="btn btn-sm" data-resume="${s.id}" type="button">Возобновить</button></div></div>` : ''}
-              ${s.status !== 'frozen' && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                Заморозка: доступно ${Number(s.freeze_left)} из ${s.freeze_days} дн.
-                ${Number(s.can_freeze) ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
-              </div>` : ''}
-              ${(s.freezes || []).length ? `<div class="small muted" style="margin-top:8px">Заморозки: ${(s.freezes || []).map((f) => `${fmtDate(f.starts_on)} — ${f.ends_on ? fmtDate(f.ends_on) : 'сейчас'}${Number(f.days) ? ` (${f.days} дн.)` : ''}`).join('; ')}</div>` : ''}
-              <div class="kv" style="margin-top:8px"><span class="k">Стоимость</span><span>${money(s.price)}</span></div>
-              ${Number(s.discount_percent) > 0 ? `<div class="kv"><span class="k">Скидка</span><span>−${Number(s.discount_percent)}% · ${s.discount_type === 'automatic' ? 'автоматическая' : 'индивидуальная'}</span></div>` : ''}
-              <div class="kv"><span class="k">Оплачено</span><span class="${Number(s.debt) > 0 ? 'strong' : ''}">${money(s.amount_paid)}${Number(s.debt) > 0 ? ` · долг ${money(s.debt)}` : ''}</span></div>
-            </div>`;
-          }).join('')}
+              ${subscriptionDetails(s, { buttons: true })}
+            </div>`).join('')}
         </div>
 
         ${groups.length ? `<div class="section-title">Группы и преподаватели</div>
@@ -392,7 +476,7 @@ export async function MeSubscriptionsPage(root) {
         ${history.length ? `<div class="section-title">История абонементов</div>
           <div class="table-wrap"><table>
             <thead><tr><th>Период</th><th>Абонемент</th><th class="num">Занятий</th><th class="num">Оплачено</th><th>Статус</th></tr></thead>
-            <tbody>${history.map((s) => `<tr>
+            <tbody>${history.map((s) => `<tr data-sub="${s.id}" role="button" tabindex="0" style="cursor:pointer">
               <td class="nowrap">${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))}</td>
               <td>${esc(s.tariff_name || '—')}</td>
               <td class="num">${Number(s.lessons_total) === 0 ? '∞' : `${s.lessons_left}/${s.lessons_total}`}</td>
@@ -401,8 +485,14 @@ export async function MeSubscriptionsPage(root) {
             </tr>`).join('')}</tbody>
           </table></div>` : ''}`;
 
+      body.querySelectorAll('[data-sub]').forEach((el) => {
+        bindActivate(el, () => openMeSubscription(Number(el.dataset.sub), current.id, load));
+      });
       body.querySelectorAll('[data-freeze]').forEach((b) => {
-        b.onclick = () => openFreezeDialog(active.find((x) => Number(x.id) === Number(b.dataset.freeze)), current.id, load);
+        b.onclick = (e) => {
+          e.stopPropagation();
+          openFreezeDialog(active.find((x) => Number(x.id) === Number(b.dataset.freeze)), current.id, load);
+        };
       });
       body.querySelectorAll('[data-resume]').forEach((b) => {
         b.onclick = async () => {

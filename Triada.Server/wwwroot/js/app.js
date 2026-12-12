@@ -1,6 +1,13 @@
 import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
 import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
+
+// Короткая дата для шапки на телефоне: 12.12
+function fmtDateShort(value) {
+  const d = new Date(`${String(value).slice(0, 10)}T00:00`);
+  if (isNaN(d)) return '';
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
 import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
@@ -449,7 +456,7 @@ function renderShell() {
           <div class="title" id="page-title"></div>
           <div class="spacer"></div>
           ${['owner', 'admin', 'trainer'].includes(state.user.role) || isDeveloper() ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
-          <span class="badge" id="today-badge">${esc(fmtDateFull(todayISO()))}</span>
+          <span class="badge" id="today-badge" title="${esc(fmtDateFull(todayISO()))}"><span class="date-full">${esc(fmtDateFull(todayISO()))}</span><span class="date-short">${esc(fmtDateShort(todayISO()))}</span></span>
           <button class="icon-btn" data-act="profile" type="button" aria-label="Профиль">${avatar(state.user.name, 26)}</button>
         </header>
         <main class="content" id="view"></main>

@@ -6,7 +6,7 @@ import {
 import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
-  isHidden, sumOf,
+  isHidden, sumOf, bindActivate,
   METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
 
@@ -1029,6 +1029,15 @@ export async function SubscriptionsPage(root) {
   };
 
   function bindRows(rows, box) {
+    // Клик по строке открывает абонемент; кнопки внутри строки работают как раньше.
+    box.querySelectorAll('tr[data-id]').forEach((tr) => {
+      tr.style.cursor = 'pointer';
+      tr.tabIndex = 0;
+      bindActivate(tr, () => {
+        const row = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
+        if (row) openSubscriptionForm(row, null, load);
+      });
+    });
     box.querySelectorAll('[data-edit]').forEach((b) => {
       const row = rows.find((x) => Number(x.id) === Number(b.dataset.edit));
       b.onclick = () => openSubscriptionForm(row, null, load);

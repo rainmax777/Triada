@@ -2,7 +2,8 @@ import { api } from './api.js';
 import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateFull, isoDate, todayISO, Calendar, openModal, confirmBox,
-  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice
+  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
+  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst
 } from './ui.js';
 
 const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
@@ -12,6 +13,20 @@ const trainerIds = (row) => String(row?.trainer_ids || row?.trainer_id || '')
 const trainerNames = (row) => row?.trainer_names || row?.trainer_name || '';
 const trainerNameById = (id) => (state.meta?.trainers || [])
   .find((t) => Number(t.id) === Number(id))?.full_name || '';
+
+// Строка занятия — одна и та же в списке месяца и в выбранном дне.
+const lessonRowHtml = (l) => `<div class="lesson-row" data-open="${l.id}">
+  <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
+  <div class="lesson-main">
+    <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}</div>
+    <div class="meta">${esc(trainerNames(l))}${l.location_name ? ' · ' + esc(l.location_name) : ''}${l.topic ? ' · ' + esc(l.topic) : ''}</div>
+  </div>
+  <div class="lesson-side">
+    <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
+    <span class="badge">${Number(l.students_count) || 0} уч.</span>
+    <span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+  </div>
+</div>`;
 
 /* ================= календарь ================= */
 export function TrainerCalendarPage(root) {
@@ -33,8 +48,9 @@ async function calendarPage(root, mode) {
   let filters = { trainerId: '', groupId: '' };
   let selectedDay = todayISO();
   let rows = [];
-  let view = 'grid';
-  try { view = localStorage.getItem('triada.calview') === 'list' ? 'list' : 'grid'; } catch (e) { view = 'grid'; }
+  // По умолчанию список: на телефоне он читается лучше плиток.
+  let view = 'list';
+  try { view = localStorage.getItem('triada.calview') === 'grid' ? 'grid' : 'list'; } catch (e) { view = 'list'; }
 
   root.innerHTML = `
     <div class="page-head">
@@ -118,38 +134,29 @@ async function calendarPage(root, mode) {
   }
 
   // Список по дням: тот же состав занятий, что и в плитках, но строками.
+  // Сверху сегодняшний день, затем будущие, затем прошедшие.
+  let scrollToday = false;
   function renderList() {
     const box = root.querySelector('#list');
     const m = cal.month;
     const from = isoDate(new Date(m.getFullYear(), m.getMonth(), 1));
     const to = isoDate(new Date(m.getFullYear(), m.getMonth() + 1, 0));
+    const today = todayISO();
     const inMonth = rows
       .filter((l) => { const d = String(l.starts_at).slice(0, 10); return d >= from && d <= to; })
       .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
-    const monthLabel = cal.month.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
-    const toolbar = `
-      <div class="cal-toolbar">
-        <button class="icon-btn" data-month="prev" type="button" aria-label="Предыдущий месяц">‹</button>
-        <button class="icon-btn" data-month="next" type="button" aria-label="Следующий месяц">›</button>
-        <div class="month">${esc(monthLabel)}</div>
-        <button class="btn btn-sm" data-month="today" type="button">Сегодня</button>
-      </div>`;
-    const bindMonth = () => {
-      box.querySelectorAll('[data-month]').forEach((b) => {
-        b.onclick = () => {
-          const now = new Date();
-          const m = cal.month;
-          if (b.dataset.month === 'prev') cal.setMonth(new Date(m.getFullYear(), m.getMonth() - 1, 1));
-          else if (b.dataset.month === 'next') cal.setMonth(new Date(m.getFullYear(), m.getMonth() + 1, 1));
-          else {
-            selectedDay = todayISO();
-            cal.setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
-          }
-        };
-      });
-    };
+    const bindMonth = () => bindListToolbar(box, {
+      onPrev: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() - 1, 1)),
+      onNext: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() + 1, 1)),
+      onToday: () => {
+        selectedDay = todayISO();
+        scrollToday = true;
+        const now = new Date();
+        cal.setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+      }
+    });
     if (inMonth.length === 0) {
-      box.innerHTML = toolbar + emptyState('В этом месяце занятий нет');
+      box.innerHTML = listToolbar(m) + emptyState('В этом месяце занятий нет');
       bindMonth();
       return;
     }
@@ -159,30 +166,23 @@ async function calendarPage(root, mode) {
       if (!byDay.has(d)) byDay.set(d, []);
       byDay.get(d).push(l);
     }
-    box.innerHTML = toolbar + `
+    const order = daysTodayFirst([...byDay.keys()].sort(), today);
+    box.innerHTML = listToolbar(m) + `
       <div class="card-head">
         <h3>Занятия месяца</h3>
         <span class="badge">${inMonth.length} ${plural(inMonth.length, ['занятие', 'занятия', 'занятий'])}</span>
       </div>
-      ${[...byDay.entries()].map(([d, list]) => `
-        <div class="section-title">${esc(fmtDateFull(d))}</div>
-        ${list.map((l) => `
-          <div class="lesson-row" data-open="${l.id}">
-            <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
-            <div class="lesson-main">
-              <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}</div>
-              <div class="meta">${esc(trainerNames(l))}${l.location_name ? ' · ' + esc(l.location_name) : ''}${l.topic ? ' · ' + esc(l.topic) : ''}</div>
-            </div>
-            <div class="lesson-side">
-              <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
-              <span class="badge">${Number(l.students_count) || 0} уч.</span>
-              <span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
-            </div>
-          </div>`).join('')}`).join('')}`;
+      ${order.map((d) => `
+        <div class="section-title" data-day="${d}">${esc(d === today ? 'Сегодня · ' + fmtDateFull(d) : fmtDateFull(d))}</div>
+        ${byDay.get(d).map(lessonRowHtml).join('')}`).join('')}`;
     box.querySelectorAll('[data-open]').forEach((el) => {
       el.onclick = () => openLessonModal(Number(el.dataset.open), () => load());
     });
     bindMonth();
+    if (scrollToday) {
+      scrollToday = false;
+      scrollToToday(box);
+    }
   }
 
   // Переключение вида запоминается в браузере.
@@ -209,19 +209,7 @@ async function calendarPage(root, mode) {
         <span class="badge">${list.length} ${plural(list.length, ['занятие', 'занятия', 'занятий'])}</span>
         ${isOwnerMode ? '<button class="btn btn-sm more" data-act="new-day" type="button">+ Занятие в этот день</button>' : ''}
       </div>
-      ${list.length === 0 ? emptyState('На этот день занятий нет') : list.map((l) => `
-        <div class="lesson-row" data-open="${l.id}">
-          <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
-          <div class="lesson-main">
-            <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}</div>
-            <div class="meta">${esc(trainerNames(l))}${l.location_name ? ' · ' + esc(l.location_name) : ''}${l.topic ? ' · ' + esc(l.topic) : ''}</div>
-          </div>
-          <div class="lesson-side">
-            <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
-            <span class="badge">${Number(l.students_count) || 0} уч.</span>
-            <span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
-          </div>
-        </div>`).join('')}`;
+      ${list.length === 0 ? emptyState('На этот день занятий нет') : list.map(lessonRowHtml).join('')}`;
 
     box.querySelectorAll('[data-open]').forEach((el) => {
       el.onclick = () => openLessonModal(Number(el.dataset.open), () => load());

@@ -399,21 +399,54 @@ public static class PushNotifications
         @"\+?\d[\d\s\-()]{9,}\d",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    /// <summary>JSON, который показывает сервис-воркер.</summary>
-    public static string Payload(long notificationId, string kind, string title, string body, string link)
+    /// <summary>
+    /// JSON, который показывает сервис-воркер. Список ids нужен для сводки: один показ
+    /// относится к нескольким уведомлениям, и квитанция уходит по всем сразу.
+    /// </summary>
+    public static string Payload(long notificationId, string kind, string title, string body, string link,
+        long device = 0, IReadOnlyList<long>? receiptIds = null, string? tag = null)
     {
         body = Clean(body);
         if (body.Length > MaxBodyChars) body = body[..MaxBodyChars].TrimEnd() + "…";
+        receiptIds ??= notificationId > 0 ? [notificationId] : [];
         return JsonSerializer.Serialize(new
         {
             id = notificationId,
+            ids = receiptIds,
             kind,
             title = title.Length > 120 ? title[..120] : title,
             body,
             link,
-            tag = "triada-" + notificationId
+            // id подписки: квитанция покажет, на каком именно устройстве появилась плашка
+            device,
+            tag = tag ?? "triada-" + notificationId
         });
     }
+
+    /// <summary>
+    /// Старый service worker присылает квитанцию без device. Показ можно отнести
+    /// к устройству только когда оно одно: иначе неизвестно, какое из них показало
+    /// плашку, и чужие отметки были бы ложью. Возвращает 0, если устройство неизвестно.
+    /// </summary>
+    public static long ReceiptDevice(SqliteConnection c, long userId, IReadOnlyList<long> ids, long device)
+    {
+        if (device > 0 || ids.Count == 0) return device;
+        var devices = c.Rows($"""
+            SELECT DISTINCT subscription_id FROM push_deliveries
+            WHERE user_id=@u AND notification_id IN ({string.Join(",", ids)})
+            """, ("@u", userId));
+        return devices.Count == 1 ? Convert.ToInt64(devices[0]["subscription_id"]) : 0;
+    }
+
+    /// <summary>
+    /// Плашка сводки за тихие часы: id=0 у общей плашки, а показ относится ко всем
+    /// уведомлениям пачки, поэтому в payload идёт их список и id своего устройства.
+    /// </summary>
+    public static string DigestPayload(int count, IReadOnlyList<string> titles, long device,
+        IReadOnlyList<long> receiptIds)
+        => Payload(0, "info", $"Накопилось уведомлений: {count}",
+            string.Join(" · ", titles) + (count > titles.Count ? " и другие" : ""),
+            "#/notifications", device, receiptIds, "triada-digest");
 
     // ---------- помощники ----------
 

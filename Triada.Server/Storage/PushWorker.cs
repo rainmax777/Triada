@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -198,15 +197,10 @@ public sealed class PushWorker : BackgroundService
                 titles = held.Select(r => Convert.ToString(r["title"]) ?? "").Take(3).ToList();
             }
 
-            var payload = JsonSerializer.Serialize(new
-            {
-                id = 0,
-                kind = "info",
-                title = $"Накопилось уведомлений: {count}",
-                body = string.Join(" · ", titles) + (count > titles.Count ? " и другие" : ""),
-                link = "#/notifications",
-                tag = "triada-digest"
-            });
+            // id=0: плашка общая, а показ относится к каждому уведомлению пачки.
+            // Список ids даёт service worker'у возможность прислать квитанцию по всем сразу.
+            var payload = PushNotifications.DigestPayload(count, titles, subId,
+                notificationIds.Take(50).ToList());
 
             var sub = new PushNotifications.Subscription(subId, userId,
                 Convert.ToString(group["endpoint"]) ?? "", Convert.ToString(group["p256dh"]) ?? "",
@@ -286,10 +280,10 @@ public sealed class PushWorker : BackgroundService
 
             var payload = generic
                 ? PushNotifications.Payload(notificationId, kind, "ТриадА",
-                    "Новое уведомление в приложении", Convert.ToString(row["link"]) ?? "")
+                    "Новое уведомление в приложении", Convert.ToString(row["link"]) ?? "", subscriptionId)
                 : PushNotifications.Payload(notificationId, kind,
                     Convert.ToString(row["title"]) ?? "", Convert.ToString(row["body"]) ?? "",
-                    Convert.ToString(row["link"]) ?? "");
+                    Convert.ToString(row["link"]) ?? "", subscriptionId);
             // все видимые пуши идут с высоким приоритетом: телефон не откладывает их в спящем режиме
             var urgency = "high";
             var sub = new PushNotifications.Subscription(subscriptionId, userId,

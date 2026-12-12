@@ -73,6 +73,7 @@ var tests = new (string Name, Action Body)[]
     ("Уведомления: уборка старых доставок и устройств", NoticePruneOldData),
     ("Разработчик: суммы скрыты, итоги не падают", DeveloperMoneyMasking),
     ("Push: подписки устройств, ключ VAPID и шифрование", PushSubscriptionsAndVapidKeys),
+    ("Push: квитанция без device отмечает только одно устройство", PushReceiptLegacyDevice),
     ("Сервер обновлений: сравнение версий и порядок релизов", ReleaseVersionOrdering),
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
     ("Сервер обновлений: сетевая ошибка возвращается текстом, а не исключением", ReleaseNetworkErrors),
@@ -2019,6 +2020,33 @@ static Dictionary<string, JsonElement> Body(string json)
         .ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.OrdinalIgnoreCase);
 }
 
+/* Квитанция старого service worker приходит без device: показ можно отнести
+   к устройству только тогда, когда оно одно. */
+static void PushReceiptLegacyDevice()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    const long user = 9001;
+    c.Exec("INSERT INTO users(id,role,full_name,login,password_hash,password_salt,created_at) " +
+           "VALUES(@id,'owner','Тест','legacy-receipt','x','y','2026-01-01 00:00:00')", ("@id", user));
+    c.Exec("INSERT INTO notifications(id,user_id,kind,title,created_at) VALUES(101,@u,'info','Одно устройство','2026-01-01 00:00:00')", ("@u", user));
+    c.Exec("INSERT INTO notifications(id,user_id,kind,title,created_at) VALUES(102,@u,'info','Два устройства','2026-01-01 00:00:00')", ("@u", user));
+    foreach (var (n, sub) in new (long, long)[] { (101, 10), (102, 10), (102, 11) })
+    {
+        c.Exec("INSERT INTO push_deliveries(notification_id,subscription_id,user_id,created_at) " +
+               "VALUES(@n,@s,@u,'2026-01-01 00:00:00')", ("@n", n), ("@s", sub), ("@u", user));
+    }
+
+    Check.Same(10, PushNotifications.ReceiptDevice(c, user, new long[] { 101 }, 0),
+        "одно устройство: показ относится к нему");
+    Check.Same(0, PushNotifications.ReceiptDevice(c, user, new long[] { 102 }, 0),
+        "два устройства без device: показ не отмечается нигде");
+    Check.Same(11, PushNotifications.ReceiptDevice(c, user, new long[] { 102 }, 11),
+        "явный device остаётся как пришёл");
+    Check.Same(0, PushNotifications.ReceiptDevice(c, user, new long[] { 999 }, 0),
+        "нет доставок: устройство неизвестно");
+}
+
 static void PushSubscriptionsAndVapidKeys()
 {
     using var t = new TestDb();
@@ -2077,8 +2105,30 @@ static void PushSubscriptionsAndVapidKeys()
     Check.Same(0, PushNotifications.DeviceCount(c, 1), "у прежнего пользователя подписки нет");
     Check.Same(1, PushNotifications.DeviceCount(c, 2), "у нового пользователя одна подписка");
 
-    var payload = PushNotifications.Payload(7, "alert", "Резервная копия", "Не создана", "#/ops");
+    // квитанция держится на payload: у обычного уведомления свой id,
+    // у сводки — список id пачки и id своего устройства
+    var payload = PushNotifications.Payload(7, "alert", "Резервная копия", "Не создана", "#/ops", 34);
     Check.True(payload.Contains("#/ops") && payload.Contains("triada-7"), "payload для сервис-воркера: " + payload);
+    using (var doc = JsonDocument.Parse(payload))
+    {
+        var root = doc.RootElement;
+        Check.Same(7, root.GetProperty("id").GetInt64(), "payload уведомления: свой id");
+        Check.Same(34, root.GetProperty("device").GetInt64(), "payload уведомления: своё устройство");
+        var ids = root.GetProperty("ids").EnumerateArray().Select(x => x.GetInt64()).ToList();
+        Check.Same("7", string.Join(",", ids), "payload уведомления: один id в списке");
+    }
+
+    var digest = PushNotifications.DigestPayload(3, new[] { "Раз", "Два", "Три" }, 34,
+        new long[] { 11, 12, 13 });
+    using (var doc = JsonDocument.Parse(digest))
+    {
+        var root = doc.RootElement;
+        Check.Same(0, root.GetProperty("id").GetInt64(), "сводка: id=0, плашка общая");
+        Check.Same(34, root.GetProperty("device").GetInt64(), "сводка: своё устройство");
+        var ids = root.GetProperty("ids").EnumerateArray().Select(x => x.GetInt64()).ToList();
+        Check.Same("11,12,13", string.Join(",", ids), "сводка: все уведомления пачки в ids");
+        Check.Same("triada-digest", root.GetProperty("tag").GetString(), "сводка: свой тег");
+    }
 
     // VAPID: подпись ES256 действительно проверяется публичным ключом
     var keys = PushNotifications.EnsureKeys(c);

@@ -1101,7 +1101,15 @@ window.addEventListener('keydown', (e) => {
 setupConnectivity();
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // телефон не должен оставаться на старом service worker: всегда проверяем новый файл
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      reg.update();
+      // повторяем квитанции показа, которые не ушли с телефона раньше
+      const worker = reg.active || navigator.serviceWorker.controller;
+      if (worker) worker.postMessage({ type: 'flush-receipts' });
+    })
+    .catch(() => {});
 }
 
 boot();

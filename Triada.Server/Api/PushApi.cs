@@ -109,22 +109,52 @@ public static class PushApi
 
         // Квитанция от service worker: плашка показана. Превращает «доставлено»
         // из «push-служба приняла» в «на устройстве действительно появилось».
-        app.MapPost("/api/push/receipt", async (HttpContext ctx, Db db) =>
+        app.MapPost("/api/push/receipt", async (HttpContext ctx, Db db, ILogger<ReceiptMarker> logger) =>
         {
             var user = ctx.Require();
-            var body = await Api.Body(ctx);
-            if (!body.TryGetValue("ids", out var arr) || arr.ValueKind != JsonValueKind.Array)
-                return Api.Ok(new { ok = true, saved = 0 });
-            var ids = arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number)
-                .Select(x => x.GetInt64()).Distinct().Take(50).ToList();
-            if (ids.Count == 0) return Api.Ok(new { ok = true, saved = 0 });
-            using var c = db.Open();
-            var saved = c.Exec($"""
-                UPDATE push_deliveries SET shown_at=@at
-                WHERE user_id=@u AND shown_at='' AND notification_id IN ({string.Join(",", ids)})
-                """, ("@at", Db.Now()), ("@u", user.RealId));
-            return Api.Ok(new { ok = true, saved });
-        });
+            var requested = 0;
+            try
+            {
+                var body = await Api.Body(ctx);
+                // новое устройство присылает свой id подписки: показ отмечается только на нём
+                var device = body.LngOrNull("device") ?? 0;
+                var ids = body.TryGetValue("ids", out var arr) && arr.ValueKind == JsonValueKind.Array
+                    ? arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number)
+                        .Select(x => x.GetInt64()).Distinct().Take(50).ToList()
+                    : new List<long>();
+                requested = ids.Count;
+                if (ids.Count == 0)
+                {
+                    logger.LogInformation("Push receipt: user={User} device={Device} requested=0 saved=0 error={Error}",
+                        user.RealId, device, "нет id");
+                    return Api.Ok(new { ok = true, saved = 0 });
+                }
+                using var c = db.Open();
+                // старый service worker не присылает device: правило разбора — в PushNotifications
+                device = PushNotifications.ReceiptDevice(c, user.RealId, ids, device);
+                var idList = string.Join(",", ids);
+                var saved = 0;
+                var error = "";
+                if (device > 0)
+                    saved = c.Exec($"""
+                        UPDATE push_deliveries SET shown_at=@at
+                        WHERE user_id=@u AND shown_at='' AND subscription_id=@dev
+                          AND notification_id IN ({idList})
+                        """, ("@at", Db.Now()), ("@u", user.RealId), ("@dev", device));
+                else
+                    error = "устройство неизвестно";
+                // журнал нужен, чтобы видеть, доходит ли квитанция с телефона
+                logger.LogInformation("Push receipt: user={User} device={Device} requested={Requested} saved={Saved} error={Error}",
+                    user.RealId, device, requested, saved, error);
+                return Api.Ok(new { ok = true, saved });
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Push receipt: user={User} requested={Requested} saved=0 error={Error}",
+                    user.RealId, requested, ex.Message);
+                return Api.Fail("Квитанция не сохранена", 500);
+            }
+        }).AllowDeveloperWrite();
 
         // ---------- личные предпочтения ----------
 
@@ -387,4 +417,7 @@ public static class PushApi
             : "";
         return system.Length > 0 ? $"{browser} · {system}" : browser;
     }
+
+    // нужен только как типовой параметр для ILogger в minimal API
+    public sealed class ReceiptMarker { }
 }

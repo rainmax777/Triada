@@ -2,8 +2,8 @@ import { api } from './api.js';
 import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateFull, isoDate, todayISO, Calendar, openModal, confirmBox,
-  field, formValues, toast, attendanceBadge, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
-  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst
+  field, formValues, toast, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
+  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate
 } from './ui.js';
 
 const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
@@ -15,18 +15,32 @@ const trainerNameById = (id) => (state.meta?.trainers || [])
   .find((t) => Number(t.id) === Number(id))?.full_name || '';
 
 // Строка занятия — одна и та же в списке месяца и в выбранном дне.
-const lessonRowHtml = (l) => `<div class="lesson-row" data-open="${l.id}">
+const lessonRowHtml = (l, { next = false } = {}) => {
+  const people = Number(l.students_count) || 0;
+  const cancelled = l.status === 'cancelled';
+  return `<div class="lesson-row${next ? ' next' : ''}" data-open="${l.id}" role="button" tabindex="0"
+      aria-label="${esc(l.group_name || 'Занятие')}, ${esc(fmtTime(l.starts_at))}">
   <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${l.duration_min} мин</small></div>
   <div class="lesson-main">
-    <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}</div>
+    <div class="nm">${esc(l.group_name || 'Занятие')} ${lessonStatusBadge(l.status)}${next ? ' <span class="badge accent">следующее</span>' : ''}</div>
     <div class="meta">${esc(trainerNames(l))}${l.location_name ? ' · ' + esc(l.location_name) : ''}${l.topic ? ' · ' + esc(l.topic) : ''}</div>
+    ${cancelled && l.notice ? `<div class="meta">Причина: ${esc(l.notice)}</div>` : ''}
   </div>
   <div class="lesson-side">
     <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
-    <span class="badge">${Number(l.students_count) || 0} уч.</span>
-    <span class="badge info">${Number(l.rsvp_count) || 0} записались</span>
+    <span class="badge">${people} уч.</span>
+    ${cancelled ? '' : `<span class="badge info">${Number(l.rsvp_count) || 0} записались</span>`}
   </div>
 </div>`;
+};
+
+// Липкий заголовок дня и прокрутка к нему: отступы считаем по реальной высоте
+// шапки и панели месяца, а не по числу в стилях.
+function syncListOffsets(box) {
+  const top = (document.querySelector('.topbar')?.offsetHeight || 0) + 1;
+  const barHeight = box.querySelector('.list-toolbar')?.offsetHeight || 0;
+  box.style.setProperty('--day-top', `${top + barHeight}px`);
+}
 
 /* ================= календарь ================= */
 export function TrainerCalendarPage(root) {
@@ -48,6 +62,9 @@ async function calendarPage(root, mode) {
   let filters = { trainerId: '', groupId: '' };
   let selectedDay = todayISO();
   let rows = [];
+  // «Только будущие» скрывает прошедшие дни; выбор запоминается в браузере.
+  let onlyUpcoming = false;
+  try { onlyUpcoming = localStorage.getItem('triada.callist.upcoming') === '1'; } catch (e) { onlyUpcoming = false; }
   // По умолчанию список: на телефоне он читается лучше плиток.
   let view = 'list';
   try { view = localStorage.getItem('triada.calview') === 'grid' ? 'grid' : 'list'; } catch (e) { view = 'list'; }
@@ -67,12 +84,12 @@ async function calendarPage(root, mode) {
       </div>` : ''}
     </div>
 
-    ${isOwnerMode ? `<div class="card tight" style="margin-bottom:14px">
+    <div class="card tight" id="schedule-filters" style="margin-bottom:14px">
       <div class="chips">
-        ${field({ name: 'f-trainer', label: 'Преподаватель', type: 'select', options: [{ value: '', label: 'Все преподаватели' }, ...trainerOptions()] })}
+        ${isOwnerMode ? field({ name: 'f-trainer', label: 'Преподаватель', type: 'select', options: [{ value: '', label: 'Все преподаватели' }, ...trainerOptions()] }) : ''}
         ${field({ name: 'f-group', label: 'Группа', type: 'select', options: [{ value: '', label: 'Все группы' }, ...groupOptions()] })}
       </div>
-    </div>` : ''}
+    </div>
 
     <div class="chips" id="view-switch" style="margin-bottom:12px">
       <button class="chip" data-view="grid" type="button">Календарь</button>
@@ -82,11 +99,11 @@ async function calendarPage(root, mode) {
     <div class="card tight" id="list"></div>
     <div class="day-panel" id="day"></div>`;
 
+  const fGroup = root.querySelector('select[name="f-group"]');
+  if (fGroup) fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
   if (isOwnerMode) {
     const fTrainer = root.querySelector('select[name="f-trainer"]');
-    const fGroup = root.querySelector('select[name="f-group"]');
     fTrainer.onchange = () => { filters.trainerId = fTrainer.value; load(); };
-    fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
     root.querySelector('[data-act="new"]').onclick = () => openLessonForm({
       date: selectedDay,
       onSaved: () => load()
@@ -104,12 +121,23 @@ async function calendarPage(root, mode) {
     };
   }
 
+  // После закрытия окна занятия возвращаемся на то же место списка.
+  const reloadAtPosition = () => {
+    const y = window.scrollY;
+    return load().then(() => window.scrollTo(0, y));
+  };
+  const openAt = (id) => openLessonModal(id, reloadAtPosition);
+  // Строки занятия в списке и в выбранном дне открываются одинаково.
+  const bindRows = (box) => box.querySelectorAll('[data-open]').forEach((el) => {
+    bindActivate(el, () => openAt(Number(el.dataset.open)));
+  });
+
   const cal = new Calendar(root.querySelector('#cal'), {
     selected: selectedDay,
     onMonthChange: () => load(),
-          onDaySelect: (iso) => { selectedDay = iso; renderDay(); },
-      onLessonClick: (id) => openLessonModal(id, () => load())
-    });
+    onDaySelect: (iso) => { selectedDay = iso; renderDay(); },
+    onLessonClick: (id) => openAt(id)
+  });
 
   async function load() {
     const m = cal.month;
@@ -124,6 +152,8 @@ async function calendarPage(root, mode) {
       } else {
         // администратор получает все занятия школы, преподаватель — только свои
         rows = await api.get(`/api/trainer/lessons?from=${from}&to=${to}`);
+        // фильтр группы у этих ролей работает на клиенте: сервер отдаёт весь месяц
+        if (filters.groupId) rows = rows.filter((l) => String(l.group_id) === String(filters.groupId));
       }
       cal.setLessons(rows);
       renderDay();
@@ -142,10 +172,39 @@ async function calendarPage(root, mode) {
     const from = isoDate(new Date(m.getFullYear(), m.getMonth(), 1));
     const to = isoDate(new Date(m.getFullYear(), m.getMonth() + 1, 0));
     const today = todayISO();
+    const nowLocal = `${today}T${new Date().toTimeString().slice(0, 5)}`;
     const inMonth = rows
       .filter((l) => { const d = String(l.starts_at).slice(0, 10); return d >= from && d <= to; })
       .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
-    const bindMonth = () => bindListToolbar(box, {
+    // Ближайшее занятие месяца: первое незавершённое в будущем.
+    const nextId = inMonth.find((l) => l.status !== 'cancelled' && String(l.starts_at) >= nowLocal)?.id;
+    const visible = onlyUpcoming ? inMonth.filter((l) => String(l.starts_at).slice(0, 10) >= today) : inMonth;
+
+    let body = emptyState(onlyUpcoming ? 'В этом месяце больше нет занятий' : 'В этом месяце занятий нет');
+    if (visible.length > 0) {
+      const byDay = new Map();
+      for (const l of visible) {
+        const d = String(l.starts_at).slice(0, 10);
+        if (!byDay.has(d)) byDay.set(d, []);
+        byDay.get(d).push(l);
+      }
+      body = `
+        <div class="card-head">
+          <h3>Занятия месяца</h3>
+          <span class="badge">${visible.length} ${plural(visible.length, ['занятие', 'занятия', 'занятий'])}</span>
+          <div class="list-actions">
+            <button class="chip${onlyUpcoming ? ' active' : ''}" data-act="upcoming" type="button"
+              aria-pressed="${onlyUpcoming}">Только будущие</button>
+            <button class="btn btn-sm" data-act="print" type="button">Печать</button>
+          </div>
+        </div>
+        ${daysTodayFirst([...byDay.keys()].sort(), today).map((d) => `
+          <div class="section-title day-head" data-day="${d}">${esc(d === today ? 'Сегодня · ' + fmtDateFull(d) : fmtDateFull(d))}</div>
+          ${byDay.get(d).map((l) => lessonRowHtml(l, { next: l.id === nextId })).join('')}`).join('')}`;
+    }
+    box.innerHTML = listToolbar(m) + body;
+
+    bindListToolbar(box, {
       onPrev: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() - 1, 1)),
       onNext: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() + 1, 1)),
       onToday: () => {
@@ -155,30 +214,14 @@ async function calendarPage(root, mode) {
         cal.setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
       }
     });
-    if (inMonth.length === 0) {
-      box.innerHTML = listToolbar(m) + emptyState('В этом месяце занятий нет');
-      bindMonth();
-      return;
-    }
-    const byDay = new Map();
-    for (const l of inMonth) {
-      const d = String(l.starts_at).slice(0, 10);
-      if (!byDay.has(d)) byDay.set(d, []);
-      byDay.get(d).push(l);
-    }
-    const order = daysTodayFirst([...byDay.keys()].sort(), today);
-    box.innerHTML = listToolbar(m) + `
-      <div class="card-head">
-        <h3>Занятия месяца</h3>
-        <span class="badge">${inMonth.length} ${plural(inMonth.length, ['занятие', 'занятия', 'занятий'])}</span>
-      </div>
-      ${order.map((d) => `
-        <div class="section-title" data-day="${d}">${esc(d === today ? 'Сегодня · ' + fmtDateFull(d) : fmtDateFull(d))}</div>
-        ${byDay.get(d).map(lessonRowHtml).join('')}`).join('')}`;
-    box.querySelectorAll('[data-open]').forEach((el) => {
-      el.onclick = () => openLessonModal(Number(el.dataset.open), () => load());
+    bindRows(box);
+    box.querySelector('[data-act="upcoming"]')?.addEventListener('click', () => {
+      onlyUpcoming = !onlyUpcoming;
+      try { localStorage.setItem('triada.callist.upcoming', onlyUpcoming ? '1' : '0'); } catch (e) { /* приватный режим */ }
+      renderList();
     });
-    bindMonth();
+    box.querySelector('[data-act="print"]')?.addEventListener('click', () => window.print());
+    syncListOffsets(box);
     if (scrollToday) {
       scrollToday = false;
       scrollToToday(box);
@@ -211,9 +254,7 @@ async function calendarPage(root, mode) {
       </div>
       ${list.length === 0 ? emptyState('На этот день занятий нет') : list.map(lessonRowHtml).join('')}`;
 
-    box.querySelectorAll('[data-open]').forEach((el) => {
-      el.onclick = () => openLessonModal(Number(el.dataset.open), () => load());
-    });
+    bindRows(box);
     const addBtn = box.querySelector('[data-act="new-day"]');
     if (addBtn) addBtn.onclick = () => openLessonForm({ date: selectedDay, onSaved: () => load() });
   }

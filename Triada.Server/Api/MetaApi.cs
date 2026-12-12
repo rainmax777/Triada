@@ -4,6 +4,9 @@ namespace Triada.Api;
 
 public static class MetaApi
 {
+    // Тестовый стенд помечает себя в интерфейсе, чтобы его не путали с боевой установкой.
+    private static bool TestStand => Db.Env("TRIADA_TEST_STAND", "") is "1" or "true" or "yes";
+
     private static readonly string[] PublicSettings = { "school_name", "school_tagline", "phone", "site", "payment_details", "sbp_payment_url", "currency" };
 
     public static void Map(WebApplication app)
@@ -22,7 +25,7 @@ public static class MetaApi
             if (user is null)
             {
                 var publicLocations = c.Rows("SELECT * FROM locations WHERE active=1 ORDER BY name COLLATE ru");
-                return Api.Ok(new { school, today = Db.Today(), locations = publicLocations });
+                return Api.Ok(new { school, test_stand = TestStand, today = Db.Today(), locations = publicLocations });
             }
 
             var scopeArgs = new List<(string Name, object? Value)>();
@@ -86,6 +89,7 @@ public static class MetaApi
             {
                 school,
                 settings,
+                test_stand = TestStand,
                 today = Db.Today(),
                 now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm"),
                 directions,

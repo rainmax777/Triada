@@ -23,7 +23,7 @@ public static class OpsApi
         // /api/ops — выбранный кабинет, /api/me — своя учётная запись разработчика.
         // Свои уведомления можно отмечать и чистить; чужой кабинет остаётся только для чтения.
         MapNotifications(app, "/api/ops/notifications", user => user.Id, withCount: true, allowDeveloperWrite: false);
-        MapNotifications(app, "/api/me/notifications", user => user.RealId, withCount: false, allowDeveloperWrite: true);
+        MapNotifications(app, "/api/me/notifications", user => user.RealId, withCount: true, allowDeveloperWrite: true);
 
         // ---------- мониторинг сервера ----------
         app.MapGet("/api/ops/monitoring", (HttpContext ctx, Db db) =>

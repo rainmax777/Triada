@@ -1,19 +1,22 @@
 import { api } from './api.js';
 import { state } from './store.js';
 import {
-  esc, money, fmtDate, fmtTime, fmtDateTime, attendanceBadge, announcementCard, emptyState,
+  esc, money, fmtDate, fmtTime, fmtDateTime, announcementCard, emptyState,
   avatar, plural, methodBadge, bindActivate
 } from './ui.js';
 import { openLessonForm, openLessonModal, openGenerateModal } from './views-schedule.js';
 import { openMeLesson, openMeSubscription } from './views-me.js';
 import { openPaymentForm } from './views-admin.js';
 
-function stat(label, value, hint = '', cls = '') {
-  return `<div class="stat ${cls}">
+// Плитка-показатель. С href становится ссылкой: на неё видно, что можно нажать.
+function stat(label, value, hint = '', cls = '', href = '') {
+  const body = `
     <div class="label">${esc(label)}</div>
     <div class="value">${value}</div>
-    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
-  </div>`;
+    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}`;
+  if (!href) return `<div class="stat ${cls}">${body}</div>`;
+  return `<a class="stat stat-link ${cls}" href="${esc(href)}" title="${esc(label)}">${body}
+    <span class="stat-go" aria-hidden="true">→</span></a>`;
 }
 
 function lessonRow(l, onClick, extra = '') {
@@ -175,8 +178,14 @@ export async function AdminDashboard(root) {
 
 /* ================= преподаватель ================= */
 export async function TrainerDashboard(root) {
-  const [data, anns] = await Promise.all([api.get('/api/dashboard'), api.get('/api/announcements')]);
+  const [data, anns, unreadData] = await Promise.all([
+    api.get('/api/dashboard'),
+    api.get('/api/announcements'),
+    // счётчик уведомлений не должен ломать главную, если push-раздел недоступен
+    api.get('/api/me/notifications/count').catch(() => null)
+  ]);
   const s = data.stats;
+  const unread = Number(unreadData?.unread) || 0;
 
   root.innerHTML = `
     <div class="page-head">
@@ -185,11 +194,12 @@ export async function TrainerDashboard(root) {
       <div class="actions"><a class="btn" href="#/trainer-salary">Расчёт зарплаты</a></div>
     </div>
 
-    <div class="grid grid-4">
-      ${stat('Занятий сегодня', s.lessons_today, `На неделе: ${s.lessons_week}`)}
-      ${stat('Моих учеников', s.students, 'активных в группах')}
-      ${stat('Не отмечено', s.unmarked, 'прошедших занятий', s.unmarked ? 'bad' : 'good')}
-      ${stat('Начислено за месяц', money(s.accrued), `Выплачено: ${money(s.paid)}`, 'accent')}
+    <div class="grid grid-auto">
+      ${stat('Занятий сегодня', s.lessons_today, `На неделе: ${s.lessons_week}`, '', '#/calendar')}
+      ${stat('Моих учеников', s.students, 'активных в группах', '', '#/trainer-students')}
+      ${stat('Не отмечено', s.unmarked, s.unmarked ? 'прошедших занятий' : 'всё отмечено', s.unmarked ? 'bad' : 'good', '#/calendar')}
+      ${stat('Начислено за месяц', money(s.accrued), `Выплачено: ${money(s.paid)}`, 'accent', '#/trainer-salary')}
+      ${stat('Уведомления', unread, unread ? 'непрочитанных' : 'всё прочитано', unread ? 'bad' : 'good', '#/notifications')}
     </div>
 
     <div class="grid grid-2" style="margin-top:18px">

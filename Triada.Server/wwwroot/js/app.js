@@ -2,11 +2,21 @@ import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
 import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
 
-// Короткая дата для шапки на телефоне: 12.12
+// Короткая дата для шапки на телефоне: «сб, 12.12». День недели помогает не смотреть год.
+const DOW_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 function fmtDateShort(value) {
   const d = new Date(`${String(value).slice(0, 10)}T00:00`);
   if (isNaN(d)) return '';
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${DOW_SHORT[d.getDay()]}, ${day}.${month}`;
+}
+
+// Тестовый стенд виден сразу: метка в шапке и в заголовке вкладки.
+function applyTestStand() {
+  if (!state.meta?.test_stand) return;
+  document.body.classList.add('test-stand');
+  if (!document.title.startsWith('ТЕСТ')) document.title = 'ТЕСТ · ' + document.title;
 }
 import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
@@ -456,6 +466,7 @@ function renderShell() {
           <div class="title" id="page-title"></div>
           <div class="spacer"></div>
           ${['owner', 'admin', 'trainer'].includes(state.user.role) || isDeveloper() ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
+          ${state.meta?.test_stand ? '<span class="badge bad" id="test-badge" title="Тестовый стенд: данные не боевые">ТЕСТ</span>' : ''}
           <span class="badge" id="today-badge" title="${esc(fmtDateFull(todayISO()))}"><span class="date-full">${esc(fmtDateFull(todayISO()))}</span><span class="date-short">${esc(fmtDateShort(todayISO()))}</span></span>
           <button class="icon-btn" data-act="profile" type="button" aria-label="Профиль">${avatar(state.user.name, 26)}</button>
         </header>
@@ -944,10 +955,12 @@ async function boot() {
     if (!state.meta) {
       try { await loadMeta(); } catch { /* сервер недоступен */ }
     }
+    applyTestStand();
     renderLogin();
     return;
   }
   if (!state.meta) await loadMeta();
+  applyTestStand();
   if (state.user.mustChangePassword) {
     renderPasswordChange();
     return;

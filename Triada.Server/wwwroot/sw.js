@@ -97,7 +97,7 @@ self.addEventListener('push', (event) => {
     // значок на иконке приложения: сколько непрочитанных
     try {
       if (typeof self.navigator !== 'undefined' && self.navigator.setAppBadge) {
-        const res = await fetch('/api/ops/notifications/count', { credentials: 'include' });
+        const res = await fetch('/api/me/notifications/count', { credentials: 'include' });
         if (res.ok) {
           const d = await res.json();
           const count = Number(d.unread) || 0;
@@ -126,7 +126,7 @@ self.addEventListener('notificationclick', (event) => {
           body: JSON.stringify({ id: Number(data.id) })
         });
         if (self.navigator && self.navigator.setAppBadge) {
-          const res = await fetch('/api/ops/notifications/count', { credentials: 'include' });
+          const res = await fetch('/api/me/notifications/count', { credentials: 'include' });
           if (res.ok) {
             const d = await res.json();
             const count = Number(d.unread) || 0;

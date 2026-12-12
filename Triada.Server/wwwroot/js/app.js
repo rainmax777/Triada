@@ -819,7 +819,8 @@ async function syncPushSubscription() {
 async function refreshUnreadBadge() {
   if (typeof navigator.setAppBadge !== 'function') return;
   try {
-    const d = await api.get('/api/ops/notifications/count');
+    // своя учётная запись: раздел /api/ops закрыт от администратора и тренера
+    const d = await api.get('/api/me/notifications/count');
     const count = Number(d.unread) || 0;
     if (count > 0) await navigator.setAppBadge(count);
     else await navigator.clearAppBadge();

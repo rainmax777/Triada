@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-12T08:01:37Z",
-    "latest":  "1.1.48",
+    "generatedAt":  "2026-12-14T08:29:24Z",
+    "latest":  "1.1.49",
     "releases":  [
+                     {
+                         "version":  "1.1.49",
+                         "releasedAt":  "2026-12-14",
+                         "notes":  "Подтверждение посещений прошедших занятий учеником и родителем: кнопки «Был» и «Не был» в кабинете, напоминания о неподтверждённых занятиях, расхождения с отметкой преподавателя видны школе. Включение — галочкой в «Настройках школы».",
+                         "file":  "Triada-1.1.49.zip",
+                         "sizeBytes":  91706031,
+                         "sha256":  "064FFE940C787FA009EFE942736D156DD748B36BB6ACE56E782E0697A164B72B",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.49/Triada-1.1.49.zip"
+                     },
                      {
                          "version":  "1.1.48",
                          "releasedAt":  "2026-12-12",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91680468,
                          "sha256":  "235556444219D68D627AD93B0B83744410C3BE667411C084439C2571C5BB3EDF",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.45/Triada-1.1.45.zip"
-                     },
-                     {
-                         "version":  "1.1.44",
-                         "releasedAt":  "2026-12-11",
-                         "notes":  "Показ push по каждому устройству: квитанция несёт id подписки, сводка тихих часов тоже присылает квитанцию, квитанция старого service worker без устройства не помечает чужие устройства; service worker обновляется сразу",
-                         "file":  "Triada-1.1.44.zip",
-                         "sizeBytes":  91680918,
-                         "sha256":  "29BE24D3C5D790618CE52E29B6F3E56108669CE4DEE8726401D7F4A29C51DFAE",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.44/Triada-1.1.44.zip"
                      }
                  ]
 }

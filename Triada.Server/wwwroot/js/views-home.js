@@ -68,10 +68,10 @@ export async function OwnerDashboard(root) {
     </div>
 
     <div class="grid grid-4">
-      ${stat('Ученики', s.students, `${s.groups} групп · ${s.lessons_week} занятий на неделе`)}
-      ${stat('Доход за месяц', money(s.income_month), `Расходы: ${money(s.expenses_month)}`, 'accent')}
-      ${stat('Прибыль за месяц', money(s.profit_month), s.profit_month >= 0 ? 'Плюс' : 'Минус', s.profit_month >= 0 ? 'good' : 'bad')}
-      ${stat('Долги', money(s.debt_total), `${s.debtors_count} ${plural(s.debtors_count, ['ученик', 'ученика', 'учеников'])}`, 'bad')}
+      ${stat('Ученики', s.students, `${s.groups} групп · ${s.lessons_week} занятий на неделе`, '', '#/students')}
+      ${stat('Доход за месяц', money(s.income_month), `Расходы: ${money(s.expenses_month)}`, 'accent', '#/payments')}
+      ${stat('Прибыль за месяц', money(s.profit_month), s.profit_month >= 0 ? 'Плюс' : 'Минус', s.profit_month >= 0 ? 'good' : 'bad', '#/ops')}
+      ${stat('Долги', money(s.debt_total), `${s.debtors_count} ${plural(s.debtors_count, ['ученик', 'ученика', 'учеников'])}`, 'bad', '#/debtors')}
     </div>
 
     ${dashboardNotices(s)}

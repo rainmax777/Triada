@@ -504,6 +504,49 @@ function renderShell() {
   setupEdgeSwipe();
 }
 
+/* Быстрый свайп от левого края Safari и Chrome понимают как команду «назад» и
+   уводят со страницы раньше, чем страница заберёт жест. Пока палец лежит на полосе
+   у края, в истории стоит своя запись с тем же адресом: «назад» возвращает на неё,
+   адрес не меняется, а страница открывает меню вместо перехода. */
+let guardOn = false;    // своя запись в истории уже стоит
+let guardUrl = '';      // адрес, с которым она сделана
+let guardTimer = 0;     // убрать запись, если «назад» не случился
+let ignorePop = false;  // убираем свою запись сами
+
+function armGuard() {
+  if (guardOn) return;
+  guardUrl = location.href;
+  history.pushState({ edgeMenu: 1 }, '', guardUrl);
+  guardOn = true;
+  clearTimeout(guardTimer);
+  guardTimer = setTimeout(dropGuard, 8000); // запись не держим дольше нужного
+}
+
+function dropGuard() {
+  clearTimeout(guardTimer);
+  guardTimer = 0;
+  if (!guardOn) return;
+  guardOn = false;
+  if (location.href !== guardUrl) return; // страница уже ушла вперёд: запись не трогаем
+  ignorePop = true;
+  history.back(); // адрес тот же, поэтому экран не меняется
+}
+
+function scheduleGuardDrop() {
+  if (!guardOn) return;
+  clearTimeout(guardTimer);
+  guardTimer = setTimeout(dropGuard, 300);
+}
+
+window.addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  clearTimeout(guardTimer);
+  guardTimer = 0;
+  if (!guardOn) return;
+  guardOn = false;
+  setSidebarOpen(true); // «назад» от края открывает меню
+});
+
 /* Свайп от левого края открывает меню на телефоне, свайп по меню — закрывает.
    Меню идёт за пальцем; горизонтальный жест гасит прокрутку и возврат браузера. */
 function setupEdgeSwipe() {
@@ -515,6 +558,7 @@ function setupEdgeSwipe() {
   // Полоса у края экрана задана в CSS переменной --edge: число живёт в одном месте.
   const edgeWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--edge')) || 28;
   const START = 6;   // сдвиг, после которого ясно направление жеста
+  const CLAIM = 2;   // сдвиг вправо, после которого жест наш
   let width = 280;   // ширина меню
   let startX = 0;
   let startY = 0;
@@ -555,6 +599,7 @@ function setupEdgeSwipe() {
     } else if (touch.clientX > edgeWidth()) {
       return; // жест начался не у края экрана
     }
+    if (!closing) armGuard(); // страховка: быстрый свайп браузер считает «назад»
     startX = touch.clientX;
     startY = touch.clientY;
     touchId = touch.identifier;
@@ -570,9 +615,11 @@ function setupEdgeSwipe() {
     const dx = touch.clientX - startX;
     const dy = touch.clientY - startY;
     if (!decided) {
-      if (Math.abs(dx) < START && Math.abs(dy) < START) return;
-      if (Math.abs(dy) >= Math.abs(dx)) { tracking = false; clear(); return; } // это прокрутка
-      decided = true;
+      // свайп вправо от края забираем сразу: иначе быстрый жест браузер считает «назад»
+      if (!closing && dx >= CLAIM && dx > Math.abs(dy)) decided = true;
+      else if (Math.abs(dx) < START && Math.abs(dy) < START) return;
+      else if (Math.abs(dy) >= Math.abs(dx)) { tracking = false; clear(); scheduleGuardDrop(); return; } // это прокрутка
+      else decided = true;
     }
     // горизонтальный жест наш: гасим прокрутку и переход назад браузером
     if (event.cancelable) event.preventDefault();
@@ -588,6 +635,8 @@ function setupEdgeSwipe() {
     const open = cancelled || !decided ? closing : progressOf(touch.clientX) >= 0.5;
     clear();
     setSidebarOpen(open);
+    // При отмене жест забрал браузер: запись истории нужна, «назад» ещё придёт.
+    if (!cancelled) scheduleGuardDrop();
   };
 
   document.addEventListener('touchend', (event) => finish(event, false), { passive: true });

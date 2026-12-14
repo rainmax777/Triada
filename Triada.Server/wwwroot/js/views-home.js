@@ -261,9 +261,6 @@ export async function MeHome(root) {
           <div class="small muted">Нажмите на занятие, чтобы открыть его и подтвердить посещение</div>`
             : '<div class="muted">Пока нет запланированных занятий</div>'}
           <div class="small muted" style="margin-top:10px">Посещений в этом месяце: <b style="color:var(--text)">${ch.attended_month}</b>${ch.missed_month ? `, пропусков: ${ch.missed_month}` : ''}</div>
-          ${Number(ch.confirm_due) > 0 ? `<div class="notice" style="margin-top:10px;padding:7px 10px">
-            Не подтверждено посещений прошедших занятий: <b>${Number(ch.confirm_due)}</b>.
-            <a href="#/me-schedule" style="text-decoration:underline;margin-left:6px">Отметить</a></div>` : ''}
         </div>
         <div>
           <div class="section-title" style="margin-top:0">Абонемент</div>
@@ -304,6 +301,7 @@ export async function MeHome(root) {
     ${dueTotal > 0 ? `<div class="notice" style="margin-bottom:16px">
       Подтвердите посещение прошедших занятий: <b>${dueTotal}</b>.
       <a href="#/me-schedule" style="text-decoration:underline;margin-left:6px">Открыть расписание</a>
+      ${children.length > 1 ? `<div class="small" style="margin-top:4px">${children.filter((ch) => Number(ch.confirm_due) > 0).map((ch) => `${esc(ch.full_name)} — ${Number(ch.confirm_due)}`).join(' · ')}</div>` : ''}
       <div class="small muted" style="margin-top:4px">Отметьте «Был» или «Не был» в занятии — школа увидит ваш ответ.</div>
     </div>` : ''}
 

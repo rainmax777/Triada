@@ -430,13 +430,13 @@ async function renderNotifications(body) {
   };
 }
 
-/* Личные уведомления разработчика: своя учётная запись, а не выбранный кабинет. */
+/* Личные уведомления: своя учётная запись. Разработчик видит их отдельно от выбранного кабинета. */
 export function openMyNotifications() {
   const m = openModal({
     title: 'Мои уведомления',
     wide: true,
     content: `
-      <p class="small muted">Здесь push-уведомления вашей учётной записи. Они не зависят от кабинета, который вы смотрите.</p>
+      <p class="small muted">Здесь ваши уведомления: оплаты, отмены занятий, напоминания и сообщения школы.</p>
       <div id="my-notify-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"></div>
       <div id="my-notify-box"><div class="empty">Загрузка уведомлений…</div></div>`,
     footer: '<button class="btn" data-act="close" type="button">Закрыть</button>'

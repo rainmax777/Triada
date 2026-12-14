@@ -448,11 +448,10 @@ function renderShell() {
             ${avatar(state.user.name)}
             <div><div class="nm">${esc(state.user.name)}</div><div class="rl">${esc(dev ? `Разработчик · ${roleLabel(state.user.role)}` : roleLabel(state.user.role))}</div></div>
           </div>
+          <button class="btn btn-sm btn-block" data-act="my-notifications" type="button">Мои уведомления</button>
           ${dev
-            ? '<button class="btn btn-sm btn-block" data-act="my-notifications" type="button">Мои уведомления</button>'
-              + '<button class="btn btn-sm btn-block" data-act="bug" data-bug-title="Сообщения об ошибках" data-bug-manage="1" type="button" style="margin-top:6px">Сообщения об ошибках</button>'
-            : '<button class="btn btn-sm btn-block" data-act="help" type="button">Инструкция</button>'
-              + bugButton}
+            ? '<button class="btn btn-sm btn-block" data-act="bug" data-bug-title="Сообщения об ошибках" data-bug-manage="1" type="button" style="margin-top:6px">Сообщения об ошибках</button>'
+            : bugButton}
           <button class="btn btn-sm btn-block" data-act="profile" type="button" style="margin-top:6px">Пароль и профиль</button>
           <button class="btn btn-sm btn-block" data-act="install" type="button" style="margin-top:6px" hidden>Установить приложение</button>
           <button class="btn btn-ghost btn-sm btn-block" data-act="logout" type="button" style="margin-top:6px">Выйти</button>
@@ -487,7 +486,6 @@ function renderShell() {
   document.querySelectorAll('[data-act="bug"]').forEach((b) => b.addEventListener('click', () => openBugReport({
     title: b.dataset.bugTitle, manage: b.dataset.bugManage === '1'
   })));
-  document.querySelectorAll('[data-act="help"]').forEach((b) => b.addEventListener('click', openHelp));
   document.querySelectorAll('[data-act="my-notifications"]').forEach((b) => b.addEventListener('click', openMyNotifications));
   document.querySelectorAll('[data-act="logout"]').forEach((b) => b.addEventListener('click', logout));
   document.getElementById('view-role')?.addEventListener('change', (e) => {
@@ -621,7 +619,7 @@ function closeSidebar() {
 function openHelp() {
   const role = state.user?.role || 'student';
   const common = `
-    <p class="small muted">Кнопка «Инструкция» всегда доступна внизу слева. Если что-то не получается — нажмите «Сообщить об ошибке».</p>`;
+    <p class="small muted">Кнопка «Инструкция» есть в разделе «Пароль и профиль». Если что-то не получается — нажмите «Сообщить об ошибке».</p>`;
   const sections = {
     owner: [
       ['Панель', 'Показывает занятия на сегодня, доход и расходы за месяц, долги, новые заявки и неотмеченные посещения. Начинайте день с неё.'],
@@ -703,7 +701,9 @@ async function openProfile() {
         ${field({ name: 'current', label: 'Текущий пароль', type: 'password', required: true })}
         ${field({ name: 'next', label: 'Новый пароль', type: 'password', required: true })}
       </div>
-      <button class="btn" data-act="change-password" type="button">Сменить пароль</button>`
+      <button class="btn" data-act="change-password" type="button">Сменить пароль</button>
+      <div class="section-title">Помощь</div>
+      <button class="btn" data-act="open-help" type="button">Инструкция</button>`
   });
   const root = m.root;
   root.querySelector('[data-act="save-contacts"]').onclick = async () => {
@@ -723,6 +723,10 @@ async function openProfile() {
       toast('Пароль изменён', 'good');
       m.close();
     } catch (e) { toast(e.message, 'bad'); }
+  };
+  root.querySelector('[data-act="open-help"]').onclick = () => {
+    m.close();
+    openHelp();
   };
   mountPushSettings(root.querySelector('#push-settings'));
 }

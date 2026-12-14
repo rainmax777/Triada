@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-14T08:29:24Z",
-    "latest":  "1.1.49",
+    "generatedAt":  "2026-12-14T09:07:55Z",
+    "latest":  "1.1.50",
     "releases":  [
+                     {
+                         "version":  "1.1.50",
+                         "releasedAt":  "2026-12-14",
+                         "notes":  "Быстрый свайп от левого края открывает меню, а не уводит назад.",
+                         "file":  "Triada-1.1.50.zip",
+                         "sizeBytes":  91708217,
+                         "sha256":  "804D8541BA76C890A6F9710661AF7CC92581F7EEE7FD8CCB3F68408E04419AD5",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.50/Triada-1.1.50.zip"
+                     },
                      {
                          "version":  "1.1.49",
                          "releasedAt":  "2026-12-14",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91684541,
                          "sha256":  "EE0648E7DFC5E40D0035CB886F00B79F17EDF5DA5FBF9A3B8CAA550BBFE0FD41",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.46/Triada-1.1.46.zip"
-                     },
-                     {
-                         "version":  "1.1.45",
-                         "releasedAt":  "2026-12-11",
-                         "notes":  "В профиле разработчика одна кнопка «Сообщения об ошибках»: отправка обращения и свои сообщения в одном окне",
-                         "file":  "Triada-1.1.45.zip",
-                         "sizeBytes":  91680468,
-                         "sha256":  "235556444219D68D627AD93B0B83744410C3BE667411C084439C2571C5BB3EDF",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.45/Triada-1.1.45.zip"
                      }
                  ]
 }

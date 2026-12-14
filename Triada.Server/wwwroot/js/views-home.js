@@ -19,6 +19,12 @@ function stat(label, value, hint = '', cls = '', href = '') {
     <span class="stat-go" aria-hidden="true">→</span></a>`;
 }
 
+// Плашка-ссылка: вся плашка открывает раздел, а не только подчёркнутый текст.
+function noticeLink(href, body, cls = '') {
+  return `<a class="notice notice-link ${cls}" href="${esc(href)}">
+    <span>${body}</span><span class="notice-go" aria-hidden="true">→</span></a>`;
+}
+
 function lessonRow(l, onClick, extra = '') {
   return `<div class="lesson-row" data-lesson="${l.id}">
     <div class="lesson-time">${esc(fmtTime(l.starts_at))}<small>${esc(fmtDate(l.starts_at))}</small></div>
@@ -62,10 +68,8 @@ export async function OwnerDashboard(root) {
       ${stat('Долги', money(s.debt_total), `${s.debtors_count} ${plural(s.debtors_count, ['ученик', 'ученика', 'учеников'])}`, 'bad')}
     </div>
 
-    ${s.requests_new > 0 ? `<div class="notice" style="margin-top:16px">Новых заявок на оплату: <b>${s.requests_new}</b>.
-      <a href="#/requests" style="text-decoration:underline">Перейти к заявкам</a></div>` : ''}
-    ${s.unmarked > 0 ? `<div class="notice bad">Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>.
-      <a href="#/calendar" style="text-decoration:underline">Открыть расписание</a></div>` : ''}
+    ${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`, '') : ''}
+    ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}
 
     <div class="grid grid-2" style="margin-top:18px">
       <div class="card">
@@ -150,10 +154,8 @@ export async function AdminDashboard(root) {
       ${stat('Без отметок', s.unmarked, 'прошедших занятий', s.unmarked > 0 ? 'bad' : 'good')}
     </div>
 
-    ${s.requests_new > 0 ? `<div class="notice" style="margin-top:16px">Новых заявок на оплату: <b>${s.requests_new}</b>.
-      <a href="#/requests" style="text-decoration:underline">Перейти к заявкам</a></div>` : ''}
-    ${s.unmarked > 0 ? `<div class="notice bad">Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>.
-      <a href="#/calendar" style="text-decoration:underline">Открыть расписание</a></div>` : ''}
+    ${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`, '') : ''}
+    ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}
 
     <div class="grid grid-2" style="margin-top:18px">
       <div class="card">

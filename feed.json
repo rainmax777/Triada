@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-14T14:25:48Z",
-    "latest":  "1.1.52",
+    "generatedAt":  "2026-12-14T14:30:56Z",
+    "latest":  "1.1.53",
     "releases":  [
+                     {
+                         "version":  "1.1.53",
+                         "releasedAt":  "2026-12-14",
+                         "notes":  "Плашки-ссылки на главной владельца и администратора: общий код на две панели, один стиль подсветки при наведении.",
+                         "file":  "Triada-1.1.53.zip",
+                         "sizeBytes":  91708812,
+                         "sha256":  "4158B64F7AB4088FF222C7F64684E0A50962DA420F746E55271A59D05E4D75D7",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.53/Triada-1.1.53.zip"
+                     },
                      {
                          "version":  "1.1.52",
                          "releasedAt":  "2026-12-14",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91706031,
                          "sha256":  "064FFE940C787FA009EFE942736D156DD748B36BB6ACE56E782E0697A164B72B",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.49/Triada-1.1.49.zip"
-                     },
-                     {
-                         "version":  "1.1.48",
-                         "releasedAt":  "2026-12-12",
-                         "notes":  "Плитки преподавателя открывают разделы, добавлена плитка уведомлений. Счётчик непрочитанных теперь работает у любого сотрудника. Список расписания: липкие заголовки дней, ближайшее занятие, «Только будущие», печать без меню. Тестовый стенд помечен «ТЕСТ».",
-                         "file":  "Triada-1.1.48.zip",
-                         "sizeBytes":  91700333,
-                         "sha256":  "CB0211A7A5D6B061BA4E859EA39A97DBB8C7B9F4B594DABDD335C13B59656519",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.48/Triada-1.1.48.zip"
                      }
                  ]
 }

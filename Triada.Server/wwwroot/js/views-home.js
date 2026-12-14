@@ -19,10 +19,16 @@ function stat(label, value, hint = '', cls = '', href = '') {
     <span class="stat-go" aria-hidden="true">→</span></a>`;
 }
 
-// Плашка-ссылка: вся плашка открывает раздел, а не только подчёркнутый текст.
+// Плашка-ссылка: вся плашка открывает раздел. cls приглушает цвет, например 'bad'.
 function noticeLink(href, body, cls = '') {
-  return `<a class="notice notice-link ${cls}" href="${esc(href)}">
-    <span>${body}</span><span class="notice-go" aria-hidden="true">→</span></a>`;
+  return `<a class="notice notice-link ${cls}" href="${esc(href)}">${body}
+    <span class="notice-go" aria-hidden="true">→</span></a>`;
+}
+
+// Плашки на главной владельца и администратора.
+function dashboardNotices(s) {
+  return `${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`) : ''}
+    ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}`;
 }
 
 function lessonRow(l, onClick, extra = '') {
@@ -68,8 +74,7 @@ export async function OwnerDashboard(root) {
       ${stat('Долги', money(s.debt_total), `${s.debtors_count} ${plural(s.debtors_count, ['ученик', 'ученика', 'учеников'])}`, 'bad')}
     </div>
 
-    ${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`, '') : ''}
-    ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}
+    ${dashboardNotices(s)}
 
     <div class="grid grid-2" style="margin-top:18px">
       <div class="card">
@@ -154,8 +159,7 @@ export async function AdminDashboard(root) {
       ${stat('Без отметок', s.unmarked, 'прошедших занятий', s.unmarked > 0 ? 'bad' : 'good')}
     </div>
 
-    ${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`, '') : ''}
-    ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}
+    ${dashboardNotices(s)}
 
     <div class="grid grid-2" style="margin-top:18px">
       <div class="card">

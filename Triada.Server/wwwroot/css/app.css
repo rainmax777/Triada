@@ -394,12 +394,11 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 /* плашка-ссылка: нажатие в любом месте открывает раздел */
 .notice-link {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  text-decoration: none; color: inherit; transition: border-color .15s, filter .15s;
+  text-decoration: none; color: inherit;
 }
-.notice-link:hover { border-color: rgba(255, 196, 75, .6); filter: brightness(1.08); }
-.notice-link.bad:hover { border-color: rgba(255, 93, 93, .6); }
+.notice-link:hover { border-color: currentColor; }
 .notice-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.notice-link .notice-go { font-size: 16px; line-height: 1; opacity: .75; }
+.notice-link .notice-go { line-height: 1; opacity: .7; }
 .notice.good { border-color: rgba(70, 209, 139, .35); background: rgba(70, 209, 139, .07); color: #a5edc7; }
 .announce { border-left: 3px solid var(--accent); padding: 2px 0 2px 14px; margin-bottom: 16px; }
 .announce h4 { font-size: 14px; margin-bottom: 4px; }

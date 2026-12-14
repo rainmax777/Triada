@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-14T14:30:56Z",
-    "latest":  "1.1.53",
+    "generatedAt":  "2026-12-14T15:07:31Z",
+    "latest":  "1.1.54",
     "releases":  [
+                     {
+                         "version":  "1.1.54",
+                         "releasedAt":  "2026-12-14",
+                         "notes":  "",
+                         "file":  "Triada-1.1.54.zip",
+                         "sizeBytes":  91708906,
+                         "sha256":  "9D527C9DA9BB6E4C923C8D170298C91D4EC1ECDDBA08374725A36F677992F49A",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.54/Triada-1.1.54.zip"
+                     },
                      {
                          "version":  "1.1.53",
                          "releasedAt":  "2026-12-14",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91708217,
                          "sha256":  "804D8541BA76C890A6F9710661AF7CC92581F7EEE7FD8CCB3F68408E04419AD5",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.50/Triada-1.1.50.zip"
-                     },
-                     {
-                         "version":  "1.1.49",
-                         "releasedAt":  "2026-12-14",
-                         "notes":  "Подтверждение посещений прошедших занятий учеником и родителем: кнопки «Был» и «Не был» в кабинете, напоминания о неподтверждённых занятиях, расхождения с отметкой преподавателя видны школе. Включение — галочкой в «Настройках школы».",
-                         "file":  "Triada-1.1.49.zip",
-                         "sizeBytes":  91706031,
-                         "sha256":  "064FFE940C787FA009EFE942736D156DD748B36BB6ACE56E782E0697A164B72B",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.49/Triada-1.1.49.zip"
                      }
                  ]
 }

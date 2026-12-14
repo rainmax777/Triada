@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-14T13:59:50Z",
-    "latest":  "1.1.51",
+    "generatedAt":  "2026-12-14T14:25:48Z",
+    "latest":  "1.1.52",
     "releases":  [
+                     {
+                         "version":  "1.1.52",
+                         "releasedAt":  "2026-12-14",
+                         "notes":  "Плашки о новых заявках и неотмеченных занятиях у владельца и администратора открывают раздел нажатием в любом месте.",
+                         "file":  "Triada-1.1.52.zip",
+                         "sizeBytes":  91708853,
+                         "sha256":  "411078DDA13B78A6CBFD2B2A4E50E337F9DA1F1E89C6B4EA798F60AB032B5852",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.52/Triada-1.1.52.zip"
+                     },
                      {
                          "version":  "1.1.51",
                          "releasedAt":  "2026-12-14",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91700333,
                          "sha256":  "CB0211A7A5D6B061BA4E859EA39A97DBB8C7B9F4B594DABDD335C13B59656519",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.48/Triada-1.1.48.zip"
-                     },
-                     {
-                         "version":  "1.1.47",
-                         "releasedAt":  "2026-12-11",
-                         "notes":  "Свайп меню: полоса у края 28px гасит возврат браузера, меню открывается и закрывается одним классом .open, перенаправление нажатий убрано.",
-                         "file":  "Triada-1.1.47.zip",
-                         "sizeBytes":  91684586,
-                         "sha256":  "B11D378DFA221D1F60D2310DF0F12985DBB0BB0AD503FFD71C3569DD9E4E1355",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.47/Triada-1.1.47.zip"
                      }
                  ]
 }

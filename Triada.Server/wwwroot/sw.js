@@ -1,6 +1,6 @@
 /* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера,
    push-уведомления о важных событиях. */
-const CACHE = 'triada-v6';
+const CACHE = 'triada-v10';
 const SHELL = [
   '/',
   '/index.html',

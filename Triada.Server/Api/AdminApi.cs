@@ -17,6 +17,7 @@ public static class AdminApi
         ["payment_details"] = "Перевод по СБП: +7 (977) 930-30-06 (получатель — школа ТриадА). В комментарии укажите фамилию ученика и период абонемента.",
         ["sbp_payment_url"] = "https://qr.nspk.ru/AS1A000FPGGBTSVS84VRQ60HL0EB9DHJ?type=01&bank=100000000111&crc=5547",
         ["subscription_warning_days"] = "7",
+        ["attendance_confirm_enabled"] = "1",
         ["absent_deducts_lesson"] = "0",
         ["force_password_change"] = "1",
         ["auto_discount_enabled"] = "1",
@@ -96,7 +97,10 @@ public static class AdminApi
                    (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='will') AS rsvp_will,
                    (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='late') AS rsvp_late,
                    (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='no') AS rsvp_no,
-                   (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='sick') AS rsvp_sick
+                                      (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='sick') AS rsvp_sick,
+                   (SELECT COUNT(*) FROM attendance_confirm cc
+                      JOIN attendance a2 ON a2.lesson_id=cc.lesson_id AND a2.student_id=cc.student_id
+                    WHERE cc.lesson_id=l.id AND cc.status='no' AND a2.status IN ('present','late')) AS confirm_mismatch
             FROM lessons l LEFT JOIN groups g ON g.id=l.group_id
             LEFT JOIN directions d ON d.id=g.direction_id
             LEFT JOIN users u ON u.id=l.trainer_id LEFT JOIN locations loc ON loc.id=l.location_id

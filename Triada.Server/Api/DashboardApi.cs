@@ -280,6 +280,16 @@ public static class DashboardApi
             ["debt"] = Math.Round(subDebt + invDebt, 2),
             ["attended_month"] = attended,
             ["missed_month"] = missed,
+            // прошедшие занятия без подтверждения ученика: за последние 14 дней
+            ["confirm_due"] = !Notify.ConfirmEnabled(c) ? 0 : c.Long("""
+                SELECT COUNT(*) FROM lessons l
+                  JOIN enrollments e ON e.group_id=l.group_id AND e.active=1 AND e.student_id=@s
+                WHERE l.status<>'cancelled' AND l.starts_at < @now
+                  AND substr(l.starts_at,1,10) >= @from
+                  AND NOT EXISTS (SELECT 1 FROM attendance_confirm ac
+                                  WHERE ac.lesson_id=l.id AND ac.student_id=@s)
+                """, ("@s", studentId), ("@now", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")),
+                ("@from", DateTime.Today.AddDays(-14).ToString("yyyy-MM-dd"))),
             ["groups"] = groups
         };
     }

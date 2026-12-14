@@ -431,6 +431,7 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 /* ---------- attendance ---------- */
 .att-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(255, 255, 255, .06); flex-wrap: wrap; }
 .att-row:last-child { border-bottom: 0; }
+.att-row.conflict { background: rgba(255, 93, 93, .06); box-shadow: inset 3px 0 0 rgba(255, 93, 93, .6); padding-left: 8px; border-radius: 4px; }
 .att-name { flex: 1; min-width: 150px; font-size: 14px; }
 .att-name small { display: block; font-size: 11px; }
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 9px; overflow: hidden; }

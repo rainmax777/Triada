@@ -39,7 +39,10 @@ public static class TrainerApi
                        (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='will') AS rsvp_will,
                        (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='late') AS rsvp_late,
                        (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='no') AS rsvp_no,
-                       (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='sick') AS rsvp_sick
+                       (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='sick') AS rsvp_sick,
+                       (SELECT COUNT(*) FROM attendance_confirm cc
+                          JOIN attendance a2 ON a2.lesson_id=cc.lesson_id AND a2.student_id=cc.student_id
+                        WHERE cc.lesson_id=l.id AND cc.status='no' AND a2.status IN ('present','late')) AS confirm_mismatch
                 FROM lessons l LEFT JOIN groups g ON g.id=l.group_id
                 LEFT JOIN directions d ON d.id=g.direction_id
                 LEFT JOIN locations loc ON loc.id=l.location_id
@@ -78,6 +81,7 @@ public static class TrainerApi
             var students = c.Rows("""
                 SELECT u.id, u.full_name, u.phone, a.status AS attendance, a.comment AS attendance_comment,
                        r.status AS rsvp_status, r.comment AS rsvp_comment,
+                       cc.status AS confirm_status, cc.comment AS confirm_comment,
                        (SELECT s.id FROM subscriptions s WHERE s.student_id=u.id AND s.status IN ('active','frozen')
                           ORDER BY s.ends_on DESC LIMIT 1) AS subscription_id,
                        (SELECT s.ends_on FROM subscriptions s WHERE s.student_id=u.id AND s.status IN ('active','frozen')
@@ -93,9 +97,11 @@ public static class TrainerApi
                 FROM enrollments e JOIN users u ON u.id=e.student_id
                 LEFT JOIN attendance a ON a.lesson_id=@id AND a.student_id=u.id
                 LEFT JOIN lesson_rsvp r ON r.lesson_id=@id AND r.student_id=u.id
+                LEFT JOIN attendance_confirm cc ON cc.lesson_id=@id AND cc.student_id=u.id
                 WHERE e.group_id=@g AND e.active=1
                 UNION
-                SELECT u.id, u.full_name, u.phone, a.status, a.comment, NULL, NULL, a.subscription_id, NULL, NULL, NULL, 0, NULL
+                SELECT u.id, u.full_name, u.phone, a.status, a.comment, NULL, NULL, NULL, NULL,
+                       a.subscription_id, NULL, NULL, NULL, 0, NULL
                 FROM attendance a JOIN users u ON u.id=a.student_id
                 WHERE a.lesson_id=@id AND u.id NOT IN (
                     SELECT student_id FROM enrollments WHERE group_id=@g AND active=1)

@@ -8,6 +8,17 @@ import {
 
 const CHILD_KEY = 'triada.child';
 const RSVP_LABELS = { will: 'Буду', no: 'Не буду', late: 'Возможно опоздаю', sick: 'Болею' };
+const CONFIRM_LABELS = { yes: 'Был', no: 'Не был' };
+
+// Школа может выключить подтверждение посещений в своих настройках.
+const confirmEnabled = () => String(setting('attendance_confirm_enabled', '1')) !== '0';
+
+// Метка подтверждения прошедшего занятия для списков: видно, что можно отметить.
+function confirmBadge(l) {
+  if (!confirmEnabled() || l.status === 'cancelled' || new Date(l.starts_at) > new Date()) return '';
+  if (l.confirm_status) return `<span class="badge good">${l.confirm_status === 'yes' ? 'был' : 'не был'}</span>`;
+  return '<span class="badge warn">подтвердите посещение</span>';
+}
 const DEFAULT_SBP_PAYMENT_URL = 'https://qr.nspk.ru/AS1A000FPGGBTSVS84VRQ60HL0EB9DHJ?type=01&bank=100000000111&crc=5547';
 
 // Ссылка на оплату по СБП задаётся владельцем в «Настройках школы».
@@ -63,6 +74,7 @@ export async function openMeLesson(lesson, studentId, onSaved) {
 
 function showLessonModal(l, studentId, onSaved) {
   const upcoming = l.status !== 'cancelled' && new Date(l.starts_at) > new Date();
+  const canConfirm = !upcoming && l.status !== 'cancelled' && confirmEnabled();
   const count = Number(l.rsvp_count) || 0;
   const m = openModal({
     title: l.group_name,
@@ -78,14 +90,53 @@ function showLessonModal(l, studentId, onSaved) {
       <div class="kv"><span class="k">Посещение</span><span>${attendanceBadge(l.attendance)}</span></div>
       <div class="kv"><span class="k">Занятие оплачено</span><span>${Number(l.paid) ? '<span class="badge good">Да</span>' : '<span class="badge warn">Нет</span>'}</span></div>
       ${l.attendance_comment ? `<div class="kv"><span class="k">Комментарий преподавателя</span><span>${esc(l.attendance_comment)}</span></div>` : ''}
-      ${upcoming ? `
+      ${canConfirm ? `
         <div class="section-title">Подтверждение посещения</div>
-        <div class="chips" id="rsvp-chips">
+        <div class="chips">
+          ${Object.entries(CONFIRM_LABELS).map(([value, label]) => `<button class="chip ${l.confirm_status === value ? 'active' : ''}" data-confirm="${value}" type="button">${esc(label)}</button>`).join('')}
+        </div>
+        ${field({ name: 'confirm_comment', label: 'Комментарий', type: 'textarea', rows: 2, value: l.confirm_comment || '', placeholder: 'Например: был на занятии, отметку прошу проверить' })}
+        <button class="btn btn-primary btn-block" data-act="save-confirm" type="button">Отправить подтверждение</button>
+        <div class="form-hint">${l.confirm_status
+          ? `Ваше подтверждение: ${esc(CONFIRM_LABELS[l.confirm_status] || l.confirm_status)}${l.confirm_at ? ' · ' + esc(fmtDate(String(l.confirm_at).slice(0, 10))) : ''}. Можно изменить.`
+          : 'Отметьте, были ли вы на занятии. Школа увидит подтверждение, отметка преподавателя не изменится.'}</div>` : ''}
+      ${upcoming ? `
+        <div class="section-title">Подтверждение участия</div>
+        <div class="chips">
           ${Object.entries(RSVP_LABELS).map(([value, label]) => `<button class="chip ${l.rsvp_status === value ? 'active' : ''}" data-rsvp="${value}" type="button">${esc(label)}</button>`).join('')}
         </div>
         ${field({ name: 'rsvp_comment', label: 'Комментарий', type: 'textarea', rows: 2, value: l.rsvp_comment || '', placeholder: 'Например: приду позже или буду с формы' })}
         <button class="btn btn-primary btn-block" data-act="save-rsvp" type="button">Сохранить подтверждение</button>` : ''}`
   });
+
+  if (canConfirm) {
+    let confirmChosen = l.confirm_status || '';
+    const confirmChips = m.root.querySelectorAll('[data-confirm]');
+    confirmChips.forEach((button) => {
+      button.onclick = () => {
+        confirmChosen = button.dataset.confirm;
+        confirmChips.forEach((other) => other.classList.toggle('active', other === button));
+      };
+    });
+    const saveConfirm = m.root.querySelector('[data-act="save-confirm"]');
+    saveConfirm.onclick = async () => {
+      if (!confirmChosen) return toast('Выберите вариант', 'bad');
+      const comment = m.root.querySelector('textarea[name="confirm_comment"]').value;
+      saveConfirm.disabled = true;
+      saveConfirm.textContent = 'Сохраняем…';
+      try {
+        await api.post(`/api/me/lessons/${l.id}/attendance-confirm`, { studentId, status: confirmChosen, comment });
+        toast('Подтверждение отправлено', 'good');
+        m.close();
+        if (onSaved) onSaved();
+      } catch (e) {
+        toast(e.message, 'bad');
+        saveConfirm.disabled = false;
+        saveConfirm.textContent = 'Отправить подтверждение';
+      }
+    };
+    return;
+  }
 
   if (!upcoming) return;
 
@@ -179,6 +230,7 @@ export async function MeSchedulePage(root) {
               : new Date(l.starts_at) > new Date()
                 ? (Number(l.paid) ? '<span class="badge good">Оплачено</span>' : '<span class="badge warn">Оплата нужна</span>')
                 : attendanceBadge(l.attendance)}
+            ${confirmBadge(l)}
             <span class="badge info">Записались: ${Number(l.rsvp_count) || 0}</span>
             ${l.rsvp_status ? `<span class="badge">${esc(RSVP_LABELS[l.rsvp_status] || l.rsvp_status)}</span>` : ''}
             ${l.notice ? '<span class="badge warn">Комментарий школы</span>' : ''}
@@ -225,6 +277,7 @@ export async function MeSchedulePage(root) {
                 : new Date(l.starts_at) > new Date()
                   ? (Number(l.paid) ? '<span class="badge good">Оплачено</span>' : '<span class="badge warn">Оплата нужна</span>')
                   : attendanceBadge(l.attendance)}
+              ${confirmBadge(l)}
               <span class="badge info">Записались: ${Number(l.rsvp_count) || 0}</span>
             </div>
           </div>`).join('')}`;

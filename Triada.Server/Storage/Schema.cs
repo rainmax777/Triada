@@ -175,6 +175,16 @@ CREATE TABLE IF NOT EXISTS lesson_rsvp (
 );
 CREATE INDEX IF NOT EXISTS ix_lesson_rsvp_lesson ON lesson_rsvp(lesson_id);
 
+-- подтверждение посещения прошедшего занятия учеником или родителем
+CREATE TABLE IF NOT EXISTS attendance_confirm (
+  lesson_id  INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status     TEXT NOT NULL DEFAULT 'yes', -- yes = был, no = не был
+  comment    TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',    -- кто и когда — в журнале действий
+  PRIMARY KEY (lesson_id, student_id)
+);
+
 CREATE TABLE IF NOT EXISTS tariffs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   name          TEXT NOT NULL,
@@ -581,6 +591,10 @@ CREATE TABLE IF NOT EXISTS import_log (
             DELETE FROM lesson_rsvp
             WHERE lesson_id IN (SELECT id FROM lessons WHERE datetime(starts_at) < datetime('now','-1 month'))
             """);
+        c.Exec("""
+            DELETE FROM attendance_confirm
+            WHERE lesson_id IN (SELECT id FROM lessons WHERE datetime(starts_at) < datetime('now','-1 month'))
+            """);
 
         // разовые посещения без абонемента раньше были только «виртуальным» долгом —
         // превращаем их в счета, чтобы долг можно было закрыть оплатой (однократно)
@@ -642,6 +656,7 @@ CREATE TABLE IF NOT EXISTS import_log (
             ("currency", "₽"),
             ("absent_deducts_lesson", "0"),
             ("subscription_warning_days", "7"),
+            ("attendance_confirm_enabled", "1"),
             ("auto_discount_enabled", "1"),
             ("auto_discount_percent", "5"),
             ("auto_discount_min_paid", "2"),

@@ -1859,6 +1859,9 @@ export async function SettingsPage(root) {
           ${field({ name: 'privacy_screenshot_days', label: 'Хранить скриншоты обращений, дней', type: 'number', min: 1, max: 3650, value: s.privacy_screenshot_days || 180, hint: 'Старые скриншоты удаляются автоматически; текст обращений и ответы остаются' })}
           <span class="small muted">Выгрузка персональных данных и обезличивание — в карточке пользователя.</span>
           <label class="check"><input type="checkbox" name="absent_deducts_lesson" ${s.absent_deducts_lesson === '1' ? 'checked' : ''}> Списывать занятие за прогул без предупреждения</label>
+          <div class="section-title">Подтверждение посещений</div>
+          <label class="check"><input type="checkbox" name="attendance_confirm_enabled" ${s.attendance_confirm_enabled !== '0' ? 'checked' : ''}> Ученик и родитель могут подтверждать посещение прошедших занятий</label>
+          <div class="form-hint" style="margin:-4px 0 12px">Если выключить, блок подтверждения в кабинете и напоминания о нём пропадут у учеников и родителей.</div>
           <div class="section-title">Пароли</div>
           <label class="check"><input type="checkbox" name="force_password_change" ${s.force_password_change !== '0' ? 'checked' : ''}> Требовать смену пароля при входе</label>
           <div class="form-hint" style="margin:-4px 0 12px">Пароль, выданный администратором или массовым сбросом, ученик должен будет заменить своим при первом входе. Если выключить, ученик сможет работать с выданным паролем.</div>
@@ -1999,6 +2002,7 @@ export async function SettingsPage(root) {
         sbp_payment_url: v.sbp_payment_url,
         subscription_warning_days: String(v.subscription_warning_days || 7),
         absent_deducts_lesson: v.absent_deducts_lesson ? '1' : '0',
+        attendance_confirm_enabled: v.attendance_confirm_enabled ? '1' : '0',
         force_password_change: v.force_password_change ? '1' : '0',
         auto_discount_enabled: v.auto_discount_enabled ? '1' : '0',
         auto_discount_percent: String(v.auto_discount_percent || 5),

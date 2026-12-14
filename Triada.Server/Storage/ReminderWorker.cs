@@ -97,6 +97,30 @@ public sealed class ReminderWorker : BackgroundService
                 "Не отмечены посещения", body, "#/calendar", key);
         }
 
+        // Ученик и родители: прошедшие занятия, которые они ещё не подтвердили.
+        // Одно напоминание на ученика в день, только за последние дни.
+        if (Notify.ConfirmEnabled(c))
+        {
+            var confirmDays = Math.Clamp(Notify.Int(c, "notify_confirm_days", 14), 1, 60);
+            foreach (var row in c.Rows("""
+                SELECT e.student_id, COUNT(*) AS n
+                FROM lessons l JOIN enrollments e ON e.group_id=l.group_id AND e.active=1
+                WHERE l.status<>'cancelled' AND l.starts_at < @now
+                  AND substr(l.starts_at,1,10) >= @from
+                  AND NOT EXISTS (SELECT 1 FROM attendance_confirm ac
+                                  WHERE ac.lesson_id=l.id AND ac.student_id=e.student_id)
+                GROUP BY e.student_id
+                """, ("@now", now.ToString("yyyy-MM-ddTHH:mm")),
+                ("@from", DateTime.Today.AddDays(-confirmDays).ToString("yyyy-MM-dd"))))
+            {
+                var n = Convert.ToInt64(row["n"]);
+                Notify.StudentFamily(c, Convert.ToInt64(row["student_id"]), "attendance_confirm", "info",
+                    "Подтвердите посещение занятий",
+                    $"Прошедших занятий без подтверждения: {n}. Откройте «Расписание» и отметьте «Был» или «Не был».",
+                    $"attendance-confirm:{row["student_id"]}:{dayKey}", link: "#/me-schedule");
+            }
+        }
+
         foreach (var row in c.Rows("""
             SELECT COUNT(*) AS n FROM payment_requests
             WHERE status='new' AND datetime(created_at) < datetime('now','-1 day')

@@ -225,6 +225,8 @@ export async function MeHome(root) {
   const children = data.children || [];
   const closure = data.closure;
 
+  const dueTotal = children.reduce((sum, ch) => sum + (Number(ch.confirm_due) || 0), 0);
+
   const cards = children.map((ch) => {
     const sub = ch.active_subscription;
     const unlimited = sub && Number(sub.lessons_total) === 0;
@@ -259,6 +261,9 @@ export async function MeHome(root) {
           <div class="small muted">Нажмите на занятие, чтобы открыть его и подтвердить посещение</div>`
             : '<div class="muted">Пока нет запланированных занятий</div>'}
           <div class="small muted" style="margin-top:10px">Посещений в этом месяце: <b style="color:var(--text)">${ch.attended_month}</b>${ch.missed_month ? `, пропусков: ${ch.missed_month}` : ''}</div>
+          ${Number(ch.confirm_due) > 0 ? `<div class="notice" style="margin-top:10px;padding:7px 10px">
+            Не подтверждено посещений прошедших занятий: <b>${Number(ch.confirm_due)}</b>.
+            <a href="#/me-schedule" style="text-decoration:underline;margin-left:6px">Отметить</a></div>` : ''}
         </div>
         <div>
           <div class="section-title" style="margin-top:0">Абонемент</div>
@@ -294,6 +299,12 @@ export async function MeHome(root) {
       <b>Занятия приостановлены${closure.location_name ? ` на площадке «${esc(closure.location_name)}»` : ''}</b> с ${esc(fmtDate(closure.starts_on))}.
       <div style="margin-top:4px">Причина: ${esc(closure.reason)}</div>
       <div style="margin-top:4px">О возобновлении занятий сообщим дополнительно.</div>
+    </div>` : ''}
+
+    ${dueTotal > 0 ? `<div class="notice" style="margin-bottom:16px">
+      Подтвердите посещение прошедших занятий: <b>${dueTotal}</b>.
+      <a href="#/me-schedule" style="text-decoration:underline;margin-left:6px">Открыть расписание</a>
+      <div class="small muted" style="margin-top:4px">Отметьте «Был» или «Не был» в занятии — школа увидит ваш ответ.</div>
     </div>` : ''}
 
     ${children.length === 0 ? emptyState('Пока нет привязанных учеников — обратитесь к администратору школы') : cards}

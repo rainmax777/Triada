@@ -18,6 +18,7 @@ public static class Notify
         new("monitoring", "Мониторинг ПК", "Память, процессор, свободное место на диске", new[] { "owner", "developer" }),
         new("backup", "Резервные копии", "Копия не создана или устарела", new[] { "owner", "developer" }),
         new("attendance", "Не отмечены посещения", "Занятия без отметок; преподаватель видит только свои", new[] { "owner", "admin", "trainer" }),
+        new("attendance_confirm", "Подтверждение посещений", "Напоминание ученику и родителям о прошедших занятиях без подтверждения", new[] { "student", "parent" }),
         new("requests", "Заявки на оплату", "Заявки ждут решения", new[] { "owner", "admin" }),
         new("subscriptions", "Абонементы заканчиваются", "Напоминания ученику, родителям и сотрудникам", new[] { "owner", "admin" }),
         new("trials", "Пробные занятия", "Пробные на сегодня", new[] { "owner", "admin" }),
@@ -33,6 +34,11 @@ public static class Notify
 
     public static bool Enabled(SqliteConnection c)
         => Value(c, "notify_enabled", "1") != "0";
+
+    /// <summary>Подтверждение посещений прошедших занятий: галочка в настройках школы.
+    /// Настройки нет — считаем, что включено.</summary>
+    public static bool ConfirmEnabled(SqliteConnection c)
+        => Value(c, "attendance_confirm_enabled", "1") != "0";
 
     public static string Value(SqliteConnection c, string key, string fallback)
     {
@@ -113,9 +119,12 @@ public static class Notify
         catch (SqliteException) { /* уведомление не должно ломать основную операцию */ }
     }
 
-    /// <summary>Ссылка по роли: разделы персонала остальным ролям недоступны.</summary>
+    /// <summary>Ссылка по роли: разделы персонала остальным ролям недоступны,
+    /// но личный кабинет («#/me…») открыт всегда.</summary>
     public static string LinkFor(string role, string staffLink)
-        => role is "owner" or "admin" or "developer" ? staffLink : "#/notifications";
+        => role is "owner" or "admin" or "developer" ? staffLink
+           : staffLink.StartsWith("#/me", StringComparison.Ordinal) ? staffLink
+           : "#/notifications";
 
     /// <summary>Уведомление по событию: роли берутся из матрицы, личные отказы учитываются.</summary>
     public static int Send(SqliteConnection c, string evt, string[] roles, string kind, string title, string body,
@@ -164,12 +173,12 @@ public static class Notify
 
     /// <summary>Ученик и его родители.</summary>
     public static int StudentFamily(SqliteConnection c, long studentId, string evt, string kind, string title,
-        string body, string dedupeKey = "")
+        string body, string dedupeKey = "", string link = "#/notifications")
     {
         var ids = new List<long> { studentId };
         ids.AddRange(c.Rows("SELECT parent_id FROM parent_links WHERE student_id=@s", ("@s", studentId))
             .Select(r => Convert.ToInt64(r["parent_id"])));
-        return SendUsers(c, evt, ids, kind, title, body, "#/notifications", dedupeKey);
+        return SendUsers(c, evt, ids, kind, title, body, link, dedupeKey);
     }
 
     /// <summary>Ученики и родители одной площадки: отмена занятий, форс-мажор.</summary>

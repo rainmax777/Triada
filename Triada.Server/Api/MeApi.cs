@@ -97,7 +97,8 @@ public static class MeApi
                        (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='no') AS rsvp_no,
                        (SELECT COUNT(*) FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.status='sick') AS rsvp_sick,
                        (SELECT r.status FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.student_id=@s) AS rsvp_status,
-                       (SELECT r.comment FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.student_id=@s) AS rsvp_comment
+                       (SELECT r.comment FROM lesson_rsvp r WHERE r.lesson_id=l.id AND r.student_id=@s) AS rsvp_comment,
+                       ac.status AS confirm_status, ac.comment AS confirm_comment, ac.updated_at AS confirm_at
                 FROM lessons l
                 JOIN enrollments e ON e.group_id=l.group_id AND e.student_id=@s AND e.active=1
                 LEFT JOIN groups g ON g.id=l.group_id
@@ -105,6 +106,7 @@ public static class MeApi
                 LEFT JOIN users tu ON tu.id=l.trainer_id
                 LEFT JOIN locations loc ON loc.id=l.location_id
                 LEFT JOIN attendance a ON a.lesson_id=l.id AND a.student_id=@s
+                LEFT JOIN attendance_confirm ac ON ac.lesson_id=l.id AND ac.student_id=@s
                 WHERE substr(l.starts_at,1,10) >= @f AND substr(l.starts_at,1,10) <= @t
                 ORDER BY l.starts_at
                 """, ("@s", studentId), ("@f", from), ("@t", to));
@@ -164,6 +166,50 @@ public static class MeApi
                 ("@u", user.Id), ("@at", Db.Now()));
 
             Audit.Write(c, user.Id, "lesson_rsvp", "lesson", id,
+                $"{studentId}: {status}" + (comment.Length > 0 ? " · " + comment : ""));
+            return Api.Ok(new { ok = true, status, comment });
+        });
+
+        // Подтверждение посещения прошедшего занятия: ученик или родитель отмечает,
+        // был он на занятии или нет. Отметка преподавателя при этом не меняется.
+        app.MapPost("/api/me/lessons/{id:long}/attendance-confirm", async (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("student", "parent");
+            var body = await Api.Body(ctx);
+            var studentId = ResolveStudent(ctx, db, body.LngOrNull("studentId"));
+            if (studentId == 0) return Api.Fail("Ученик не найден", 404);
+
+            // школа может выключить подтверждение посещений в своих настройках
+            var status = body.Str("status");
+            if (status is not ("yes" or "no"))
+                return Api.Fail("Неверный статус подтверждения");
+            var comment = body.Str("comment").Trim();
+            if (comment.Length > 500) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
+
+            using var c = db.Open();
+            if (!Notify.ConfirmEnabled(c))
+                return Api.Fail("Школа выключила подтверждение посещений");
+            var lesson = c.Row("SELECT id, group_id, starts_at, status FROM lessons WHERE id=@id", ("@id", id));
+            if (lesson is null) return Api.Fail("Занятие не найдено", 404);
+            if ((string)lesson["status"]! == "cancelled") return Api.Fail("Занятие отменено");
+
+            if (!DateTime.TryParse((string)lesson["starts_at"]!, CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var starts) || starts > DateTime.Now)
+                return Api.Fail("Подтверждать можно только прошедшие занятия");
+
+            var enrolled = c.Long("SELECT COUNT(*) FROM enrollments WHERE group_id=@g AND student_id=@s AND active=1",
+                ("@g", lesson["group_id"]!), ("@s", studentId));
+            if (enrolled == 0) return Api.Fail("Ученик не записан в эту группу", 403);
+
+            c.Exec("""
+                INSERT INTO attendance_confirm(lesson_id, student_id, status, comment, updated_at)
+                VALUES(@l,@s,@st,@c,@at)
+                ON CONFLICT(lesson_id, student_id) DO UPDATE SET
+                  status=excluded.status, comment=excluded.comment, updated_at=excluded.updated_at
+                """,
+                ("@l", id), ("@s", studentId), ("@st", status), ("@c", comment), ("@at", Db.Now()));
+
+            Audit.Write(c, user.Id, "attendance_confirm", "lesson", id,
                 $"{studentId}: {status}" + (comment.Length > 0 ? " · " + comment : ""));
             return Api.Ok(new { ok = true, status, comment });
         });

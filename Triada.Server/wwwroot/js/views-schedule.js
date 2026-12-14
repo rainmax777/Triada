@@ -14,6 +14,10 @@ const trainerNames = (row) => row?.trainer_names || row?.trainer_name || '';
 const trainerNameById = (id) => (state.meta?.trainers || [])
   .find((t) => Number(t.id) === Number(id))?.full_name || '';
 
+// Расхождение: ученик подтвердил «не был», а преподаватель поставил «был» или «опоздал».
+const isConflict = (attendance, confirmStatus) =>
+  confirmStatus === 'no' && (attendance === 'present' || attendance === 'late');
+
 // Строка занятия — одна и та же в списке месяца и в выбранном дне.
 const lessonRowHtml = (l, { next = false } = {}) => {
   const people = Number(l.students_count) || 0;
@@ -27,6 +31,7 @@ const lessonRowHtml = (l, { next = false } = {}) => {
     ${cancelled && l.notice ? `<div class="meta">Причина: ${esc(l.notice)}</div>` : ''}
   </div>
   <div class="lesson-side">
+    ${Number(l.confirm_mismatch) > 0 ? `<span class="badge bad">расхождение: ${Number(l.confirm_mismatch)}</span>` : ''}
     <span class="badge ${Number(l.marked_count) > 0 ? 'good' : ''}">${Number(l.marked_count) > 0 ? 'отмечено' : 'нет отметок'}</span>
     <span class="badge">${people} уч.</span>
     ${cancelled ? '' : `<span class="badge info">${Number(l.rsvp_count) || 0} записались</span>`}
@@ -318,13 +323,20 @@ export async function openLessonModal(id, onSaved) {
       list.innerHTML = emptyState('В группе пока нет учеников');
       return;
     }
-    list.innerHTML = students.map((s) => {
+    // Считаем расхождения по текущим отметкам: после правки их видно сразу.
+    const conflicts = students.filter((s) =>
+      isConflict(marks[s.id] || s.attendance, s.confirm_status));
+    list.innerHTML = (conflicts.length > 0
+      ? `<div class="notice bad" style="margin-bottom:10px">Расхождения с подтверждением: <b>${conflicts.length}</b>. Ученик подтвердил «Не был», а отметка «Был» или «Опоздал». Проверьте и поменяйте отметку.</div>`
+      : '') + students.map((s) => {
+      const conflict = isConflict(marks[s.id] || s.attendance, s.confirm_status);
       const subInfo = s.subscription_id
         ? `<span class="badge ${Number(s.debt) > 0 ? 'warn' : 'good'}">абонемент до ${esc(fmtDate(s.sub_ends_on))}${Number(s.lessons_total) === 0 ? ' · безлимит' : ` · ${s.lessons_left} зан.`}</span>`
         : '<span class="badge bad">нет абонемента</span>';
-      return `<div class="att-row" data-row="${s.id}">
+      return `<div class="att-row${conflict ? ' conflict' : ''}" data-row="${s.id}">
         <div class="att-name">${esc(s.full_name)}<small>${s.phone ? esc(s.phone) : 'телефон не указан'}${s.parents ? ' · ' + esc(s.parents) : ''}</small>
-          <small>${s.rsvp_status ? `Подтверждение: ${esc(RSVP_LABELS[s.rsvp_status] || s.rsvp_status)}${s.rsvp_comment ? ' · ' + esc(s.rsvp_comment) : ''}` : 'Подтверждение: нет'}</small></div>
+          <small>${s.rsvp_status ? `Подтверждение: ${esc(RSVP_LABELS[s.rsvp_status] || s.rsvp_status)}${s.rsvp_comment ? ' · ' + esc(s.rsvp_comment) : ''}` : 'Подтверждение: нет'}</small>
+          ${s.confirm_status ? `<small${conflict ? ' style="color:#ff9c9c"' : ''}>Ученик подтвердил: ${s.confirm_status === 'yes' ? 'был' : 'не был'}${conflict ? ` — расхождение с отметкой «${esc(ATT_LABELS[marks[s.id] || s.attendance] || '')}»` : ''}${s.confirm_comment ? ' · ' + esc(s.confirm_comment) : ''}</small>` : ''}</div>
         ${subInfo}
         <div class="seg">
           ${ATT_ORDER.map((st) => `<button type="button" data-student="${s.id}" data-status="${st}"

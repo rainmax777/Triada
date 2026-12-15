@@ -42,6 +42,79 @@ if (resetAt >= 0)
     return;
 }
 
+// Пароль владельца для сброса базы: первая строка stdin или --password.
+static string ReadPasswordArg(string[] argv)
+{
+    var value = "";
+    try
+    {
+        if (Console.IsInputRedirected) value = (Console.ReadLine() ?? "").TrimEnd('\r', '\n');
+    }
+    catch { }
+    if (value.Length == 0)
+    {
+        var passwordAt = Array.FindIndex(argv, a =>
+            string.Equals(a, "--password", StringComparison.OrdinalIgnoreCase));
+        if (passwordAt >= 0 && passwordAt + 1 < argv.Length) value = argv[passwordAt + 1];
+    }
+    return value;
+}
+
+// Папка данных из аргумента команды или из окружения по умолчанию.
+static string DataDirArg(string[] argv, int at)
+    => at + 1 < argv.Length && !argv[at + 1].StartsWith("--")
+        ? argv[at + 1]
+        : Db.Env("TRIADA_DATA_DIR", Path.Combine(AppContext.BaseDirectory, "data"));
+
+// Проверка пароля владельца без изменений: менеджер вызывает её до остановки сервера.
+var checkOwnerAt = Array.FindIndex(args, a =>
+    string.Equals(a, "--check-owner-password", StringComparison.OrdinalIgnoreCase));
+if (checkOwnerAt >= 0)
+{
+    var (ownerLogin, checkError) = DatabaseReset.VerifyOwner(
+        DataDirArg(args, checkOwnerAt), ReadPasswordArg(args));
+    if (ownerLogin is null)
+    {
+        Console.Error.WriteLine(checkError);
+        Environment.ExitCode = 1;
+        return;
+    }
+    Console.WriteLine("LOGIN=" + ownerLogin);
+    return;
+}
+
+// Сброс базы данных из Triada.Manager: пароль владельца приходит в stdin
+// (первая строка) или в --password; перед удалением делается копия базы.
+var resetDbAt = Array.FindIndex(args, a =>
+    string.Equals(a, "--reset-database", StringComparison.OrdinalIgnoreCase));
+if (resetDbAt >= 0)
+{
+    var dataDir = DataDirArg(args, resetDbAt);
+    var password = ReadPasswordArg(args);
+
+    bool HasFlag(string flag) => args.Any(a =>
+        string.Equals(a, flag, StringComparison.OrdinalIgnoreCase));
+    var options = new DatabaseResetOptions(
+        KeepStaff: HasFlag("--keep-staff"),
+        KeepStudents: HasFlag("--keep-students"),
+        KeepCatalog: HasFlag("--keep-catalog"),
+        KeepSettings: HasFlag("--keep-settings"));
+
+    var (result, error) = DatabaseReset.Reset(dataDir, password, options);
+    if (result is null)
+    {
+        Console.Error.WriteLine(error);
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    Console.WriteLine("DB=" + result.DbPath);
+    Console.WriteLine("BACKUP=" + result.BackupPath);
+    Console.WriteLine("LOGIN=" + result.OwnerLogin);
+    Console.WriteLine("База данных сброшена. Резервная копия: " + result.BackupPath);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Порт: PORT (так задают облачные хостинги) → TRIADA_PORT → 5080.

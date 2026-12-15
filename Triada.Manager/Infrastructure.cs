@@ -299,21 +299,29 @@ internal readonly record struct RunResult(int ExitCode, string Output, string Er
 internal static class ProcessRunner
 {
     public static RunResult Run(string fileName, string arguments, int timeoutMs, string? cwd = null)
-        => RunCore(fileName, psi => psi.Arguments = arguments, timeoutMs, cwd);
+        => RunCore(fileName, psi => psi.Arguments = arguments, timeoutMs, cwd, null);
 
     public static RunResult Run(string fileName, IEnumerable<string> arguments, int timeoutMs, string? cwd = null)
         => RunCore(fileName, psi =>
         {
             foreach (var arg in arguments) psi.ArgumentList.Add(arg);
-        }, timeoutMs, cwd);
+        }, timeoutMs, cwd, null);
 
-    private static RunResult RunCore(string fileName, Action<ProcessStartInfo> configure, int timeoutMs, string? cwd)
+    /// <summary>То же, но в stdin процесса пишется строка (пароль не попадает в аргументы).</summary>
+    public static RunResult Run(string fileName, IEnumerable<string> arguments, int timeoutMs, string? cwd, string? stdin)
+        => RunCore(fileName, psi =>
+        {
+            foreach (var arg in arguments) psi.ArgumentList.Add(arg);
+        }, timeoutMs, cwd, stdin);
+
+    private static RunResult RunCore(string fileName, Action<ProcessStartInfo> configure, int timeoutMs, string? cwd, string? stdin)
     {
         try
         {
             var psi = new ProcessStartInfo(fileName)
             {
                 UseShellExecute = false,
+                RedirectStandardInput = stdin is not null,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
@@ -325,6 +333,16 @@ internal static class ProcessRunner
 
             using var p = new Process { StartInfo = psi };
             if (!p.Start()) return new(-1, "", "Не удалось запустить " + fileName, false);
+
+            if (stdin is not null)
+            {
+                try
+                {
+                    p.StandardInput.Write(stdin);
+                    p.StandardInput.Close();
+                }
+                catch { }
+            }
 
             var output = p.StandardOutput.ReadToEndAsync();
             var error = p.StandardError.ReadToEndAsync();

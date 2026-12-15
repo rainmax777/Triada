@@ -87,6 +87,7 @@ internal partial class MainForm : Form
         _btnSaveServer.Click += async (_, _) => await SaveServerSettingsAsync();
         _btnOpenConfig.Click += (_, _) => OpenConfigInNotepad();
         _btnResetOwner.Click += async (_, _) => await RunBusyAsync("Пароль владельца", ResetOwnerPasswordAsync);
+        _btnResetDatabase.Click += async (_, _) => await RunBusyAsync("Сброс базы", ResetDatabaseAsync);
         _btnOpenFolder.Click += (_, _) => OpenFolder(AppPaths.Dir);
         _btnOpenData.Click += (_, _) => OpenFolder(AppPaths.DataDir);
 
@@ -189,6 +190,7 @@ internal partial class MainForm : Form
             _btnCheck.Enabled = !_busy;
             _btnOpenSite.Enabled = !_busy;
             _btnResetOwner.Enabled = !_busy;
+            _btnResetDatabase.Enabled = !_busy;
             _btnServiceInstall.Enabled = !_busy;
 
             var hostReady = !string.IsNullOrWhiteSpace(_cfg.PrimaryHost);
@@ -764,6 +766,110 @@ internal partial class MainForm : Form
             (copied ? "Пароль скопирован в буфер обмена.\r\n" : "") +
             "Сейчас же войдите и смените его на свой.",
             "Пароль владельца", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    /* ================= сброс базы ================= */
+
+    /// <summary>
+    /// Сброс базы: выбор, что оставить, подтверждение и текущий пароль владельца.
+    /// Сервер останавливается, Triada.exe делает копию и очищает базу, затем сервер запускается снова.
+    /// </summary>
+    private async Task ResetDatabaseAsync()
+    {
+        var cfg = ConfigData.Load();
+        if (!File.Exists(AppPaths.ServerExe))
+        {
+            ShowError("Рядом с программой нет Triada.exe — сбросить базу нечем.");
+            return;
+        }
+        var dbPath = Path.Combine(AppPaths.DataDir, "triada.db");
+        if (!File.Exists(dbPath))
+        {
+            ShowError("База не найдена:\n" + dbPath);
+            return;
+        }
+        if (ServiceInfo.Installed && !EnsureAdmin("сброса базы")) return;
+
+        using var dialog = new ResetDatabaseDialog(cfg.OwnerLogin, AppPaths.DataDir);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var password = dialog.Password;
+        var keep = $"staff={dialog.KeepStaff} students={dialog.KeepStudents} catalog={dialog.KeepCatalog} settings={dialog.KeepSettings}";
+
+        // пароль проверяется до остановки сервера: при ошибке ничего не меняется
+        var check = await Task.Run(() => ProcessRunner.Run(AppPaths.ServerExe,
+            new[] { "--check-owner-password", AppPaths.DataDir }, 60000, null, password + "\n"));
+        if (check.ExitCode != 0)
+        {
+            ManagerLog.Write($"database reset: owner password check failed exit={check.ExitCode}");
+            ShowError("Не удалось сбросить базу:\n\n" +
+                      (check.All.Length > 0 ? check.All : "Неверный пароль владельца."));
+            return;
+        }
+
+        var wasRunning = ServiceInfo.Running || ServerControl.ProcessRunning() ||
+                         (await ServerControl.CheckLocalAsync(cfg.Port)).ok;
+        var stopped = false;
+        var args = new List<string> { "--reset-database", AppPaths.DataDir };
+        if (dialog.KeepStaff) args.Add("--keep-staff");
+        if (dialog.KeepStudents) args.Add("--keep-students");
+        if (dialog.KeepCatalog) args.Add("--keep-catalog");
+        if (dialog.KeepSettings) args.Add("--keep-settings");
+
+        var error = "";
+        string? backup = null;
+        var serverUp = true;
+        try
+        {
+            if (wasRunning)
+            {
+                if (!await StopServerQuietAsync())
+                {
+                    ShowError("Не удалось остановить сервер. Сброс отменён, данные не изменены.");
+                    return;
+                }
+                stopped = true;
+            }
+
+            var run = await Task.Run(() => ProcessRunner.Run(AppPaths.ServerExe, args, 180000, null,
+                password + "\n"));
+            if (run.ExitCode != 0)
+            {
+                // сам пароль в журнал не попадает
+                ManagerLog.Write($"database reset failed: exit={run.ExitCode} {run.All}");
+                error = run.All.Length > 0 ? run.All : "Triada.exe не ответил.";
+            }
+            else
+            {
+                backup = OutputValue(run.Output, "BACKUP=");
+                ManagerLog.Write($"database reset: ok, backup set={(backup is not null)} {keep}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ManagerLog.Write("database reset: " + ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            if (stopped) serverUp = await StartServerQuietAsync();
+        }
+
+        if (error.Length > 0)
+        {
+            ShowError("Не удалось сбросить базу:\n\n" + error);
+            return;
+        }
+        if (!serverUp)
+        {
+            ShowError("База сброшена, но сервер не ответил после запуска. Откройте вкладку «Журнал».");
+            return;
+        }
+
+        MessageBox.Show(this,
+            "База данных сброшена. Владелец остался, вход прежний.\r\n\r\n" +
+            (backup is not null ? $"Резервная копия: {backup}\r\n" : "Резервная копия не найдена.\r\n") +
+            (wasRunning ? "Сервер запущен заново." : "Сервер сейчас остановлен."),
+            "Сброс базы", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>Значение строки вида KEY=value из вывода Triada.exe.</summary>

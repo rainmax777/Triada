@@ -136,6 +136,7 @@ partial class MainForm
     private Button _btnSaveServer;
     private Button _btnOpenConfig;
     private Button _btnResetOwner;
+    private Button _btnResetDatabase;
     private FlowLayoutPanel folderFlow;
     private Button _btnOpenFolder;
     private Button _btnOpenData;
@@ -287,6 +288,7 @@ partial class MainForm
         _btnSaveServer = new Button();
         _btnOpenConfig = new Button();
         _btnResetOwner = new Button();
+        _btnResetDatabase = new Button();
         folderFlow = new FlowLayoutPanel();
         _btnOpenFolder = new Button();
         _btnOpenData = new Button();
@@ -1021,7 +1023,7 @@ partial class MainForm
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
-        serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
+        serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 76F));
         serverGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
         serverGrid.SetColumnSpan(_lblServerHint, 3);
         serverGrid.SetColumnSpan(serverFlow, 3);
@@ -1056,11 +1058,13 @@ partial class MainForm
         _lblServerHint.Text = "Внешний адрес указывается без https:// и без слэша. Логин владельца применяется только при создании новой базы.\r\n" +
                               "Забытый пароль владельца восстанавливает кнопка «Сбросить пароль владельца»: новый пароль показывается " +
                               "один раз и сохраняется в owner-password.txt.\r\n" +
+                              "Кнопка «Сбросить базу…» очищает данные: можно оставить сотрудников, учеников, справочники и настройки. Нужен текущий пароль владельца.\r\n" +
                               "Значения сохраняются в config.cmd и вступают в силу после перезапуска сервера.";
 
         serverFlow.Controls.Add(_btnSaveServer);
         serverFlow.Controls.Add(_btnOpenConfig);
         serverFlow.Controls.Add(_btnResetOwner);
+        serverFlow.Controls.Add(_btnResetDatabase);
         serverFlow.Dock = DockStyle.Fill;
         serverFlow.Margin = new Padding(0);
         serverFlow.WrapContents = false;
@@ -1076,6 +1080,10 @@ partial class MainForm
         _btnResetOwner.Margin = new Padding(0, 4, 6, 0);
         _btnResetOwner.Text = "Сбросить пароль владельца";
         _btnResetOwner.Width = 210;
+        _btnResetDatabase.Height = 30;
+        _btnResetDatabase.Margin = new Padding(0, 4, 6, 0);
+        _btnResetDatabase.Text = "Сбросить базу…";
+        _btnResetDatabase.Width = 150;
 
         folderFlow.Controls.Add(_btnOpenFolder);
         folderFlow.Controls.Add(_btnOpenData);

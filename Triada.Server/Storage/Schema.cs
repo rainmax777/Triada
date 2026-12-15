@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS users (
   note          TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL,
   last_seen_at  TEXT NOT NULL DEFAULT '',  -- последняя активность (сохраняется после выхода)
-  last_ip       TEXT NOT NULL DEFAULT ''   -- адрес последней активности
+  last_ip       TEXT NOT NULL DEFAULT '',  -- адрес последней активности
+  ui_prefs      TEXT NOT NULL DEFAULT ''   -- вид интерфейса: значок, тема, свои цвета (JSON)
 );
 
 -- точечные права администраторов и разработчиков: отметки владельца из карточки
@@ -559,7 +560,8 @@ CREATE TABLE IF NOT EXISTS import_log (
                      "ALTER TABLE notifications ADD COLUMN push_state TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE push_subscriptions ADD COLUMN last_ok TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE push_deliveries ADD COLUMN shown_at TEXT NOT NULL DEFAULT ''",
-                     "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0"
+                     "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0",
+                     "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''"
                  })
         {
             try { c.Exec(sql); }

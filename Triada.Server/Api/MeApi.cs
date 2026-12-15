@@ -76,6 +76,19 @@ public static class MeApi
             return Api.Ok(new { ok = true });
         }).AllowDeveloperWrite();
 
+        // Вид интерфейса: значок, тема и свои цвета. У каждого пользователя свои.
+        app.MapPut("/api/me/ui", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require();
+            var body = await Api.Body(ctx);
+            var prefs = UiPrefs.Normalize(body.Str("icon"), body.Str("theme"), body.Str("accent"), body.Str("bg"));
+            using var c = db.Open();
+            var id = user.RealId;
+            c.Exec("UPDATE users SET ui_prefs=@p WHERE id=@id", ("@p", prefs), ("@id", id));
+            Audit.Write(c, id, "ui_prefs_update", "user", id, "интерфейс");
+            return Api.Ok(new { ok = true, uiPrefs = prefs });
+        }).AllowDeveloperWrite();
+
         app.MapGet("/api/me/lessons", (HttpContext ctx, Db db) =>
         {
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));

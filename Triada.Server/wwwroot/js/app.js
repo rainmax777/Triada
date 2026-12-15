@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
 import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
+import { UI_ICONS, UI_THEMES, normalizePrefs, applyUiPrefs, iconMarkup, brandLogo } from './ui-theme.js';
 
 // Короткая дата для шапки на телефоне: «сб, 12.12». День недели помогает не смотреть год.
 const DOW_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
@@ -65,12 +66,7 @@ function icon(name, size = 18) {
 }
 
 function logo(size = 38) {
-  return `<svg class="brand-mark" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true">
-    <rect width="48" height="48" rx="11" fill="#141419"/>
-    <g transform="rotate(-24 24 24)" stroke-linecap="round" stroke-width="5">
-      <path d="M15 13v22" stroke="#FF4B2B"/><path d="M24 13v22" stroke="#FFC44B"/><path d="M33 13v22" stroke="#C86BFF"/>
-    </g>
-  </svg>`;
+  return brandLogo(size);
 }
 
 /* ---------- маршруты ---------- */
@@ -751,6 +747,8 @@ async function openProfile() {
         ${field({ name: 'next', label: 'Новый пароль', type: 'password', required: true })}
       </div>
       <button class="btn" data-act="change-password" type="button">Сменить пароль</button>
+      <div class="section-title">Вид интерфейса</div>
+      <div id="ui-prefs"></div>
       <div class="section-title">Помощь</div>
       <button class="btn" data-act="open-help" type="button">Инструкция</button>`
   });
@@ -778,6 +776,89 @@ async function openProfile() {
     openHelp();
   };
   mountPushSettings(root.querySelector('#push-settings'));
+  mountUiPrefs(root.querySelector('#ui-prefs'));
+}
+
+/* ---------- вид интерфейса ---------- */
+function mountUiPrefs(box) {
+  if (!box) return;
+  let prefs = normalizePrefs(state.user.uiPrefs);
+  let timer = 0;
+
+  // значок в шапке меняется сразу, без перезагрузки страницы
+  const refreshBrand = () => {
+    document.querySelectorAll('.sidebar .brand > .brand-mark').forEach((el) => {
+      const size = Number(el.getAttribute('width')) || 38;
+      el.outerHTML = iconMarkup(prefs.icon, size);
+    });
+  };
+
+  const commit = (delay = 0) => {
+    clearTimeout(timer);
+    state.user.uiPrefs = JSON.stringify(prefs);
+    applyUiPrefs(prefs);
+    refreshBrand();
+    const send = async () => {
+      try {
+        const res = await api.put('/api/me/ui', prefs);
+        if (res?.uiPrefs) state.user.uiPrefs = res.uiPrefs;
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+    if (delay > 0) timer = setTimeout(send, delay);
+    else send();
+  };
+
+  const render = () => {
+    box.innerHTML = `
+      <div class="ui-label">Значок приложения</div>
+      <div class="ui-icons">
+        ${UI_ICONS.map((ic) => `<button type="button" class="ui-icon-btn${ic.id === prefs.icon ? ' active' : ''}" data-icon="${ic.id}" title="${esc(ic.label)}" aria-label="${esc(ic.label)}">
+          ${iconMarkup(ic.id, 36)}<span>${esc(ic.label)}</span></button>`).join('')}
+      </div>
+      <div class="ui-label">Цветовая тема</div>
+      <div class="chips">
+        ${UI_THEMES.map((t) => `<button type="button" class="chip${t.id === prefs.theme ? ' active' : ''}" data-theme="${t.id}">
+          <i class="ui-dot${t.bg ? '' : ' custom'}"${t.bg ? ` style="background:linear-gradient(135deg, ${t.bg} 45%, ${t.accent} 55%)"` : ''}></i>${esc(t.label)}</button>`).join('')}
+      </div>
+      <div class="ui-custom"${prefs.theme === 'custom' ? '' : ' hidden'}>
+        <label class="ui-color-field"><span>Цвет акцента</span>
+          <input type="color" data-ui-color="accent" value="${prefs.accent}"></label>
+        <label class="ui-color-field"><span>Цвет фона</span>
+          <input type="color" data-ui-color="bg" value="${prefs.bg}"></label>
+      </div>
+      <div class="form-hint" style="margin:4px 0 0">Вид сохраняется в вашем профиле и виден только вам.</div>`;
+
+    box.querySelectorAll('[data-icon]').forEach((btn) => {
+      btn.onclick = () => {
+        prefs = { ...prefs, icon: btn.dataset.icon };
+        render();
+        commit();
+        toast('Значок изменён', 'good');
+      };
+    });
+    box.querySelectorAll('[data-theme]').forEach((btn) => {
+      btn.onclick = () => {
+        const t = UI_THEMES.find((x) => x.id === btn.dataset.theme);
+        if (!t) return;
+        // в «свои цвета» переходим с цветами текущей темы
+        prefs = t.bg ? { ...prefs, theme: t.id, accent: t.accent, bg: t.bg } : { ...prefs, theme: 'custom' };
+        render();
+        commit();
+        toast('Тема изменена', 'good');
+      };
+    });
+    const applyCustom = () => {
+      const a = box.querySelector('[data-ui-color="accent"]')?.value;
+      const b = box.querySelector('[data-ui-color="bg"]')?.value;
+      prefs = { ...prefs, accent: a || prefs.accent, bg: b || prefs.bg };
+      commit(350);
+    };
+    box.querySelectorAll('[data-ui-color]').forEach((inp) => {
+      inp.oninput = applyCustom;
+      inp.onchange = () => { applyCustom(); toast('Цвета сохранены', 'good'); };
+    });
+  };
+  render();
 }
 
 /* ---------- push-уведомления ---------- */
@@ -1000,6 +1081,7 @@ async function logout() {
   try { await api.post('/api/auth/logout'); } catch { /* ignore */ }
   state.user = null;
   state.meta = null;
+  applyUiPrefs(null);
   location.hash = '';
   document.getElementById('app').innerHTML = '';
   await boot();
@@ -1068,6 +1150,7 @@ async function boot() {
     renderLogin();
     return;
   }
+  applyUiPrefs(state.user.uiPrefs);
   if (!state.meta) await loadMeta();
   applyTestStand();
   if (state.user.mustChangePassword) {

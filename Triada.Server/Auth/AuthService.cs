@@ -14,7 +14,7 @@ public sealed record LoginResult(CurrentUser? User, string? Token, TimeSpan Retr
 
 public sealed record CurrentUser(long Id, string Role, string Name, string Login, string Phone, string Email,
     long? ActualId = null, string? ActualRole = null, bool MustChangePassword = false,
-    IReadOnlyDictionary<string, bool>? Permissions = null, bool CanPay = false)
+    IReadOnlyDictionary<string, bool>? Permissions = null, bool CanPay = false, string UiPrefs = "")
 {
     public bool IsDeveloper => (ActualRole ?? Role) == "developer";
     public long RealId => ActualId ?? Id;
@@ -330,7 +330,8 @@ public sealed class AuthService
             role == "developer" ? role : null,
             mustChange,
             permissions,
-            role == "student" && StudentCanPay(c, id));
+            role == "student" && StudentCanPay(c, id),
+            row.TryGetValue("ui_prefs", out var uiPrefs) ? uiPrefs as string ?? "" : "");
     }
 
     /// <summary>

@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-15T14:57:17Z",
-    "latest":  "1.1.55",
+    "generatedAt":  "2026-12-15T15:49:21Z",
+    "latest":  "1.1.56",
     "releases":  [
+                     {
+                         "version":  "1.1.56",
+                         "releasedAt":  "2026-12-15",
+                         "notes":  "Вид интерфейса для каждого пользователя: значок приложения (включая эмблему школы), цветовые темы и свои цвета. Настройки хранятся в профиле и не зависят от других пользователей.",
+                         "file":  "Triada-1.1.56.zip",
+                         "sizeBytes":  91765945,
+                         "sha256":  "A4E69B243CE539D457BC3C862039591B709FB4091CC68C2B89E094F2A77C2AD9",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.56/Triada-1.1.56.zip"
+                     },
                      {
                          "version":  "1.1.55",
                          "releasedAt":  "2026-12-15",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91708853,
                          "sha256":  "411078DDA13B78A6CBFD2B2A4E50E337F9DA1F1E89C6B4EA798F60AB032B5852",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.52/Triada-1.1.52.zip"
-                     },
-                     {
-                         "version":  "1.1.51",
-                         "releasedAt":  "2026-12-14",
-                         "notes":  "В кабинете ученика и родителя одна плашка о неподтверждённых занятиях, без дубля в карточке ребёнка; при нескольких детях показано число по каждому.",
-                         "file":  "Triada-1.1.51.zip",
-                         "sizeBytes":  91708231,
-                         "sha256":  "C3D9E34EAD1E35A8F5F52ED825E9218A90431993887522A354ADE02C0C926146",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.51/Triada-1.1.51.zip"
                      }
                  ]
 }

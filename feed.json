@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-14T15:07:31Z",
-    "latest":  "1.1.54",
+    "generatedAt":  "2026-12-15T14:57:17Z",
+    "latest":  "1.1.55",
     "releases":  [
+                     {
+                         "version":  "1.1.55",
+                         "releasedAt":  "2026-12-15",
+                         "notes":  "Сброс базы из менеджера сервера. Галка «Полный сброс» пересоздаёт владельца, администратора и разработчика со случайными паролями и пишет их в passwords-after-reset.txt.",
+                         "file":  "Triada-1.1.55.zip",
+                         "sizeBytes":  91727579,
+                         "sha256":  "D2670B5761FB23FB0B767F1A9AB3B3709C0D7DAE45E634502B127F71BC715A37",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.55/Triada-1.1.55.zip"
+                     },
                      {
                          "version":  "1.1.54",
                          "releasedAt":  "2026-12-14",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91708231,
                          "sha256":  "C3D9E34EAD1E35A8F5F52ED825E9218A90431993887522A354ADE02C0C926146",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.51/Triada-1.1.51.zip"
-                     },
-                     {
-                         "version":  "1.1.50",
-                         "releasedAt":  "2026-12-14",
-                         "notes":  "Быстрый свайп от левого края открывает меню, а не уводит назад.",
-                         "file":  "Triada-1.1.50.zip",
-                         "sizeBytes":  91708217,
-                         "sha256":  "804D8541BA76C890A6F9710661AF7CC92581F7EEE7FD8CCB3F68408E04419AD5",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.50/Triada-1.1.50.zip"
                      }
                  ]
 }

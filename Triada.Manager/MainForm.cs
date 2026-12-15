@@ -793,7 +793,7 @@ internal partial class MainForm : Form
         using var dialog = new ResetDatabaseDialog(cfg.OwnerLogin, AppPaths.DataDir);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var password = dialog.Password;
-        var keep = $"staff={dialog.KeepStaff} students={dialog.KeepStudents} catalog={dialog.KeepCatalog} settings={dialog.KeepSettings}";
+        var keep = $"full={dialog.FullReset} staff={dialog.KeepStaff} students={dialog.KeepStudents} catalog={dialog.KeepCatalog} settings={dialog.KeepSettings}";
 
         // пароль проверяется до остановки сервера: при ошибке ничего не меняется
         var check = await Task.Run(() => ProcessRunner.Run(AppPaths.ServerExe,
@@ -810,13 +810,23 @@ internal partial class MainForm : Form
                          (await ServerControl.CheckLocalAsync(cfg.Port)).ok;
         var stopped = false;
         var args = new List<string> { "--reset-database", AppPaths.DataDir };
-        if (dialog.KeepStaff) args.Add("--keep-staff");
-        if (dialog.KeepStudents) args.Add("--keep-students");
-        if (dialog.KeepCatalog) args.Add("--keep-catalog");
-        if (dialog.KeepSettings) args.Add("--keep-settings");
+        if (dialog.FullReset) args.Add("--full-reset");
+        else
+        {
+            if (dialog.KeepStaff) args.Add("--keep-staff");
+            if (dialog.KeepStudents) args.Add("--keep-students");
+            if (dialog.KeepCatalog) args.Add("--keep-catalog");
+            if (dialog.KeepSettings) args.Add("--keep-settings");
+        }
 
         var error = "";
         string? backup = null;
+        var newOwnerPassword = "";
+        var adminLogin = "";
+        var adminPassword = "";
+        var developerLogin = "";
+        var developerPassword = "";
+        string? passwordsFile = null;
         var serverUp = true;
         try
         {
@@ -841,6 +851,13 @@ internal partial class MainForm : Form
             else
             {
                 backup = OutputValue(run.Output, "BACKUP=");
+                newOwnerPassword = OutputValue(run.Output, "OWNER_PASSWORD=") ?? "";
+                adminLogin = OutputValue(run.Output, "ADMIN_LOGIN=") ?? "";
+                adminPassword = OutputValue(run.Output, "ADMIN_PASSWORD=") ?? "";
+                developerLogin = OutputValue(run.Output, "DEVELOPER_LOGIN=") ?? "";
+                developerPassword = OutputValue(run.Output, "DEVELOPER_PASSWORD=") ?? "";
+                passwordsFile = OutputValue(run.Output, "PASSWORDS_FILE=");
+                // сами пароли в журнал не попадают
                 ManagerLog.Write($"database reset: ok, backup set={(backup is not null)} {keep}");
             }
         }
@@ -866,7 +883,16 @@ internal partial class MainForm : Form
         }
 
         MessageBox.Show(this,
-            "База данных сброшена. Владелец остался, вход прежний.\r\n\r\n" +
+            (dialog.FullReset
+                ? "База данных сброшена полностью. Владелец, администратор и разработчик созданы заново.\r\n\r\n" +
+                  $"Владелец: логин {dialog.OwnerLogin}, пароль {newOwnerPassword}\r\n" +
+                  $"Администратор: логин {adminLogin}, пароль {adminPassword}\r\n" +
+                  $"Разработчик: логин {developerLogin}, пароль {developerPassword}\r\n\r\n" +
+                  (passwordsFile is not null
+                      ? $"Пароли записаны в {passwordsFile}\r\n"
+                      : "Файл passwords-after-reset.txt сохранить не удалось.\r\n") +
+                  "При первом входе смените пароли.\r\n\r\n"
+                : "База данных сброшена. Владелец остался, вход прежний.\r\n\r\n") +
             (backup is not null ? $"Резервная копия: {backup}\r\n" : "Резервная копия не найдена.\r\n") +
             (wasRunning ? "Сервер запущен заново." : "Сервер сейчас остановлен."),
             "Сброс базы", MessageBoxButtons.OK, MessageBoxIcon.Information);

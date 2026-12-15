@@ -98,7 +98,8 @@ if (resetDbAt >= 0)
         KeepStaff: HasFlag("--keep-staff"),
         KeepStudents: HasFlag("--keep-students"),
         KeepCatalog: HasFlag("--keep-catalog"),
-        KeepSettings: HasFlag("--keep-settings"));
+        KeepSettings: HasFlag("--keep-settings"),
+        FullReset: HasFlag("--full-reset"));
 
     var (result, error) = DatabaseReset.Reset(dataDir, password, options);
     if (result is null)
@@ -111,6 +112,16 @@ if (resetDbAt >= 0)
     Console.WriteLine("DB=" + result.DbPath);
     Console.WriteLine("BACKUP=" + result.BackupPath);
     Console.WriteLine("LOGIN=" + result.OwnerLogin);
+    if (result.FullReset)
+    {
+        // новые временные пароли нужны только Triada.Manager: он показывает их и не пишет в журнал
+        Console.WriteLine("OWNER_PASSWORD=" + result.OwnerPassword);
+        Console.WriteLine("ADMIN_LOGIN=" + result.AdminLogin);
+        Console.WriteLine("ADMIN_PASSWORD=" + result.AdminPassword);
+        Console.WriteLine("DEVELOPER_LOGIN=" + result.DeveloperLogin);
+        Console.WriteLine("DEVELOPER_PASSWORD=" + result.DeveloperPassword);
+        if (result.PasswordsFile is not null) Console.WriteLine("PASSWORDS_FILE=" + result.PasswordsFile);
+    }
     Console.WriteLine("База данных сброшена. Резервная копия: " + result.BackupPath);
     return;
 }

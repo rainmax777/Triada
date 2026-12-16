@@ -1,6 +1,6 @@
 /* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера,
    push-уведомления о важных событиях. */
-const CACHE = 'triada-v13';
+const CACHE = 'triada-v16';
 const SHELL = [
   '/',
   '/index.html',
@@ -17,9 +17,10 @@ const SHELL = [
   '/js/views-ops.js',
   '/js/views-feedback.js',
   '/js/views-search.js',
-  '/manifest.webmanifest',
   '/icons/icon-192.png',
-  '/icons/icon-512.png'
+  '/icons/icon-512.png',
+  '/icons/logo-emblem.jpg',
+  '/icons/pwa/emblem-192.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -39,7 +40,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/manifest.webmanifest') {
     event.respondWith(fetch(event.request));
     return;
   }

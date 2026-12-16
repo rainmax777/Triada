@@ -396,6 +396,7 @@ TrainerApi.Map(app);
     PrivacyApi.Map(app);
     FeedbackApi.Map(app);
     PushApi.Map(app);
+    PwaApi.Map(app);
 
 app.MapFallback("/api/{**rest}", () => Api.Fail("Раздел API не найден", 404));
 app.MapFallbackToFile("index.html");

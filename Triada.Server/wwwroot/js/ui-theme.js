@@ -13,6 +13,7 @@ export const UI_ICONS = [
 
 /* bg и accent — цвета темы; у «custom» своих цветов нет, берутся выбранные пользователем. */
 export const UI_THEMES = [
+  { id: 'mono', label: 'Чёрно-белая', bg: '#0b0b0b', accent: '#f2f2f2' },
   { id: 'triada', label: 'Триада', bg: '#0a0a0d', accent: '#ff4b2b' },
   { id: 'ocean', label: 'Океан', bg: '#07111d', accent: '#38bdf8' },
   { id: 'forest', label: 'Лес', bg: '#08130d', accent: '#34d399' },
@@ -25,8 +26,11 @@ export const UI_THEMES = [
 const ICON_IDS = UI_ICONS.map((x) => x.id);
 const THEME_IDS = UI_THEMES.map((x) => x.id);
 const HEX = /^#[0-9a-f]{6}$/i;
-const DEFAULT_ACCENT = '#ff4b2b';
-const DEFAULT_BG = '#0a0a0d';
+const DEFAULT_ICON = 'emblem';
+const DEFAULT_THEME = 'mono';
+const defaultPreset = UI_THEMES.find((t) => t.id === DEFAULT_THEME);
+const DEFAULT_ACCENT = defaultPreset.accent;
+const DEFAULT_BG = defaultPreset.bg;
 
 export function normalizePrefs(raw) {
   let p = raw;
@@ -34,8 +38,8 @@ export function normalizePrefs(raw) {
     try { p = p.trim() ? JSON.parse(p) : {}; } catch { p = {}; }
   }
   if (!p || typeof p !== 'object') p = {};
-  const icon = ICON_IDS.includes(p.icon) ? p.icon : 'triada';
-  const theme = THEME_IDS.includes(p.theme) ? p.theme : 'triada';
+  const icon = ICON_IDS.includes(p.icon) ? p.icon : DEFAULT_ICON;
+  const theme = THEME_IDS.includes(p.theme) ? p.theme : DEFAULT_THEME;
   const accent = HEX.test(String(p.accent || '')) ? String(p.accent).toLowerCase() : DEFAULT_ACCENT;
   const bg = HEX.test(String(p.bg || '')) ? String(p.bg).toLowerCase() : DEFAULT_BG;
   const preset = UI_THEMES.find((t) => t.id === theme);
@@ -57,6 +61,7 @@ const toHex = (rgb) => '#' + rgb.map((x) => Math.max(0, Math.min(255, Math.round
 const mix = (a, b, t) => a.map((x, i) => x * (1 - t) + b[i] * t);
 const rgba = (rgb, a) => `rgba(${rgb.map((x) => Math.round(x)).join(', ')}, ${a})`;
 const lum = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+const isGray = (hex) => { const [r, g, b] = hexToRgb(hex); return r === g && g === b; };
 
 /* Все цвета интерфейса собираются из двух: фона и акцента. */
 export function buildPalette(bgHex, accentHex) {
@@ -66,6 +71,11 @@ export function buildPalette(bgHex, accentHex) {
   const black = [0, 0, 0];
   const dark = lum(bg) < 0.5;
   const accentLum = lum(accent);
+  // чёрно-белая тема: все статусы и значки тоже без цвета
+  const mono = isGray(bgHex) && isGray(accentHex);
+  const tint = dark ? white : black;
+  const monoSoft = (a) => rgba(tint, a);
+  const monoText = (level) => toHex(dark ? mix(bg, white, level) : mix(bg, black, level));
 
   const surface = dark ? mix(bg, white, 0.05) : mix(bg, white, 0.8);
   const surface2 = dark ? mix(bg, white, 0.075) : mix(bg, black, 0.035);
@@ -75,6 +85,52 @@ export function buildPalette(bgHex, accentHex) {
   const line = dark ? rgba(white, 0.06) : rgba(black, 0.07);
   const border = dark ? rgba(white, 0.08) : rgba(black, 0.11);
   const borderStrong = dark ? rgba(white, 0.16) : rgba(black, 0.22);
+
+  // В чёрно-белой теме переопределяем только цветные статусы и подложки;
+  // остальные переменные уже серые, потому что фон и акцент серые.
+  const monoVars = mono ? {
+    '--gold': toHex(mix(accent, bg, 0.35)),
+    '--violet': toHex(mix(accent, bg, 0.6)),
+    '--sky': toHex(mix(accent, bg, 0.5)),
+    '--good': toHex(mix(accent, bg, 0.35)),
+    '--bad': toHex(mix(accent, bg, 0.5)),
+    '--warn': toHex(mix(accent, bg, 0.4)),
+    '--good-text': monoText(0.82),
+    '--good-text-2': monoText(0.88),
+    '--bad-text': monoText(0.74),
+    '--bad-text-2': monoText(0.78),
+    '--bad-text-3': monoText(0.7),
+    '--warn-text': monoText(0.84),
+    '--warn-text-2': monoText(0.9),
+    '--warn-text-3': monoText(0.86),
+    '--info-text': monoText(0.8),
+    '--info-text-2': monoText(0.86),
+    '--violet-text': monoText(0.77),
+    '--good-soft': monoSoft(0.1),
+    '--good-soft-2': monoSoft(0.18),
+    '--good-border': monoSoft(0.3),
+    '--good-border-2': monoSoft(0.28),
+    '--good-bg': monoSoft(0.07),
+    '--bad-soft': monoSoft(0.1),
+    '--bad-soft-2': monoSoft(0.18),
+    '--bad-border': monoSoft(0.32),
+    '--bad-border-2': monoSoft(0.3),
+    '--bad-bg': monoSoft(0.06),
+    '--bad-strong': monoSoft(0.55),
+    '--warn-soft': monoSoft(0.12),
+    '--warn-soft-2': monoSoft(0.2),
+    '--warn-border': monoSoft(0.28),
+    '--warn-bg': monoSoft(0.06),
+    '--warn-bg-2': monoSoft(0.08),
+    '--info-soft': monoSoft(0.1),
+    '--info-soft-2': monoSoft(0.18),
+    '--violet-soft': monoSoft(0.12),
+    '--violet-soft-2': monoSoft(0.14),
+    '--gold-line': monoSoft(0.05),
+    '--net-bg': toHex(mix(bg, white, 0.12)),
+    '--net-text': toHex(mix(bg, white, 0.85)),
+    '--net-border': monoSoft(0.25)
+  } : {};
 
   return {
     '--bg': bgHex,
@@ -120,7 +176,8 @@ export function buildPalette(bgHex, accentHex) {
     '--warn-text-3': dark ? '#ffd08a' : '#92400e',
     '--info-text': dark ? '#9fe7fb' : '#0369a1',
     '--info-text-2': dark ? '#a8ecff' : '#075985',
-    '--violet-text': dark ? '#ddb0ff' : '#7e22ce'
+    '--violet-text': dark ? '#ddb0ff' : '#7e22ce',
+    ...monoVars
   };
 }
 
@@ -189,11 +246,29 @@ export function applyUiPrefs(raw) {
     link.href = '/icons/logo-emblem.jpg';
   } else {
     const svg = iconMarkup(prefs.icon, 64, {
-      bg: pal['--surface-2'], accent: pal['--accent'], gold: '#ffc44b', violet: '#c86bff'
+      bg: pal['--surface-2'], accent: pal['--accent'], gold: pal['--gold'], violet: pal['--violet']
     });
     link.type = 'image/svg+xml';
     link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
   }
+
+  // Манифест PWA и значок для домашнего экрана: значок из профиля (по умолчанию эмблема).
+  const iconQuery = `i=${encodeURIComponent(prefs.icon)}&b=${prefs.bg.slice(1)}`;
+  let manifest = document.querySelector('link[rel="manifest"]');
+  if (!manifest) {
+    manifest = document.createElement('link');
+    manifest.rel = 'manifest';
+    document.head.appendChild(manifest);
+  }
+  manifest.href = `/manifest.webmanifest?${iconQuery}`;
+
+  let touch = document.querySelector('link[rel="apple-touch-icon"]');
+  if (!touch) {
+    touch = document.createElement('link');
+    touch.rel = 'apple-touch-icon';
+    document.head.appendChild(touch);
+  }
+  touch.href = `/icons/pwa/${prefs.icon}-180.png`;
   return prefs;
 }
 

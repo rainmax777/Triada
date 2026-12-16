@@ -9,16 +9,36 @@ namespace Triada.Api;
 /// </summary>
 public static class UiPrefs
 {
-    public const string DefaultAccent = "#ff4b2b";
-    public const string DefaultBg = "#0a0a0d";
+    public const string DefaultIcon = "emblem";
+    public const string DefaultAccent = "#f2f2f2";
+    public const string DefaultBg = "#0b0b0b";
 
-    private static readonly string[] Icons = { "triada", "star", "note", "flame", "bolt", "moon", "emblem" };
-    private static readonly string[] Themes = { "triada", "ocean", "forest", "sunset", "gold", "light", "custom" };
+    public static readonly string[] Icons = { "triada", "star", "note", "flame", "bolt", "moon", "emblem" };
+    private static readonly string[] Themes = { "mono", "triada", "ocean", "forest", "sunset", "gold", "light", "custom" };
+
+    public static bool IsIcon(string? value)
+        => Array.IndexOf(Icons, (value ?? "").Trim().ToLowerInvariant()) >= 0;
+
+    /// <summary>Значок и фон из сохранённой строки ui_prefs; null — если значок не задан.</summary>
+    public static (string? Icon, string Bg) Read(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return (null, DefaultBg);
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, DefaultBg);
+            var root = doc.RootElement;
+            var icon = root.TryGetProperty("icon", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+            var bg = root.TryGetProperty("bg", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString() : null;
+            return (IsIcon(icon) ? icon!.Trim().ToLowerInvariant() : null, Color(bg, DefaultBg));
+        }
+        catch { return (null, DefaultBg); }
+    }
 
     public static string Normalize(string? icon, string? theme, string? accent, string? bg)
     {
         icon = (icon ?? "").Trim().ToLowerInvariant();
-        if (Array.IndexOf(Icons, icon) < 0) icon = Icons[0];
+        if (Array.IndexOf(Icons, icon) < 0) icon = DefaultIcon;
         theme = (theme ?? "").Trim().ToLowerInvariant();
         if (Array.IndexOf(Themes, theme) < 0) theme = Themes[0];
         return JsonSerializer.Serialize(new

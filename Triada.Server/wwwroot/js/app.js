@@ -1137,6 +1137,7 @@ async function renderRoute() {
 }
 
 async function boot() {
+  applyUiPrefs(null);
   try {
     state.user = await api.get('/api/auth/me');
   } catch {

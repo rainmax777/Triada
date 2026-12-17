@@ -57,7 +57,8 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   check: '<path d="m4 12 5 5L20 6"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
 };
 
 function icon(name, size = 18) {
@@ -122,7 +123,7 @@ const NAV = {
   owner: [
     { items: [{ route: 'dashboard', label: 'Панель', icon: 'home' }, { route: 'calendar', label: 'Расписание', icon: 'calendar' }] },
     {
-      label: 'Работа',
+      label: 'Люди и занятия',
       items: [
         { route: 'students', label: 'Ученики', icon: 'child' },
         { route: 'parents', label: 'Родители', icon: 'users' },
@@ -141,21 +142,26 @@ const NAV = {
         { route: 'debtors', label: 'Должники', icon: 'alert' },
         { route: 'requests', label: 'Заявки', icon: 'inbox' },
         { route: 'salary', label: 'Зарплаты', icon: 'banknote' },
-        { route: 'expenses', label: 'Расходы', icon: 'receipt' }
+        { route: 'expenses', label: 'Расходы', icon: 'receipt' },
+        { route: 'tariffs', label: 'Тарифы', icon: 'wallet' }
       ]
     },
     {
-      label: 'Настройки',
+      label: 'Школа',
       items: [
-        { route: 'tariffs', label: 'Тарифы', icon: 'wallet' },
-        { route: 'catalogs', label: 'Справочники', icon: 'pin' },
         { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
-        { route: 'settings', label: 'Школа', icon: 'gear' },
-        { route: 'messages', label: 'Настройка сообщений', icon: 'inbox' },
         { route: 'closures', label: 'Форс-мажор', icon: 'alert' },
+        { route: 'catalogs', label: 'Справочники', icon: 'pin' },
+        { route: 'settings', label: 'Школа', icon: 'gear' }
+      ]
+    },
+    {
+      label: 'Система',
+      collapsed: true,
+      items: [
+        { route: 'messages', label: 'Настройка сообщений', icon: 'inbox' },
         { route: 'audit', label: 'Журнал', icon: 'history' },
         { route: 'ops', label: 'Операции', icon: 'chart' },
-        { route: 'notifications', label: 'Уведомления', icon: 'inbox' },
         { route: 'updates', label: 'Обновления', icon: 'download' },
         { route: 'feedback', label: 'Ошибки', icon: 'alert' }
       ]
@@ -185,8 +191,7 @@ const NAV = {
     {
       label: 'Школа',
       items: [
-        { route: 'announcements', label: 'Объявления', icon: 'megaphone' },
-        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
+        { route: 'announcements', label: 'Объявления', icon: 'megaphone' }
       ]
     }
   ],
@@ -196,8 +201,7 @@ const NAV = {
         { route: 'dashboard', label: 'Панель', icon: 'home' },
         { route: 'calendar', label: 'Мои занятия', icon: 'calendar' },
         { route: 'trainer-students', label: 'Мои ученики', icon: 'users' },
-        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' },
-        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
+        { route: 'trainer-salary', label: 'Зарплата', icon: 'banknote' }
       ]
     }
   ],
@@ -207,8 +211,7 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонемент', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' },
-        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' }
       ]
     }
   ],
@@ -218,8 +221,7 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонементы', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' },
-        { route: 'notifications', label: 'Уведомления', icon: 'inbox' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' }
       ]
     }
   ]
@@ -412,13 +414,22 @@ function renderShell() {
     ['owner', 'Владелец'], ['admin', 'Администратор'], ['trainer', 'Преподаватель'],
     ['student', 'Ученик'], ['parent', 'Родитель']
   ];
-  const navHtml = nav.map((group) => `
-    ${group.label ? `<div class="nav-label">${esc(group.label)}</div>` : ''}
-    ${group.items.map((item) => `
+  const activeRoute = (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0]) || '';
+  const navHtml = nav.map((group) => {
+    const items = group.items.map((item) => `
       <button class="nav-item" data-route="${item.route}" type="button">
         ${icon(item.icon)}<span>${esc(item.label)}</span>
-      </button>`).join('')}
-  `).join('');
+      </button>`).join('');
+    if (!group.collapsed) {
+      return `${group.label ? `<div class="nav-label">${esc(group.label)}</div>` : ''}${items}`;
+    }
+    const open = group.items.some((item) => item.route === activeRoute);
+    return `
+      <button class="nav-label nav-toggle" data-toggle="${esc(group.label)}" type="button" aria-expanded="${open}">
+        <span>${esc(group.label)}</span><span class="nav-caret"></span>
+      </button>
+      <div data-nav-group="${esc(group.label)}"${open ? '' : ' hidden'}>${items}</div>`;
+  }).join('');
   const bugButton = '<button class="btn btn-sm btn-block" data-act="bug" type="button" style="margin-top:6px">Сообщить об ошибке</button>';
 
   document.getElementById('app').innerHTML = `
@@ -461,6 +472,9 @@ function renderShell() {
           <div class="title" id="page-title"></div>
           <div class="spacer"></div>
           ${['owner', 'admin', 'trainer'].includes(state.user.role) || isDeveloper() ? `<button class="icon-btn" data-act="search" type="button" aria-label="Поиск по школе" title="Поиск (Ctrl+K)">${icon('search')}</button>` : ''}
+          <button class="icon-btn topbar-bell" data-route="notifications" type="button" aria-label="Уведомления" title="Уведомления">
+            ${icon('bell')}<span class="icon-count" id="unread-badge"></span>
+          </button>
           ${state.meta?.test_stand ? '<span class="badge bad" id="test-badge" title="Тестовый стенд: данные не боевые">ТЕСТ</span>' : ''}
           <span class="badge" id="today-badge" title="${esc(fmtDateFull(todayISO()))}"><span class="date-full">${esc(fmtDateFull(todayISO()))}</span><span class="date-short">${esc(fmtDateShort(todayISO()))}</span></span>
           <button class="icon-btn" data-act="profile" type="button" aria-label="Профиль">${avatar(state.user.name, 26)}</button>
@@ -469,6 +483,13 @@ function renderShell() {
       </div>
     </div>`;
 
+  document.querySelectorAll('.nav-toggle').forEach((t) => {
+    t.onclick = () => {
+      const box = document.querySelector(`[data-nav-group="${t.dataset.toggle}"]`);
+      box.hidden = !box.hidden;
+      t.setAttribute('aria-expanded', String(!box.hidden));
+    };
+  });
   document.querySelectorAll('[data-route]').forEach((btn) => {
     btn.addEventListener('click', () => {
       location.hash = '#/' + btn.dataset.route;
@@ -1004,16 +1025,22 @@ async function syncPushSubscription() {
   } catch { /* уведомления не должны мешать входу и работе */ }
 }
 
-/* Значок приложения: сколько непрочитанных (если браузер поддерживает). */
+/* Значок приложения и колокольчик в шапке: сколько непрочитанных. */
 async function refreshUnreadBadge() {
-  if (typeof navigator.setAppBadge !== 'function') return;
+  let count;
   try {
     // своя учётная запись: раздел /api/ops закрыт от администратора и тренера
     const d = await api.get('/api/me/notifications/count');
-    const count = Number(d.unread) || 0;
-    if (count > 0) await navigator.setAppBadge(count);
-    else await navigator.clearAppBadge();
-  } catch { /* значок не должен мешать работе */ }
+    count = Number(d.unread) || 0;
+  } catch { return; }
+  const badge = document.getElementById('unread-badge');
+  if (badge) badge.textContent = count ? (count > 99 ? '99+' : String(count)) : '';
+  if (typeof navigator.setAppBadge === 'function') {
+    try {
+      if (count > 0) await navigator.setAppBadge(count);
+      else await navigator.clearAppBadge();
+    } catch { /* значок не должен мешать работе */ }
+  }
 }
 window.addEventListener('triada:unread', refreshUnreadBadge);
 

@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-17T07:27:42Z",
-    "latest":  "1.1.58",
+    "generatedAt":  "2026-12-17T07:44:44Z",
+    "latest":  "1.1.59",
     "releases":  [
+                     {
+                         "version":  "1.1.59",
+                         "releasedAt":  "2026-12-17",
+                         "notes":  "",
+                         "file":  "Triada-1.1.59.zip",
+                         "sizeBytes":  92176071,
+                         "sha256":  "86ADF434A2B083456F9F4388375CF2D845ED93E491311ABE5ECCC920E955FCFD",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.59/Triada-1.1.59.zip"
+                     },
                      {
                          "version":  "1.1.58",
                          "releasedAt":  "2026-12-17",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91727579,
                          "sha256":  "D2670B5761FB23FB0B767F1A9AB3B3709C0D7DAE45E634502B127F71BC715A37",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.55/Triada-1.1.55.zip"
-                     },
-                     {
-                         "version":  "1.1.54",
-                         "releasedAt":  "2026-12-14",
-                         "notes":  "",
-                         "file":  "Triada-1.1.54.zip",
-                         "sizeBytes":  91708906,
-                         "sha256":  "9D527C9DA9BB6E4C923C8D170298C91D4EC1ECDDBA08374725A36F677992F49A",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.54/Triada-1.1.54.zip"
                      }
                  ]
 }

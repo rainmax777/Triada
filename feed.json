@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-16T09:26:45Z",
-    "latest":  "1.1.57",
+    "generatedAt":  "2026-12-17T07:27:42Z",
+    "latest":  "1.1.58",
     "releases":  [
+                     {
+                         "version":  "1.1.58",
+                         "releasedAt":  "2026-12-17",
+                         "notes":  "",
+                         "file":  "Triada-1.1.58.zip",
+                         "sizeBytes":  92174528,
+                         "sha256":  "4C876CE02C8E62F99EB4D2C68C0F9666456C5BF437CE0D27D3B8150076505322",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.58/Triada-1.1.58.zip"
+                     },
                      {
                          "version":  "1.1.57",
                          "releasedAt":  "2026-12-16",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91708906,
                          "sha256":  "9D527C9DA9BB6E4C923C8D170298C91D4EC1ECDDBA08374725A36F677992F49A",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.54/Triada-1.1.54.zip"
-                     },
-                     {
-                         "version":  "1.1.53",
-                         "releasedAt":  "2026-12-14",
-                         "notes":  "Плашки-ссылки на главной владельца и администратора: общий код на две панели, один стиль подсветки при наведении.",
-                         "file":  "Triada-1.1.53.zip",
-                         "sizeBytes":  91708812,
-                         "sha256":  "4158B64F7AB4088FF222C7F64684E0A50962DA420F746E55271A59D05E4D75D7",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.53/Triada-1.1.53.zip"
                      }
                  ]
 }

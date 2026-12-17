@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-17T08:54:38Z",
-    "latest":  "1.1.61",
+    "generatedAt":  "2026-12-17T10:11:07Z",
+    "latest":  "1.1.62",
     "releases":  [
+                     {
+                         "version":  "1.1.62",
+                         "releasedAt":  "2026-12-17",
+                         "notes":  "Triada 1.1.62",
+                         "file":  "Triada-1.1.62.zip",
+                         "sizeBytes":  92184898,
+                         "sha256":  "698AC2AB343163CA60A72B9BA24817C0CBF27CA1BC29F0C984CC9E45DC4F6BB2",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.62/Triada-1.1.62.zip"
+                     },
                      {
                          "version":  "1.1.61",
                          "releasedAt":  "2026-12-17",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92174528,
                          "sha256":  "4C876CE02C8E62F99EB4D2C68C0F9666456C5BF437CE0D27D3B8150076505322",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.58/Triada-1.1.58.zip"
-                     },
-                     {
-                         "version":  "1.1.57",
-                         "releasedAt":  "2026-12-16",
-                         "notes":  "Чёрно-белая тема и значок «Эмблема» по умолчанию. Значок устанавливаемого приложения PWA берётся из профиля пользователя (готовые PNG 192/512/maskable), без настроек — эмблема.",
-                         "file":  "Triada-1.1.57.zip",
-                         "sizeBytes":  92173711,
-                         "sha256":  "8AFEA0CB877B6BAA607E667BD5EB85C4549B782936B86B324232B1B0AEF686B8",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.57/Triada-1.1.57.zip"
                      }
                  ]
 }

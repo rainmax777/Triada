@@ -2142,15 +2142,12 @@ export async function MessagesPage(root) {
   const ROLE_ORDER = { owner: 0, admin: 1, developer: 2, trainer: 3, student: 4, parent: 5 };
   const people = users.filter((u) => u.active)
     .map((u) => ({ value: u.id, name: u.full_name || '', role: u.role }));
-  const sortPeople = (mode) => people.slice().sort((a, b) => {
-    if (mode === 'role') {
-      const d = (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9);
-      if (d !== 0) return d;
-    }
+  // Жёсткий порядок: сначала по роли, потом по имени.
+  const peopleSorted = people.slice().sort((a, b) => {
+    const d = (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9);
+    if (d !== 0) return d;
     return a.name.localeCompare(b.name, 'ru', { sensitivity: 'base' });
   });
-  const options = sortPeople('name')
-    .map((p) => ({ value: p.value, label: `${p.name} · ${roleLabel(p.role)}` }));
   const ROLE_NAMES = {
     owner: 'Владелец', admin: 'Администратор', developer: 'Разработчик',
     trainer: 'Преподаватель', student: 'Ученик', parent: 'Родитель'
@@ -2245,14 +2242,15 @@ export async function MessagesPage(root) {
           </div>
           <div class="card">
             <div class="card-head"><h3>Тестовое сообщение</h3></div>
-            <div class="form-row">
-              ${field({ name: 'user_search', label: 'Поиск человека', placeholder: 'Имя или роль',
-                hint: 'Список сокращается, как только вы печатаете' })}
-              ${field({ name: 'user_sort', label: 'Сортировка', type: 'select', options: [
-                { value: 'name', label: 'По имени' }, { value: 'role', label: 'По роли' }] })}
+            <div class="field" style="position:relative">
+              <label>Кому</label>
+              <input class="input" id="test-user-search" name="user_search" type="search" autocomplete="off"
+                placeholder="Начните вводить имя или роль" aria-label="Поиск и выбор пользователя">
+              <input type="hidden" name="user_id" value="">
+              <div id="user-results" class="search-results" hidden
+                style="position:absolute;left:0;right:0;top:100%;z-index:20;margin:4px 0 0;padding:6px;max-height:240px;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:10px"></div>
+              <div class="form-hint" id="user-count"></div>
             </div>
-            ${field({ name: 'user_id', label: 'Кому', type: 'select', options: [{ value: '', label: '— выберите пользователя —' }, ...options] })}
-            <div class="small muted" id="user-count" style="margin:-6px 0 10px"></div>
             ${field({ name: 'text', label: 'Текст сообщения', type: 'textarea', rows: 3, value: 'Проверка уведомлений ТриадА.' })}
             <button class="btn btn-primary" data-act="send" type="button">Отправить тестовое сообщение</button>
             <div id="msg-result" style="margin-top:10px"></div>
@@ -2323,31 +2321,52 @@ export async function MessagesPage(root) {
     };
   });
 
-  // Выбор человека для тестового сообщения: поиск по имени и роли, список сортируется.
-  const userSelect = root.querySelector('select[name="user_id"]');
-  const userSearch = root.querySelector('input[name="user_search"]');
-  const userSort = root.querySelector('select[name="user_sort"]');
+  // Единое поле: поиск и выбор человека. Список показывает найденных сразу при наборе.
+  const userSearch = root.querySelector('#test-user-search');
+  const userInput = root.querySelector('input[name="user_id"]');
+  const userResults = root.querySelector('#user-results');
   const userCount = root.querySelector('#user-count');
-  const fillUsers = () => {
-    const q = String(userSearch.value || '').trim().toLowerCase();
-    const list = sortPeople(userSort.value).filter((p) => !q
+  const labelOf = (p) => `${p.name} · ${roleLabel(p.role)}`;
+
+  const showList = () => {
+    const q = userSearch.value.trim().toLowerCase();
+    const list = peopleSorted.filter((p) => !q
       || `${p.name} ${roleLabel(p.role)}`.toLowerCase().includes(q));
-    const keep = userSelect.value;
-    userSelect.innerHTML = '<option value="">— выберите пользователя —</option>'
-      + list.map((p) => `<option value="${esc(p.value)}">${esc(`${p.name} · ${roleLabel(p.role)}`)}</option>`).join('');
-    if (keep && list.some((p) => String(p.value) === String(keep))) userSelect.value = keep;
-    userCount.textContent = list.length === 0
-      ? 'Никого не найдено'
-      : `Найдено: ${list.length} из ${people.length}`;
+    userResults.hidden = false;
+    userResults.innerHTML = list.length
+      ? list.map((p, i) => `<button class="search-row" type="button" data-index="${i}">
+          <span class="strong">${esc(p.name)}</span>
+          <span class="small muted">${esc(roleLabel(p.role))}</span></button>`).join('')
+      : '<div class="empty" style="padding:10px">Никого не найдено</div>';
+    userResults.querySelectorAll('button').forEach((btn) => {
+      btn.onmousedown = (e) => e.preventDefault();
+      btn.onclick = () => {
+        const p = list[Number(btn.dataset.index)];
+        userInput.value = String(p.value);
+        userSearch.value = labelOf(p);
+        userResults.hidden = true;
+        userCount.textContent = `Выбран: ${labelOf(p)}`;
+      };
+    });
+    userCount.textContent = q ? `Найдено: ${list.length} из ${people.length}` : `Всего: ${people.length}`;
   };
-  userSearch.oninput = fillUsers;
-  userSort.onchange = fillUsers;
-  fillUsers();
+
+  userSearch.oninput = () => { userInput.value = ''; showList(); };
+  userSearch.onfocus = showList;
+  userSearch.onblur = () => { userResults.hidden = true; };
+  userSearch.onkeydown = (e) => {
+    if (e.key === 'Escape') { userResults.hidden = true; return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const first = userResults.querySelector('button');
+    if (first) first.click();
+  };
+  userCount.textContent = `Всего: ${people.length}. Введите имя или роль.`;
 
   const btnSend = root.querySelector('[data-act="send"]');
   btnSend.onclick = async () => {
     const v = formValues(root);
-    if (!v.user_id) return toast('Выберите пользователя', 'bad');
+    if (!v.user_id) return toast('Выберите пользователя из списка', 'bad');
     const box = root.querySelector('#msg-result');
     btnSend.disabled = true;
     btnSend.textContent = 'Отправляем…';

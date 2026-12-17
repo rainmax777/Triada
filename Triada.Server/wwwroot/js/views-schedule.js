@@ -194,6 +194,16 @@ async function calendarPage(root, mode) {
     const nextId = inMonth.find((l) => l.status !== 'cancelled' && String(l.starts_at) >= nowLocal)?.id;
     const visible = onlyUpcoming ? inMonth.filter((l) => String(l.starts_at).slice(0, 10) >= today) : inMonth;
 
+    const headHtml = `
+      <div class="card-head">
+        <h3>Занятия месяца</h3>
+        <span class="badge">${visible.length} ${plural(visible.length, ['занятие', 'занятия', 'занятий'])}</span>
+        <div class="list-actions">
+          <button class="chip${onlyUpcoming ? ' active' : ''}" data-act="upcoming" type="button"
+            aria-pressed="${onlyUpcoming}">${onlyUpcoming ? 'Показать прошедшие' : 'Только будущие'}</button>
+          <button class="btn btn-sm" data-act="print" type="button">Печать</button>
+        </div>
+      </div>`;
     let body = emptyState(onlyUpcoming ? 'В этом месяце больше нет занятий' : 'В этом месяце занятий нет');
     if (visible.length > 0) {
       const byDay = new Map();
@@ -202,21 +212,11 @@ async function calendarPage(root, mode) {
         if (!byDay.has(d)) byDay.set(d, []);
         byDay.get(d).push(l);
       }
-      body = `
-        <div class="card-head">
-          <h3>Занятия месяца</h3>
-          <span class="badge">${visible.length} ${plural(visible.length, ['занятие', 'занятия', 'занятий'])}</span>
-          <div class="list-actions">
-            <button class="chip${onlyUpcoming ? ' active' : ''}" data-act="upcoming" type="button"
-              aria-pressed="${onlyUpcoming}">${onlyUpcoming ? 'Показать прошедшие' : 'Только будущие'}</button>
-            <button class="btn btn-sm" data-act="print" type="button">Печать</button>
-          </div>
-        </div>
-        ${daysTodayFirst([...byDay.keys()].sort(), today).map((d) => `
-          <div class="section-title day-head" data-day="${d}">${esc(d === today ? 'Сегодня · ' + fmtDateFull(d) : fmtDateFull(d))}</div>
-          ${byDay.get(d).map((l) => lessonRowHtml(l, { next: l.id === nextId })).join('')}`).join('')}`;
+      body = daysTodayFirst([...byDay.keys()].sort(), today).map((d) => `
+        <div class="section-title day-head" data-day="${d}">${esc(d === today ? 'Сегодня · ' + fmtDateFull(d) : fmtDateFull(d))}</div>
+        ${byDay.get(d).map((l) => lessonRowHtml(l, { next: l.id === nextId })).join('')}`).join('');
     }
-    box.innerHTML = listToolbar(m) + body;
+    box.innerHTML = listToolbar(m) + headHtml + body;
 
     bindListToolbar(box, {
       onPrev: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() - 1, 1)),

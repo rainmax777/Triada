@@ -23,7 +23,8 @@ import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './view
 import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
 import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
 import { openBugReport, FeedbackPage } from './views-feedback.js';
-import { OpsPage, NotificationsPage, openMyNotifications } from './views-ops.js';
+import { MonitoringPage } from './views-monitoring.js';
+import { NotificationsPage, openMyNotifications } from './views-notifications.js';
 import { openSearch } from './views-search.js';
 import {
   StudentsPage, ParentsPage, TrainersPage, GroupsPage, TariffsPage, CatalogsPage,
@@ -105,8 +106,8 @@ const ROUTES = {
   updates: { title: 'Обновления', render: UpdatesPage, owner: true, permission: 'updates' },
   feedback: { title: 'Ошибки', render: FeedbackPage, owner: true },
   messages: { title: 'Настройка сообщений', render: MessagesPage, owner: true, permission: 'settings' },
-  // «Операции» — раздел владельца: администратору он не нужен
-  ops: { title: 'Операции', render: OpsPage, owner: true },
+  // «Мониторинг» — раздел владельца: администратору он не нужен
+  monitoring: { title: 'Мониторинг', render: MonitoringPage, owner: true },
   notifications: { title: 'Уведомления', render: NotificationsPage },
   'trainer-students': { title: 'Мои ученики', render: TrainerStudentsPage, permission: 'trainer' },
   'trainer-salary': { title: 'Зарплата', render: TrainerSalaryPage, permission: 'trainer' },
@@ -161,7 +162,7 @@ const NAV = {
       items: [
         { route: 'messages', label: 'Настройка сообщений', icon: 'inbox' },
         { route: 'audit', label: 'Журнал', icon: 'history' },
-        { route: 'ops', label: 'Операции', icon: 'chart' },
+        { route: 'monitoring', label: 'Мониторинг', icon: 'chart' },
         { route: 'updates', label: 'Обновления', icon: 'download' },
         { route: 'feedback', label: 'Ошибки', icon: 'alert' }
       ]
@@ -1142,6 +1143,7 @@ function firstRoute() {
 async function renderRoute() {
   if (!state.user) return;
   const route = (location.hash.replace(/^#\/?/, '').split('?')[0] || firstRoute());
+  if (route === 'ops') { location.hash = '#/monitoring'; return; }
   let def = ROUTES[route];
   if (!canOpenRoute(route)) {
     location.hash = '#/' + firstRoute();

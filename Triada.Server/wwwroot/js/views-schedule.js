@@ -1,9 +1,9 @@
 import { api } from './api.js';
 import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
 import {
-  esc, money, fmtDate, fmtTime, fmtDateFull, isoDate, todayISO, Calendar, openModal, confirmBox,
-  field, formValues, toast, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
-  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate
+  esc, money, fmtDate, fmtTime, fmtDateFull, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox,
+  field, formValues, toast, table, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
+  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate, openSectionModal
 } from './ui.js';
 
 const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
@@ -74,6 +74,16 @@ async function calendarPage(root, mode) {
   let view = 'list';
   try { view = localStorage.getItem('triada.calview') === 'grid' ? 'grid' : 'list'; } catch (e) { view = 'list'; }
 
+  const actions = isOwnerMode
+    ? `<button class="btn btn-primary" data-act="new" type="button">+ Занятие</button>
+       <button class="btn" data-act="generate" type="button">Сгенерировать по шаблону</button>
+       <button class="btn" data-act="conflicts" type="button">Проверить конфликты</button>
+       <button class="btn" data-act="import" type="button">Импорт Excel</button>
+       <button class="btn btn-danger" data-act="clear-comments" type="button">Очистить комментарии</button>`
+    : isAdminMode
+      ? '<button class="btn" data-act="conflicts" type="button">Проверить конфликты</button>'
+      : '';
+
   root.innerHTML = `
     <div class="page-head">
       <div>
@@ -82,11 +92,7 @@ async function calendarPage(root, mode) {
           : isAdminMode ? 'Все группы и преподаватели. Нажмите на занятие, чтобы отметить посещения.'
           : 'Нажмите на занятие, чтобы отметить посещения.'}</div>
       </div>
-      ${isOwnerMode ? `<div class="actions">
-        <button class="btn btn-primary" data-act="new" type="button">+ Занятие</button>
-        <button class="btn" data-act="generate" type="button">Сгенерировать по шаблону</button>
-        <button class="btn btn-danger" data-act="clear-comments" type="button">Очистить комментарии</button>
-      </div>` : ''}
+      ${actions ? `<div class="actions">${actions}</div>` : ''}
     </div>
 
     <div class="card tight" id="schedule-filters" style="margin-bottom:14px">
@@ -106,7 +112,10 @@ async function calendarPage(root, mode) {
 
   const fGroup = root.querySelector('select[name="f-group"]');
   if (fGroup) fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
+  const conflictsBtn = root.querySelector('[data-act="conflicts"]');
+  if (conflictsBtn) conflictsBtn.onclick = () => openConflictsModal();
   if (isOwnerMode) {
+    root.querySelector('[data-act="import"]').onclick = () => openImportModal();
     const fTrainer = root.querySelector('select[name="f-trainer"]');
     fTrainer.onchange = () => { filters.trainerId = fTrainer.value; load(); };
     root.querySelector('[data-act="new"]').onclick = () => openLessonForm({
@@ -199,7 +208,7 @@ async function calendarPage(root, mode) {
           <span class="badge">${visible.length} ${plural(visible.length, ['занятие', 'занятия', 'занятий'])}</span>
           <div class="list-actions">
             <button class="chip${onlyUpcoming ? ' active' : ''}" data-act="upcoming" type="button"
-              aria-pressed="${onlyUpcoming}">Только будущие</button>
+              aria-pressed="${onlyUpcoming}">${onlyUpcoming ? 'Показать прошедшие' : 'Только будущие'}</button>
             <button class="btn btn-sm" data-act="print" type="button">Печать</button>
           </div>
         </div>
@@ -627,4 +636,88 @@ export async function TrainerSalaryPage(root) {
   };
   input.onchange = load;
   await load();
+}
+
+/* ---------- конфликты расписания: кнопка «Проверить конфликты» ---------- */
+function openConflictsModal() {
+  openSectionModal('Конфликты расписания', renderConflicts);
+}
+
+async function renderConflicts(body) {
+  const from = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const to = isoDate(new Date(new Date().getFullYear(), new Date().getMonth() + 2, 0));
+  body.innerHTML = `
+    <div class="form-row">
+      ${field({ name: 'from', label: 'С даты', type: 'date', value: from })}
+      ${field({ name: 'to', label: 'По дату', type: 'date', value: to })}
+    </div>
+    <button class="btn btn-primary" data-act="load" type="button">Проверить</button>
+    <p class="small muted" style="margin-top:8px">Проверяются занятия, где один преподаватель ведёт два занятия одновременно,
+      а также две группы в одно время. Новые занятия с конфликтом блокируются, если в настройках включено <span class="mono">conflict_block</span>.</p>
+    <div id="conflict-result" style="margin-top:10px"></div>`;
+  const box = body.querySelector('#conflict-result');
+  const load = async () => {
+    const v = formValues(body);
+    box.innerHTML = '<div class="empty">Проверяем…</div>';
+    try {
+      const d = await api.get(`/api/ops/conflicts?from=${encodeURIComponent(v.from)}&to=${encodeURIComponent(v.to)}`);
+      box.innerHTML = d.count
+        ? `<div class="notice bad" style="margin-bottom:10px">Найдено конфликтов: ${d.count}</div>`
+          + table([{ label: 'Причина' }, { label: 'Занятие 1' }, { label: 'Занятие 2' }, { label: 'Площадка' }],
+            d.items, (r) => `<tr>
+              <td>${esc(r.reason)}</td>
+              <td class="small"><b>${esc(fmtDateTime(r.a_start))}</b><div class="muted">${esc(r.a_group_name || '')} · ${esc(r.a_trainer_names || '—')}</div></td>
+              <td class="small"><b>${esc(fmtDateTime(r.b_start))}</b><div class="muted">${esc(r.b_group_name || '')} · ${esc(r.b_trainer_names || '—')}</div></td>
+              <td class="small">${esc(r.location_name || '—')}</td>
+            </tr>`)
+        : '<div class="notice">Конфликтов не найдено.</div>';
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+  };
+  body.querySelector('[data-act="load"]').onclick = load;
+  await load();
+}
+
+/* ---------- импорт занятий из Excel: кнопка «Импорт Excel» ---------- */
+function openImportModal() {
+  openSectionModal('Импорт занятий из Excel', renderImport);
+}
+
+async function renderImport(body) {
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3>Импорт занятий</h3></div>
+      <p class="small muted">Поддерживаются файлы Excel (.xlsx) и CSV. Колонки: <b>Дата</b>, <b>Время</b>, <b>Группа</b>,
+        <b>Преподаватель</b>, <b>Площадка</b>, <b>Тема</b>, <b>Длительность</b>. Названия групп, преподавателей и площадок
+        должны совпадать с базой. Существующие занятия и конфликты пропускаются.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <a class="btn" href="/api/ops/import/template">Скачать шаблон CSV</a>
+        <label class="btn btn-primary" style="cursor:pointer">Выбрать файл
+          <input id="import-file" type="file" accept=".xlsx,.xlsm,.csv" style="display:none">
+        </label>
+        <span id="import-name" class="small muted"></span>
+      </div>
+      <div id="import-result" style="margin-top:12px"></div>
+    </div>`;
+
+  const input = body.querySelector('#import-file');
+  const name = body.querySelector('#import-name');
+  const result = body.querySelector('#import-result');
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    name.textContent = file.name;
+    if (!(await confirmBox(`Импортировать занятия из файла ${file.name}?`, { okText: 'Импортировать', danger: false }))) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    result.innerHTML = '<div class="empty">Импортируем…</div>';
+    try {
+      const d = await api.postForm('/api/ops/import/lessons', fd);
+      result.innerHTML = `<div class="notice ${d.errors?.length ? '' : 'good'}">
+        Строк: ${d.rows}. Создано: <b>${d.created}</b>. Пропущено: ${d.skipped}.
+        ${(d.errors || []).length ? `<div style="margin-top:8px"><b>Замечания:</b><ul style="margin:6px 0 0 18px">${d.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+      </div>`;
+      input.value = '';
+      name.textContent = '';
+    } catch (e) { result.innerHTML = `${errorNotice(e)}`; }
+  };
 }

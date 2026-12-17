@@ -130,7 +130,7 @@ public static class OpsApi
                         ["started_on"] = Db.Today(), ["active"] = 1
                     });
                 Notify.Add(c, user.Id, "info", "Ученик зачислен из листа ожидания",
-                    $"Запись №{id} переведена в «Зачислен».", "#/ops", "");
+                    $"Запись №{id} переведена в «Зачислен».", "#/groups", "");
             }
             Audit.Write(c, user.Id, "waitlist_update", "waitlist", id, status);
             return Api.Ok(new { ok = true });

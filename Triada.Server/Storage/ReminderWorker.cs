@@ -136,7 +136,7 @@ public sealed class ReminderWorker : BackgroundService
                 ("@d", today + "%")) > 0)
             Notify.Staff(c, "info", "Пробные занятия сегодня",
                 "На сегодня запланированы пробные занятия. Проверьте воронку пробных.",
-                "#/ops", $"trials-today:{dayKey}", "trials");
+                "#/students", $"trials-today:{dayKey}", "trials");
 
         var backup = BackupStore.ReadStatus(_db);
         var alertHours = Notify.Int(c, "backup_alert_hours", 36);
@@ -145,16 +145,16 @@ public sealed class ReminderWorker : BackgroundService
             stale = (now - at).TotalHours > alertHours;
         if (backup.LastError.Length > 0)
             Notify.Monitoring(c, "alert", "Резервная копия не создана",
-                backup.LastError, "#/ops", $"backup-error:{dayKey}", "backup");
+                backup.LastError, "#/monitoring", $"backup-error:{dayKey}", "backup");
         else if (stale)
             Notify.Monitoring(c, "alert", "Резервная копия устарела",
                 backup.LastSuccessAt.Length == 0
                     ? "Проверенных копий ещё нет."
                     : $"Последняя копия: {backup.LastSuccessAt}.",
-                "#/ops", $"backup-stale:{dayKey}", "backup");
+                "#/monitoring", $"backup-stale:{dayKey}", "backup");
         else if (backup.ExternalDir.Length > 0 && backup.ExternalError.Length > 0)
             Notify.Monitoring(c, "alert", "Внешняя копия не создана",
-                backup.ExternalError, "#/ops", $"backup-external:{dayKey}", "backup");
+                backup.ExternalError, "#/monitoring", $"backup-external:{dayKey}", "backup");
 
         // Компьютер и диск: пороги задаются в настройках школы.
         var diskLimitGb = Math.Clamp(Notify.Int(c, "alert_disk_free_gb", 5), 1, 1000);
@@ -167,7 +167,7 @@ public sealed class ReminderWorker : BackgroundService
                 Notify.Monitoring(c, "alert", "Мало места на диске",
                     $"Свободно {freeGb:0.#} ГБ из {drive.TotalSize / 1024d / 1024d / 1024d:0.#} ГБ (порог {diskLimitGb} ГБ). " +
                     "Проверьте резервные копии, обновления и скриншоты обращений.",
-                    "#/ops", $"disk-low:{dayKey}");
+                    "#/monitoring", $"disk-low:{dayKey}");
         }
         catch { /* диск может быть недоступен */ }
 
@@ -177,12 +177,12 @@ public sealed class ReminderWorker : BackgroundService
             Notify.Monitoring(c, "alert", "Высокая загрузка памяти",
                 $"Память компьютера занята на {machine.MemoryLoadPercent}% (порог {memoryLimit}%). " +
                 "Закройте лишние программы или перезагрузите ПК.",
-                "#/ops", $"memory-high:{dayKey}");
+                "#/monitoring", $"memory-high:{dayKey}");
         var cpuLimit = Math.Clamp(Notify.Int(c, "alert_cpu_percent", 90), 50, 100);
         if (machine.CpuPercent is double cpu && cpu >= cpuLimit)
             Notify.Monitoring(c, "alert", "Высокая загрузка процессора",
                 $"Процессор компьютера загружен на {cpu:0.#}% (порог {cpuLimit}%).",
-                "#/ops", $"cpu-high:{dayKey}");
+                "#/monitoring", $"cpu-high:{dayKey}");
 
         // Срок хранения скриншотов обращений: старые файлы удаляются, текст остаётся.
         var cleanupDay = Convert.ToString(c.Scalar("SELECT value FROM settings WHERE key='privacy_cleanup_day'")) ?? "";

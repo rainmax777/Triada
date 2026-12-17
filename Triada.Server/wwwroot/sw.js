@@ -1,6 +1,6 @@
 /* Сервис-воркер: кэш оболочки приложения, данные — всегда с сервера,
    push-уведомления о важных событиях. */
-const CACHE = 'triada-v16';
+const CACHE = 'triada-v18';
 const SHELL = [
   '/',
   '/index.html',
@@ -14,7 +14,9 @@ const SHELL = [
   '/js/views-schedule.js',
   '/js/views-me.js',
   '/js/views-admin.js',
-  '/js/views-ops.js',
+  '/js/views-monitoring.js',
+  '/js/views-notifications.js',
+  '/js/views-sections.js',
   '/js/views-feedback.js',
   '/js/views-search.js',
   '/icons/icon-192.png',

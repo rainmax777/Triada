@@ -430,3 +430,16 @@ export function table(columns, rows, renderRow, emptyText = 'Пока пусто
     <tbody>${rows.map(renderRow).join('')}</tbody>
   </table></div>`;
 }
+
+/* ---------- окно раздела: заголовок, тело с загрузкой и кнопка «Закрыть» ---------- */
+export function openSectionModal(title, render) {
+  const m = openModal({
+    title,
+    wide: true,
+    content: '<div data-modal-body><div class="empty">Загрузка…</div></div>',
+    footer: '<button class="btn" data-act="close" type="button">Закрыть</button>'
+  });
+  m.root.querySelector('[data-act="close"]').onclick = m.close;
+  const body = m.root.querySelector('[data-modal-body]');
+  render(body).catch((e) => { body.innerHTML = `${errorNotice(e)}`; });
+}

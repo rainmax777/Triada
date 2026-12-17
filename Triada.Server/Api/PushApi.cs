@@ -381,9 +381,9 @@ public static class PushApi
             if (target is null) return Api.Fail("Пользователь не найден", 404);
 
             // ссылка ведёт туда, куда получатель действительно может попасть:
-            // ученику и родителю — в личные уведомления, персоналу — в «Операции»
+            // ученику и родителю — в личные уведомления, персоналу — в уведомления
             var role = Convert.ToString(target["role"]) ?? "";
-            var link = Notify.LinkFor(role, "#/ops");
+            var link = Notify.LinkFor(role, "#/notifications");
             Notify.Add(c, userId.Value, "test", "Тестовое сообщение", text, link);
             var devices = PushNotifications.DeviceCount(c, userId.Value);
             Audit.Write(c, owner.Id, "notification_test", "user", userId, $"devices={devices} link={link}");

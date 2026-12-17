@@ -9,6 +9,9 @@ import {
   isHidden, sumOf, bindActivate,
   METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
+import {
+  openTrialsModal, openWaitlistModal, openReconciliationModal
+} from './views-sections.js';
 
 const btn = (label, act, cls = '') => `<button class="btn ${cls}" data-act="${act}" type="button">${label}</button>`;
 const trainerIdsOf = (row) => String(row?.trainer_ids || row?.trainer_id || '')
@@ -47,8 +50,9 @@ async function usersPage(root, role) {
       : [{ label: 'Ученик' }, { label: 'Площадка' }, { label: 'Родители' }, { label: 'Группы' }, { label: 'Долг' }, { label: 'Статус' }, { label: '', num: true }];
 
   const bulkPasswords = role === 'student' ? btn('Пароли учеников', 'passwords') : '';
+  const trialsBtn = role === 'student' && isOwner() ? btn('Пробные', 'trials') : '';
   root.innerHTML = head(titles[role][0], titles[role][1],
-    `${role === 'student' ? exportLink('students', {}, 'Экспорт') : ''}${bulkPasswords}${btn('+ Добавить', 'add', 'btn-primary')}`)
+    `${role === 'student' ? exportLink('students', {}, 'Экспорт') : ''}${trialsBtn}${bulkPasswords}${btn('+ Добавить', 'add', 'btn-primary')}`)
     + table(columns, rows, (u) => {
       const actions = `<div class="row-actions">
         ${iconBtn('Изменить', 'edit', 'Редактировать')}
@@ -87,6 +91,7 @@ async function usersPage(root, role) {
 
   root.querySelector('[data-act="add"]').onclick = () => openUserForm(role, null, () => usersPage(root, role));
   if (bulkPasswords) root.querySelector('[data-act="passwords"]').onclick = () => openBulkPasswords(rows);
+  if (trialsBtn) root.querySelector('[data-act="trials"]').onclick = () => openTrialsModal();
 
   root.querySelectorAll('tr[data-id]').forEach((tr) => {
     const user = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
@@ -553,6 +558,7 @@ async function crudPage(root, cfg) {
     const extra = cfg.bindExtra ? cfg.bindExtra(tr, row, () => crudPage(root, cfg)) : null;
     void extra;
   });
+  if (cfg.onReady) cfg.onReady(root);
 }
 
 async function openResourceForm(cfg, row, onSaved) {
@@ -602,10 +608,15 @@ export function GroupsPage(root) {
       <td class="small">${esc(g.level || '—')}</td>
       <td class="num">${g.students_count}</td>
       <td>${badgeActive(g.active)}</td>`,
+    actions: isOwner() ? btn('Лист ожидания', 'waitlist') : '',
     rowActions: (g) => iconBtn('Ученики', 'members', 'Состав группы'),
     bindExtra: (tr, row, refresh) => {
       const b = tr.querySelector('[data-act="members"]');
       b.onclick = () => openGroupMembers(row, refresh);
+    },
+    onReady: (root) => {
+      const w = root.querySelector('[data-act="waitlist"]');
+      if (w) w.onclick = () => openWaitlistModal();
     },
     fields: (g) => [
       { name: 'name', label: 'Название группы', required: true, wide: true },
@@ -856,8 +867,9 @@ export function WeekdayPage(root) {
 export async function PaymentsPage(root) {
   const from = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const to = todayISO();
+  const reconBtn = isOwner() ? btn('Сверка оплат', 'reconcile') : '';
   root.innerHTML = head('Платежи', 'Поступления за период',
-    `${exportLink('payments', { from, to })}${btn('+ Принять оплату', 'add', 'btn-primary')}`)
+    `${reconBtn}${exportLink('payments', { from, to })}${btn('+ Принять оплату', 'add', 'btn-primary')}`)
     + `<div class="card tight" style="margin-bottom:14px"><div class="chips">
         ${field({ name: 'from', label: 'С даты', type: 'date', value: from })}
         ${field({ name: 'to', label: 'По дату', type: 'date', value: to })}
@@ -903,6 +915,7 @@ export async function PaymentsPage(root) {
 
   root.querySelector('[data-act="reload"]').onclick = load;
   root.querySelector('[data-act="add"]').onclick = () => openPaymentForm({ onSaved: load });
+  if (reconBtn) root.querySelector('[data-act="reconcile"]').onclick = () => openReconciliationModal();
   await load();
 }
 
@@ -1854,7 +1867,7 @@ export async function SettingsPage(root) {
             ${field({ name: 'alert_cpu_percent', label: 'Загрузка процессора, %', type: 'number', min: 50, max: 100, value: s.alert_cpu_percent || 90 })}
             ${field({ name: 'backup_alert_hours', label: 'Копия не создана дольше, ч', type: 'number', min: 1, value: s.backup_alert_hours || 36 })}
           </div>
-          <div class="form-hint" style="margin:-4px 0 12px">Проверка идёт каждые 10 минут; повторные уведомления за день не дублируются. Состояние всегда видно в «Операции → Мониторинг».</div>
+          <div class="form-hint" style="margin:-4px 0 12px">Проверка идёт каждые 10 минут; повторные уведомления за день не дублируются. Состояние всегда видно в разделе «Мониторинг».</div>
           <div class="section-title">Приватность (152-ФЗ)</div>
           ${field({ name: 'privacy_screenshot_days', label: 'Хранить скриншоты обращений, дней', type: 'number', min: 1, max: 3650, value: s.privacy_screenshot_days || 180, hint: 'Старые скриншоты удаляются автоматически; текст обращений и ответы остаются' })}
           <span class="small muted">Выгрузка персональных данных и обезличивание — в карточке пользователя.</span>
@@ -2374,7 +2387,7 @@ export async function MessagesPage(root) {
       const res = await api.post('/api/admin/notifications/test', {
         user_id: Number(v.user_id), text: v.text
       });
-      const where = res.link === '#/ops' ? '«Операции → Уведомления»' : '«Уведомления»';
+      const where = '«Уведомления»';
       box.innerHTML = `<div class="notice">
         ${res.devices > 0
           ? `Сообщение для «${esc(res.name)}» добавлено в ${where} и уходит в push на устройств: ${res.devices}.`

@@ -7,6 +7,7 @@ import {
 import { openLessonForm, openLessonModal, openGenerateModal } from './views-schedule.js';
 import { openMeLesson, openMeSubscription } from './views-me.js';
 import { openPaymentForm } from './views-admin.js';
+import { openAnalyticsModal } from './views-sections.js';
 
 // Плитка-показатель. С href становится ссылкой: на неё видно, что можно нажать.
 function stat(label, value, hint = '', cls = '', href = '') {
@@ -60,6 +61,7 @@ export async function OwnerDashboard(root) {
         <div class="desc">${esc(fmtDateTime(new Date().toISOString()))} · всё по школе в одном месте</div>
       </div>
       <div class="actions">
+        <button class="btn" data-act="analytics" type="button">Аналитика</button>
         <button class="btn btn-primary" data-act="new-lesson" type="button">+ Занятие</button>
         <button class="btn" data-act="pay" type="button">+ Оплата</button>
         <a class="btn" href="/api/admin/export/finance.xlsx" download>Финансы в Excel</a>
@@ -70,7 +72,7 @@ export async function OwnerDashboard(root) {
     <div class="grid grid-4">
       ${stat('Ученики', s.students, `${s.groups} групп · ${s.lessons_week} занятий на неделе`, '', '#/students')}
       ${stat('Доход за месяц', money(s.income_month), `Расходы: ${money(s.expenses_month)}`, 'accent', '#/payments')}
-      ${stat('Прибыль за месяц', money(s.profit_month), s.profit_month >= 0 ? 'Плюс' : 'Минус', s.profit_month >= 0 ? 'good' : 'bad', '#/ops')}
+      ${stat('Прибыль за месяц', money(s.profit_month), s.profit_month >= 0 ? 'Плюс' : 'Минус', s.profit_month >= 0 ? 'good' : 'bad')}
       ${stat('Долги', money(s.debt_total), `${s.debtors_count} ${plural(s.debtors_count, ['ученик', 'ученика', 'учеников'])}`, 'bad', '#/debtors')}
     </div>
 
@@ -123,6 +125,7 @@ export async function OwnerDashboard(root) {
     </div>`;
 
   bindLessons(root, (id) => openLessonModal(id, () => OwnerDashboard(root)));
+  root.querySelector('[data-act="analytics"]').onclick = () => openAnalyticsModal();
   root.querySelector('[data-act="new-lesson"]').onclick = () => openLessonForm({ onSaved: () => OwnerDashboard(root) });
   root.querySelector('[data-act="pay"]').onclick = () => openPaymentForm({ onSaved: () => OwnerDashboard(root) });
   root.querySelector('[data-act="generate"]').onclick = () => openGenerateModal(() => OwnerDashboard(root));

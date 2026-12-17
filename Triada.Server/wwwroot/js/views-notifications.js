@@ -26,6 +26,39 @@ const notificationCard = (n, withDelivery = false) => `
     </div>
   </div>`;
 
+/* Общий код кнопок «Прочитано», «Отметить все», «Очистить все» для страницы и окна. */
+function bindNotificationActions({ root, base, reload, onCleared }) {
+  const changed = () => window.dispatchEvent(new Event('triada:unread'));
+  root.querySelectorAll('[data-read]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api.post(`${base}/read`, { id: Number(btn.dataset.read) });
+        changed();
+        await reload();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  });
+  const readAll = root.querySelector('[data-act="read-all"]');
+  if (readAll) readAll.onclick = async () => {
+    try {
+      await api.post(`${base}/read`, { all: true });
+      changed();
+      await reload();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  const clearAll = root.querySelector('[data-act="clear"]');
+  if (clearAll) clearAll.onclick = async () => {
+    if (!(await confirmBox('Удалить все уведомления? Это действие нельзя отменить.', { okText: 'Очистить' }))) return;
+    try {
+      await api.post(`${base}/clear`, {});
+      onCleared?.();
+      changed();
+      toast('Уведомления очищены', 'good');
+      await reload();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
 async function renderNotifications(body) {
   const d = await api.get('/api/ops/notifications');
   const all = d.items || [];
@@ -69,37 +102,12 @@ async function renderNotifications(body) {
     });
   };
 
-  body.querySelectorAll('[data-read]').forEach((btn) => {
-    btn.onclick = async () => {
-      try {
-        await api.post('/api/ops/notifications/read', { id: Number(btn.dataset.read) });
-        window.dispatchEvent(new Event('triada:unread'));
-        await renderNotifications(body);
-      } catch (e) { toast(e.message, 'bad'); }
-    };
+  bindNotificationActions({
+    root: body,
+    base: '/api/ops/notifications',
+    reload: () => renderNotifications(body),
+    onCleared: () => { notifyLimit = 30; }
   });
-  const readAll = body.querySelector('[data-act="read-all"]');
-  if (readAll) readAll.onclick = async () => {
-    try {
-      await api.post('/api/ops/notifications/read', { all: true });
-      window.dispatchEvent(new Event('triada:unread'));
-      await renderNotifications(body);
-    } catch (e) { toast(e.message, 'bad'); }
-  };
-
-  // очистка: человек удаляет все свои уведомления одной кнопкой
-  const clearAll = body.querySelector('[data-act="clear"]');
-  if (clearAll) clearAll.onclick = async () => {
-    if (!(await confirmBox('Удалить все уведомления? Это действие нельзя отменить.',
-      { okText: 'Очистить' }))) return;
-    try {
-      await api.post('/api/ops/notifications/clear', {});
-      notifyLimit = 30;
-      window.dispatchEvent(new Event('triada:unread'));
-      toast('Уведомления очищены', 'good');
-      await renderNotifications(body);
-    } catch (e) { toast(e.message, 'bad'); }
-  };
 }
 
 /* Личные уведомления: своя учётная запись. Разработчик видит их отдельно от выбранного кабинета. */
@@ -132,29 +140,7 @@ export function openMyNotifications() {
         ? `<div style="display:flex;flex-direction:column;gap:8px">${items.map((n) => notificationCard(n)).join('')}</div>`
         : emptyState('Уведомлений пока нет');
 
-      box.querySelectorAll('[data-read]').forEach((btn) => {
-        btn.onclick = async () => {
-          try {
-            await api.post('/api/me/notifications/read', { id: Number(btn.dataset.read) });
-            await load();
-          } catch (e) { toast(e.message, 'bad'); }
-        };
-      });
-      actions.querySelector('[data-act="read-all"]')?.addEventListener('click', async () => {
-        try {
-          await api.post('/api/me/notifications/read', { all: true });
-          await load();
-        } catch (e) { toast(e.message, 'bad'); }
-      });
-      actions.querySelector('[data-act="clear"]')?.addEventListener('click', async () => {
-        if (!(await confirmBox('Удалить все ваши уведомления? Это действие нельзя отменить.',
-          { okText: 'Очистить' }))) return;
-        try {
-          await api.post('/api/me/notifications/clear', {});
-          toast('Уведомления очищены', 'good');
-          await load();
-        } catch (e) { toast(e.message, 'bad'); }
-      });
+      bindNotificationActions({ root, base: '/api/me/notifications', reload: load });
     } catch (e) {
       actions.innerHTML = '';
       box.innerHTML = `${errorNotice(e, 'Не удалось загрузить уведомления')}`;

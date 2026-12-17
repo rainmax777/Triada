@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { state } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, announcementCard, emptyState,
-  avatar, plural, methodBadge, bindActivate
+  avatar, plural, methodBadge, bindActivate, actionButton, bindAction
 } from './ui.js';
 import { openLessonForm, openLessonModal, openGenerateModal } from './views-schedule.js';
 import { openMeLesson, openMeSubscription } from './views-me.js';
@@ -61,7 +61,7 @@ export async function OwnerDashboard(root) {
         <div class="desc">${esc(fmtDateTime(new Date().toISOString()))} · всё по школе в одном месте</div>
       </div>
       <div class="actions">
-        <button class="btn" data-act="analytics" type="button">Аналитика</button>
+        ${actionButton('Аналитика', 'analytics')}
         <button class="btn btn-primary" data-act="new-lesson" type="button">+ Занятие</button>
         <button class="btn" data-act="pay" type="button">+ Оплата</button>
         <a class="btn" href="/api/admin/export/finance.xlsx" download>Финансы в Excel</a>
@@ -125,7 +125,7 @@ export async function OwnerDashboard(root) {
     </div>`;
 
   bindLessons(root, (id) => openLessonModal(id, () => OwnerDashboard(root)));
-  root.querySelector('[data-act="analytics"]').onclick = () => openAnalyticsModal();
+  bindAction(root, 'analytics', () => openAnalyticsModal());
   root.querySelector('[data-act="new-lesson"]').onclick = () => openLessonForm({ onSaved: () => OwnerDashboard(root) });
   root.querySelector('[data-act="pay"]').onclick = () => openPaymentForm({ onSaved: () => OwnerDashboard(root) });
   root.querySelector('[data-act="generate"]').onclick = () => openGenerateModal(() => OwnerDashboard(root));

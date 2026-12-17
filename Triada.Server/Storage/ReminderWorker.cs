@@ -1,3 +1,4 @@
+using System.Globalization;
 using Triada.Api;
 using Triada.Data;
 
@@ -195,6 +196,27 @@ public sealed class ReminderWorker : BackgroundService
                 Notify.Staff(c, "info", "Очищены старые скриншоты обращений",
                     $"Удалено файлов: {removed}. Тексты обращений и ответы сохранены.",
                     "#/feedback", $"screens-clean:{dayKey}", "general");
+        }
+
+        // Самопроверка раз в неделю: итог приходит владельцу в уведомления.
+        var lastCheck = Convert.ToString(c.Scalar("SELECT value FROM settings WHERE key='selfcheck_last'")) ?? "";
+        var due = !DateTime.TryParseExact(lastCheck, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                      DateTimeStyles.None, out var lastDate) || (DateTime.Today - lastDate.Date).TotalDays >= 7;
+        if (due)
+        {
+            OpsApi.SelfCheckResult? result = null;
+            try { result = OpsApi.SelfCheck(_db); }
+            catch (Exception ex) { _logger.LogError(ex, "Scheduled selfcheck error"); }
+            if (result is not null)
+            {
+                c.Exec("INSERT INTO settings(key,value) VALUES('selfcheck_last',@v) " +
+                       "ON CONFLICT(key) DO UPDATE SET value=@v", ("@v", today));
+                Notify.Owner(c, result.ok ? "info" : "warning",
+                    result.ok ? "Самопроверка пройдена" : "Самопроверка нашла проблемы",
+                    result.ok ? $"Все проверки пройдены: {result.total}."
+                        : $"Проблем: {result.failed} из {result.total}. Откройте «Мониторинг» → «Самопроверка».",
+                    "#/monitoring", $"selfcheck:{today}", "monitoring");
+            }
         }
     }
 }

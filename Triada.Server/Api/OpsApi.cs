@@ -921,7 +921,16 @@ public static class OpsApi
     }
 
     // ======================= самопроверка =======================
-    private static object SelfCheck(Db db)
+    public sealed class SelfCheckResult
+    {
+        public bool ok { get; init; }
+        public int failed { get; init; }
+        public int total { get; init; }
+        public List<object> checks { get; init; } = new();
+        public string checked_at { get; init; } = "";
+    }
+
+    public static SelfCheckResult SelfCheck(Db db)
     {
         var checks = new List<object>();
         var failedChecks = 0;
@@ -1000,7 +1009,11 @@ public static class OpsApi
             try { if (File.Exists(temp + "-shm")) File.Delete(temp + "-shm"); } catch { }
         }
 
-        return new { ok = failedChecks == 0, failed = failedChecks, total = checks.Count, checks, checked_at = Db.Now() };
+        return new SelfCheckResult
+        {
+            ok = failedChecks == 0, failed = failedChecks, total = checks.Count,
+            checks = checks, checked_at = Db.Now()
+        };
     }
 
     // ======================= импорт Excel =======================

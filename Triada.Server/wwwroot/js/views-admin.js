@@ -6,14 +6,14 @@ import {
 import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
-  isHidden, sumOf, bindActivate,
+  isHidden, sumOf, bindActivate, actionButton, bindAction,
   METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
 import {
   openTrialsModal, openWaitlistModal, openReconciliationModal
 } from './views-sections.js';
 
-const btn = (label, act, cls = '') => `<button class="btn ${cls}" data-act="${act}" type="button">${label}</button>`;
+const btn = (label, act, cls = '') => actionButton(label, act, cls ? 'btn ' + cls : 'btn');
 const trainerIdsOf = (row) => String(row?.trainer_ids || row?.trainer_id || '')
   .split(',').map((x) => x.trim()).filter(Boolean);
 const iconBtn = (label, act, title, cls = '') => `<button class="btn btn-sm ${cls}" data-act="${act}" type="button" title="${esc(title)}">${label}</button>`;
@@ -50,7 +50,7 @@ async function usersPage(root, role) {
       : [{ label: 'Ученик' }, { label: 'Площадка' }, { label: 'Родители' }, { label: 'Группы' }, { label: 'Долг' }, { label: 'Статус' }, { label: '', num: true }];
 
   const bulkPasswords = role === 'student' ? btn('Пароли учеников', 'passwords') : '';
-  const trialsBtn = role === 'student' && isOwner() ? btn('Пробные', 'trials') : '';
+  const trialsBtn = role === 'student' && isOwner() ? actionButton('Пробные', 'trials') : '';
   root.innerHTML = head(titles[role][0], titles[role][1],
     `${role === 'student' ? exportLink('students', {}, 'Экспорт') : ''}${trialsBtn}${bulkPasswords}${btn('+ Добавить', 'add', 'btn-primary')}`)
     + table(columns, rows, (u) => {
@@ -91,7 +91,7 @@ async function usersPage(root, role) {
 
   root.querySelector('[data-act="add"]').onclick = () => openUserForm(role, null, () => usersPage(root, role));
   if (bulkPasswords) root.querySelector('[data-act="passwords"]').onclick = () => openBulkPasswords(rows);
-  if (trialsBtn) root.querySelector('[data-act="trials"]').onclick = () => openTrialsModal();
+  bindAction(root, 'trials', () => openTrialsModal());
 
   root.querySelectorAll('tr[data-id]').forEach((tr) => {
     const user = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
@@ -608,7 +608,7 @@ export function GroupsPage(root) {
       <td class="small">${esc(g.level || '—')}</td>
       <td class="num">${g.students_count}</td>
       <td>${badgeActive(g.active)}</td>`,
-    actions: isOwner() ? btn('Лист ожидания', 'waitlist') : '',
+    actions: isOwner() ? actionButton('Лист ожидания', 'waitlist') : '',
     rowActions: (g) => iconBtn('Ученики', 'members', 'Состав группы'),
     bindExtra: (tr, row, refresh) => {
       const b = tr.querySelector('[data-act="members"]');
@@ -867,7 +867,7 @@ export function WeekdayPage(root) {
 export async function PaymentsPage(root) {
   const from = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const to = todayISO();
-  const reconBtn = isOwner() ? btn('Сверка оплат', 'reconcile') : '';
+  const reconBtn = isOwner() ? actionButton('Сверка оплат', 'reconcile') : '';
   root.innerHTML = head('Платежи', 'Поступления за период',
     `${reconBtn}${exportLink('payments', { from, to })}${btn('+ Принять оплату', 'add', 'btn-primary')}`)
     + `<div class="card tight" style="margin-bottom:14px"><div class="chips">
@@ -915,7 +915,7 @@ export async function PaymentsPage(root) {
 
   root.querySelector('[data-act="reload"]').onclick = load;
   root.querySelector('[data-act="add"]').onclick = () => openPaymentForm({ onSaved: load });
-  if (reconBtn) root.querySelector('[data-act="reconcile"]').onclick = () => openReconciliationModal();
+  bindAction(root, 'reconcile', () => openReconciliationModal());
   await load();
 }
 

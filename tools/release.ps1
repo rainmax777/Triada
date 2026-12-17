@@ -102,14 +102,14 @@ $managerStage = Join-Path $dist ("_manager-stage-" + $Version)
 Write-Host ("Релиз " + $Version)
 if (Test-Path -LiteralPath $stage) { Remove-ProjectPath $stage }
 if (Test-Path -LiteralPath $managerStage) { Remove-ProjectPath $managerStage }
-Write-Host "1/5  уборка временных файлов..."
+Write-Host "1/7  уборка временных файлов..."
 Invoke-Cleanup | Out-Null
 
-Write-Host "2/5  сборка Windows x64 (self-contained)..."
+Write-Host "2/7  сборка Windows x64 (self-contained)..."
 & dotnet publish (Join-Path $root 'Triada.Server\Triada.Server.csproj') -c Release -r win-x64 --self-contained true -p:Version=$Version -o $stage
 if ($LASTEXITCODE -ne 0) { throw "Сборка не удалась (код $LASTEXITCODE)" }
 
-Write-Host "3/5  сборка менеджера Triada.Manager.exe (self-contained, одним файлом)..."
+Write-Host "3/7  сборка менеджера Triada.Manager.exe (self-contained, одним файлом)..."
 & dotnet publish (Join-Path $root 'Triada.Manager\Triada.Manager.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -p:Version=$Version -o $managerStage
 if ($LASTEXITCODE -ne 0) { throw "Сборка менеджера не удалась (код $LASTEXITCODE)" }
 $managerExe = Join-Path $managerStage 'Triada.Manager.exe'
@@ -138,7 +138,15 @@ Copy-Item -LiteralPath $libSource -Destination (Join-Path $stage 'lib\triada.ps1
 
 Set-Content -LiteralPath (Join-Path $stage 'build.json') -Value ('{"version":"' + $Version + '"}') -Encoding ascii
 
-Write-Host ("4/5  архив dist\releases\Triada-" + $Version + ".zip ...")
+# Имя кеша оболочки привязано к версии: после обновления браузер берёт свежие файлы.
+$swPath = Join-Path $stage 'wwwroot\sw.js'
+if (-not (Test-Path -LiteralPath $swPath)) { throw "Нет файла оболочки: " + $swPath }
+$swText = [IO.File]::ReadAllText($swPath, [Text.Encoding]::UTF8)
+if ($swText -notmatch "const CACHE = '[^']*';") { throw "В sw.js не найдена строка CACHE" }
+$swText = ([regex]"const CACHE = '[^']*';").Replace($swText, "const CACHE = 'triada-" + $Version + "';", 1)
+[IO.File]::WriteAllText($swPath, $swText, (New-Object System.Text.UTF8Encoding($false)))
+
+Write-Host ("4/7  архив dist\releases\Triada-" + $Version + ".zip ...")
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 
@@ -149,13 +157,16 @@ if ($Notes -and $Notes.Trim().Length -gt 0) {
     Write-Host ('  заметки к релизу: ' + $notesPath)
 }
 
-Write-Host "5/5  очистка сцены и старых версий..."
+Write-Host "5/7  очистка сцены и старых версий..."
 Remove-ProjectPath $stage
 $pruned = Invoke-PruneReleases $Keep
 
 if (-not $NoPublish) {
-    Write-Host "6/6  публикация: локальный каталог и GitHub..."
+    Write-Host "6/7  публикация: локальный каталог и GitHub..."
     & (Join-Path $PSScriptRoot publish.ps1) -Version $Version -Notes $Notes
+    Write-Host "7/7  проверка публикации..."
+    & (Join-Path $PSScriptRoot verify-release.ps1) -Version $Version
+    if ($LASTEXITCODE -ne 0) { throw "Проверка публикации не удалась (код $LASTEXITCODE)" }
 }
 
 $size = [math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)

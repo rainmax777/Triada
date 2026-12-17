@@ -393,11 +393,12 @@ export function bindListToolbar(box, { onPrev, onNext, onToday }) {
   });
 }
 
-// Прокрутка к сегодняшнему дню: свой блок «сегодня», иначе ближайший будущий.
-export function scrollToToday(box) {
-  const today = todayISO();
+// Прокрутка к дню: выбранный день, иначе ближайший следующий, иначе последний прошедший.
+export function scrollToDay(box, day = todayISO()) {
   const marks = [...box.querySelectorAll('[data-day]')];
-  const target = marks.find((el) => el.dataset.day === today) || marks.find((el) => el.dataset.day > today);
+  const target = marks.find((el) => el.dataset.day === day)
+    || marks.find((el) => el.dataset.day > day)
+    || marks[marks.length - 1];
   if (target) target.scrollIntoView({ block: 'start' });
 }
 
@@ -408,6 +409,15 @@ export function daysTodayFirst(days, today = todayISO()) {
     ...days.filter((d) => d > today),
     ...days.filter((d) => d < today).reverse()
   ];
+}
+
+/* Кнопка в шапке раздела: единый вид и способ привязать действие. */
+export const actionButton = (label, act, cls = 'btn') =>
+  `<button class="${cls}" data-act="${act}" type="button">${esc(label)}</button>`;
+export function bindAction(root, act, run) {
+  const el = root.querySelector(`[data-act="${act}"]`);
+  if (el) el.onclick = run;
+  return !!el;
 }
 
 // Клик или Enter/Пробел по строке. Кнопки и ссылки внутри работают сами.

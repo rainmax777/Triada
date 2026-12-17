@@ -3,7 +3,8 @@ import { state, groupOptions, trainerOptions, locationOptions } from './store.js
 import {
   esc, money, fmtDate, fmtTime, fmtDateFull, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox,
   field, formValues, toast, table, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
-  listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate, openSectionModal
+  listToolbar, bindListToolbar, scrollToDay, daysTodayFirst, bindActivate, openSectionModal,
+  actionButton, bindAction
 } from './ui.js';
 
 const ATT_ORDER = ['present', 'late', 'absent', 'excused'];
@@ -75,13 +76,13 @@ async function calendarPage(root, mode) {
   try { view = localStorage.getItem('triada.calview') === 'grid' ? 'grid' : 'list'; } catch (e) { view = 'list'; }
 
   const actions = isOwnerMode
-    ? `<button class="btn btn-primary" data-act="new" type="button">+ Занятие</button>
-       <button class="btn" data-act="generate" type="button">Сгенерировать по шаблону</button>
-       <button class="btn" data-act="conflicts" type="button">Проверить конфликты</button>
-       <button class="btn" data-act="import" type="button">Импорт Excel</button>
-       <button class="btn btn-danger" data-act="clear-comments" type="button">Очистить комментарии</button>`
+    ? actionButton('+ Занятие', 'new', 'btn btn-primary')
+      + actionButton('Сгенерировать по шаблону', 'generate')
+      + actionButton('Проверить конфликты', 'conflicts')
+      + actionButton('Импорт Excel', 'import')
+      + actionButton('Очистить комментарии', 'clear-comments', 'btn btn-danger')
     : isAdminMode
-      ? '<button class="btn" data-act="conflicts" type="button">Проверить конфликты</button>'
+      ? actionButton('Проверить конфликты', 'conflicts')
       : '';
 
   root.innerHTML = `
@@ -112,18 +113,17 @@ async function calendarPage(root, mode) {
 
   const fGroup = root.querySelector('select[name="f-group"]');
   if (fGroup) fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
-  const conflictsBtn = root.querySelector('[data-act="conflicts"]');
-  if (conflictsBtn) conflictsBtn.onclick = () => openConflictsModal();
+  bindAction(root, 'conflicts', () => openConflictsModal());
   if (isOwnerMode) {
-    root.querySelector('[data-act="import"]').onclick = () => openImportModal();
+    bindAction(root, 'import', () => openImportModal());
     const fTrainer = root.querySelector('select[name="f-trainer"]');
     fTrainer.onchange = () => { filters.trainerId = fTrainer.value; load(); };
-    root.querySelector('[data-act="new"]').onclick = () => openLessonForm({
+    bindAction(root, 'new', () => openLessonForm({
       date: selectedDay,
       onSaved: () => load()
-    });
-    root.querySelector('[data-act="generate"]').onclick = () => openGenerateModal(() => load());
-    root.querySelector('[data-act="clear-comments"]').onclick = async () => {
+    }));
+    bindAction(root, 'generate', () => openGenerateModal(() => load()));
+    bindAction(root, 'clear-comments', async () => {
       if (!(await confirmBox('Очистить комментарии для учеников и родителей у всех занятий? Тема, заметка и история посещений не изменятся.', {
         title: 'Очистка комментариев', okText: 'Очистить'
       }))) return;
@@ -132,7 +132,7 @@ async function calendarPage(root, mode) {
         toast(`Комментарии очищены: ${res.cleared}`, 'good');
         await load();
       } catch (e) { toast(e.message, 'bad'); }
-    };
+    });
   }
 
   // После закрытия окна занятия возвращаемся на то же место списка.
@@ -179,7 +179,7 @@ async function calendarPage(root, mode) {
 
   // Список по дням: тот же состав занятий, что и в плитках, но строками.
   // Сверху сегодняшний день, затем будущие, затем прошедшие.
-  let scrollToday = false;
+  let scrollTargetDay = '';
   function renderList() {
     const box = root.querySelector('#list');
     const m = cal.month;
@@ -223,7 +223,7 @@ async function calendarPage(root, mode) {
       onNext: () => cal.setMonth(new Date(m.getFullYear(), m.getMonth() + 1, 1)),
       onToday: () => {
         selectedDay = todayISO();
-        scrollToday = true;
+        scrollTargetDay = selectedDay;
         const now = new Date();
         cal.setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
       }
@@ -236,9 +236,9 @@ async function calendarPage(root, mode) {
     });
     box.querySelector('[data-act="print"]')?.addEventListener('click', () => window.print());
     syncListOffsets(box);
-    if (scrollToday) {
-      scrollToday = false;
-      scrollToToday(box);
+    if (scrollTargetDay) {
+      scrollToDay(box, scrollTargetDay);
+      scrollTargetDay = '';
     }
   }
 
@@ -250,7 +250,16 @@ async function calendarPage(root, mode) {
     root.querySelector('#cal-card').style.display = view === 'list' ? 'none' : '';
     root.querySelector('#list').style.display = view === 'list' ? '' : 'none';
     root.querySelector('#day').style.display = view === 'list' ? 'none' : '';
-    if (view === 'list') renderList();
+    if (view === 'list') {
+      // Из календаря открываем месяц выбранного дня и прокручиваем к ближайшему занятию.
+      const d = new Date(`${selectedDay}T00:00:00`);
+      if (d.getFullYear() !== cal.month.getFullYear() || d.getMonth() !== cal.month.getMonth()) {
+        scrollTargetDay = selectedDay;
+        cal.setMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+      } else {
+        renderList();
+      }
+    }
   }
 
   root.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });

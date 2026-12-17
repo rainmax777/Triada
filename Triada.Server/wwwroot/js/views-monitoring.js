@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import {
-  esc, fmtDateTime, openModal, table, emptyState, roleLabel, head, errorNotice, bindActivate, openSectionModal
+  esc, fmtDateTime, openModal, table, emptyState, roleLabel, head, errorNotice, bindActivate, openSectionModal,
+  actionButton, bindAction
 } from './ui.js';
 
 const fmtSize = (n) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + ' ГБ'
@@ -45,9 +46,9 @@ let stopMonitorLive = null;
 
 export async function MonitoringPage(root) {
   root.innerHTML = head('Мониторинг', 'Состояние сервера, пользователи онлайн и резервные копии',
-    '<button class="btn" data-act="selfcheck" type="button">Самопроверка</button>')
+    actionButton('Самопроверка', 'selfcheck'))
     + '<div id="monitor-body"><div class="empty">Загрузка…</div></div>';
-  root.querySelector('[data-act="selfcheck"]').onclick = () => openSectionModal('Самопроверка', renderSelfCheck);
+  bindAction(root, 'selfcheck', () => openSectionModal('Самопроверка', renderSelfCheck));
   const body = root.querySelector('#monitor-body');
   try {
     await renderMonitoring(body);

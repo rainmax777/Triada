@@ -3,7 +3,7 @@ import { state, setting } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox, field, formValues,
   toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS,
-  sumMoney, errorNotice, listToolbar, bindListToolbar, scrollToToday, daysTodayFirst, bindActivate
+  sumMoney, errorNotice, listToolbar, bindListToolbar, scrollToDay, daysTodayFirst, bindActivate
 } from './ui.js';
 
 const CHILD_KEY = 'triada.child';
@@ -301,7 +301,7 @@ export async function MeSchedulePage(root) {
     });
     if (scrollToday) {
       scrollToday = false;
-      scrollToToday(box);
+      scrollToDay(box);
     }
   }
 

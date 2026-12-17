@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-17T08:32:02Z",
-    "latest":  "1.1.60",
+    "generatedAt":  "2026-12-17T08:54:38Z",
+    "latest":  "1.1.61",
     "releases":  [
+                     {
+                         "version":  "1.1.61",
+                         "releasedAt":  "2026-12-17",
+                         "notes":  "",
+                         "file":  "Triada-1.1.61.zip",
+                         "sizeBytes":  92183565,
+                         "sha256":  "73DFF30075F88265308708957D8B3CFF06B1E3B58AA92A4B18EAF351BC423798",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.61/Triada-1.1.61.zip"
+                     },
                      {
                          "version":  "1.1.60",
                          "releasedAt":  "2026-12-17",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92173711,
                          "sha256":  "8AFEA0CB877B6BAA607E667BD5EB85C4549B782936B86B324232B1B0AEF686B8",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.57/Triada-1.1.57.zip"
-                     },
-                     {
-                         "version":  "1.1.56",
-                         "releasedAt":  "2026-12-15",
-                         "notes":  "Вид интерфейса для каждого пользователя: значок приложения (включая эмблему школы), цветовые темы и свои цвета. Настройки хранятся в профиле и не зависят от других пользователей.",
-                         "file":  "Triada-1.1.56.zip",
-                         "sizeBytes":  91765945,
-                         "sha256":  "A4E69B243CE539D457BC3C862039591B709FB4091CC68C2B89E094F2A77C2AD9",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.56/Triada-1.1.56.zip"
                      }
                  ]
 }

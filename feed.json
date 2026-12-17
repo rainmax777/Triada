@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-17T07:44:44Z",
-    "latest":  "1.1.59",
+    "generatedAt":  "2026-12-17T08:32:02Z",
+    "latest":  "1.1.60",
     "releases":  [
+                     {
+                         "version":  "1.1.60",
+                         "releasedAt":  "2026-12-17",
+                         "notes":  "",
+                         "file":  "Triada-1.1.60.zip",
+                         "sizeBytes":  92183505,
+                         "sha256":  "2D7E81E4558E73027D97DA9E6394B62C420845E22AAF58C312F3DD8C034CBAAA",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.60/Triada-1.1.60.zip"
+                     },
                      {
                          "version":  "1.1.59",
                          "releasedAt":  "2026-12-17",
@@ -38,15 +47,6 @@
                          "sizeBytes":  91765945,
                          "sha256":  "A4E69B243CE539D457BC3C862039591B709FB4091CC68C2B89E094F2A77C2AD9",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.56/Triada-1.1.56.zip"
-                     },
-                     {
-                         "version":  "1.1.55",
-                         "releasedAt":  "2026-12-15",
-                         "notes":  "Сброс базы из менеджера сервера. Галка «Полный сброс» пересоздаёт владельца, администратора и разработчика со случайными паролями и пишет их в passwords-after-reset.txt.",
-                         "file":  "Triada-1.1.55.zip",
-                         "sizeBytes":  91727579,
-                         "sha256":  "D2670B5761FB23FB0B767F1A9AB3B3709C0D7DAE45E634502B127F71BC715A37",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.55/Triada-1.1.55.zip"
                      }
                  ]
 }

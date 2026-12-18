@@ -92,7 +92,7 @@ html, body {
 }
 
 body { min-height: 100dvh; overscroll-behavior-x: none; }
-.edge-zone { display: none; }
+.scrim { display: none; }
 a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 h1, h2, h3, h4 { margin: 0; font-weight: 800; letter-spacing: -.01em; }
@@ -534,26 +534,34 @@ td.num, th.num { text-align: right; white-space: nowrap; }
   .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 780px) {
-  /* --edge — ширина полосы у левого края (значение читает setupEdgeSwipe в app.js).
-     28px больше 24px, с которых Chrome забирает возврат, и равна отступу страницы,
-     поэтому полоса лежит только на пустом поле. */
+  /* --edge — отступ страницы от края на телефоне и зона, где быстрый свайп
+     браузер может принять за «назад» (то же число читает setupSwipe в app.js). */
   :root { --radius: 14px; --edge: 28px; }
+  /* Меню — полупрозрачное стекло: содержимое под ним размывается. */
   .sidebar {
-    position: fixed; left: 0; top: 0; height: 100dvh; width: 280px;
-    transform: translateX(-102%); transition: transform .22s cubic-bezier(.22, .61, .36, 1);
+    position: fixed; left: 0; top: 0; height: 100dvh; width: 280px; max-width: 84vw;
+    background: var(--bg-soft);
+    background: color-mix(in srgb, var(--bg-soft) 74%, transparent);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(24px) saturate(150%);
+    border-right: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+    border-radius: 0 22px 22px 0;
+    transform: translateX(-105%);
+    transition: transform .34s cubic-bezier(.22, .8, .24, 1), box-shadow .34s ease;
     will-change: transform; touch-action: pan-y;
-    box-shadow: var(--shadow);
   }
-  .sidebar.open { transform: translateX(0); }
-  .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); z-index: 25; }
-  /* полоса у левого края забирает горизонтальный жест у браузера:
-     touch-action: pan-y запрещает странице пан по горизонтали, и Chrome
-     не начинает возврат. Ширина равна отступу страницы — кнопки и ссылки
-     начинаются сразу за полосой. */
-  .edge-zone {
-    display: block; position: fixed; left: 0; top: 0; bottom: 0; width: var(--edge, 28px);
-    z-index: 24; background: transparent; touch-action: pan-y;
+  .sidebar.open {
+    transform: translateX(0);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .04), 0 24px 60px rgba(0, 0, 0, .5);
   }
+  /* Затемнение всегда в DOM и проявляется тем же темпом, что и меню. */
+  .scrim {
+    display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, .32); z-index: 25;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    opacity: 0; pointer-events: none;
+    transition: opacity .34s cubic-bezier(.22, .8, .24, 1);
+  }
+  .scrim.show { opacity: 1; pointer-events: auto; }
   .burger { display: grid; }
   .content { padding: 18px var(--edge, 28px) 90px; }
   .topbar { padding: 10px var(--edge, 28px); gap: 6px; }
@@ -665,7 +673,7 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 
 /* ---------- печать списка расписания ---------- */
 @media print {
-  .sidebar, .topbar, .scrim, .edge-zone, .chips, #view-switch, #cal-card, #day,
+  .sidebar, .topbar, .scrim, .chips, #view-switch, #cal-card, #day,
   #schedule-filters, .page-head .actions, .list-toolbar, .net-banner, .list-actions, .stat-go { display: none !important; }
   body { background: #fff; color: #000; }
   .content { padding: 0; max-width: none; }

@@ -465,8 +465,7 @@ function renderShell() {
           <button class="btn btn-ghost btn-sm btn-block" data-act="logout" type="button" style="margin-top:6px">Выйти</button>
         </div>
       </aside>
-      <div class="scrim" id="scrim" hidden></div>
-      <div class="edge-zone" aria-hidden="true"></div>
+      <div class="scrim" id="scrim"></div>
       <div class="main">
         <header class="topbar">
           <button class="icon-btn burger" id="burger" type="button" aria-label="Меню">${icon('menu')}</button>
@@ -519,7 +518,7 @@ function renderShell() {
     setSidebarOpen(!document.getElementById('sidebar').classList.contains('open'));
   });
   document.getElementById('scrim').addEventListener('click', closeSidebar);
-  setupEdgeSwipe();
+  setupSwipe();
 }
 
 /* Быстрый свайп от левого края Safari и Chrome понимают как команду «назад» и
@@ -565,18 +564,29 @@ window.addEventListener('popstate', () => {
   setSidebarOpen(true); // «назад» от края открывает меню
 });
 
-/* Свайп от левого края открывает меню на телефоне, свайп по меню — закрывает.
-   Меню идёт за пальцем; горизонтальный жест гасит прокрутку и возврат браузера. */
-function setupEdgeSwipe() {
+/* Свайп слева направо в любом месте экрана открывает меню на телефоне,
+   свайп справа налево — закрывает. Меню идёт за пальцем; горизонтальный
+   жест гасит прокрутку и возврат браузера. */
+function setupSwipe() {
   const sidebar = document.getElementById('sidebar');
   const scrim = document.getElementById('scrim');
   if (!sidebar || !scrim) return;
   const mobile = () => window.matchMedia('(max-width: 780px)').matches;
   const modalOpen = () => !!document.querySelector('.modal-backdrop');
-  // Полоса у края экрана задана в CSS переменной --edge: число живёт в одном месте.
-  const edgeWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--edge')) || 28;
+  // Зона у левого края задана в CSS переменной --edge: быстрый свайп оттуда
+  // браузер может принять за «назад».
+  const EDGE = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--edge')) || 28;
   const START = 6;   // сдвиг, после которого ясно направление жеста
-  const CLAIM = 2;   // сдвиг вправо, после которого жест наш
+  // Горизонтально прокручиваемые блоки (ленты, календарь) листаем как обычно.
+  const inScroller = (el) => {
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      if (node.scrollWidth > node.clientWidth + 4) {
+        const ox = getComputedStyle(node).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+    }
+    return false;
+  };
   let width = 280;   // ширина меню
   let startX = 0;
   let startY = 0;
@@ -589,14 +599,23 @@ function setupEdgeSwipe() {
   const show = (progress) => {
     const p = Math.max(0, Math.min(1, progress));
     sidebar.style.transform = `translateX(${(p - 1) * 100}%)`;
-    scrim.hidden = p === 0;
-    scrim.style.opacity = p === 0 ? '' : String(p);
+    // Пока палец ведёт меню, затемнение идёт за ним без задержки.
+    scrim.style.transition = 'none';
+    scrim.classList.toggle('show', p > 0);
+    scrim.style.opacity = String(p);
   };
   // Встроенные стили убираем: дальше положение задаёт класс .open с переходом.
   const clear = () => {
     sidebar.style.transition = '';
     sidebar.style.transform = '';
+    scrim.style.transition = '';
     scrim.style.opacity = '';
+  };
+  // Жест не наш (прокрутка или движение не в ту сторону): отпускаем его как обычно.
+  const drop = () => {
+    tracking = false;
+    clear();
+    if (!closing) scheduleGuardDrop();
   };
   const progressOf = (x) => (closing ? width + x - startX : x - startX) / width;
   // ищем именно тот палец, с которого начат жест
@@ -611,13 +630,15 @@ function setupEdgeSwipe() {
     decided = false;
     if (!mobile() || modalOpen() || event.touches.length !== 1) return;
     const touch = event.touches[0];
+    const target = event.target;
     if (sidebar.classList.contains('open')) {
-      if (!sidebar.contains(event.target)) return; // свайп по затемнению меню не трогает
       closing = true;
-    } else if (touch.clientX > edgeWidth()) {
-      return; // жест начался не у края экрана
+    } else {
+      // В полях ввода, внутри меню и в лентах с горизонтальной прокруткой свайп не наш.
+      if (target.closest('input, textarea, select, [contenteditable="true"], .sidebar')) return;
+      if (inScroller(target)) return;
+      if (touch.clientX <= EDGE) armGuard(); // страховка: быстрый свайп от края браузер считает «назад»
     }
-    if (!closing) armGuard(); // страховка: быстрый свайп браузер считает «назад»
     startX = touch.clientX;
     startY = touch.clientY;
     touchId = touch.identifier;
@@ -633,11 +654,11 @@ function setupEdgeSwipe() {
     const dx = touch.clientX - startX;
     const dy = touch.clientY - startY;
     if (!decided) {
-      // свайп вправо от края забираем сразу: иначе быстрый жест браузер считает «назад»
-      if (!closing && dx >= CLAIM && dx > Math.abs(dy)) decided = true;
-      else if (Math.abs(dx) < START && Math.abs(dy) < START) return;
-      else if (Math.abs(dy) >= Math.abs(dx)) { tracking = false; clear(); scheduleGuardDrop(); return; } // это прокрутка
-      else decided = true;
+      if (Math.abs(dx) < START && Math.abs(dy) < START) return;
+      if (Math.abs(dy) >= Math.abs(dx)) { drop(); return; } // это прокрутка
+      // открываем только движением вправо, закрываем только движением влево
+      if ((closing && dx >= 0) || (!closing && dx <= 0)) { drop(); return; }
+      decided = true;
     }
     // горизонтальный жест наш: гасим прокрутку и переход назад браузером
     if (event.cancelable) event.preventDefault();
@@ -672,10 +693,7 @@ function setSidebarOpen(open) {
       sidebar.style.transform = '';
     }
   }
-  if (scrim) {
-    scrim.hidden = !open;
-    if (!open) scrim.style.opacity = '';
-  }
+  if (scrim) scrim.classList.toggle('show', open);
 }
 
 function closeSidebar() {

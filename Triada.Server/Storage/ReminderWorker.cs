@@ -211,11 +211,11 @@ public sealed class ReminderWorker : BackgroundService
             {
                 c.Exec("INSERT INTO settings(key,value) VALUES('selfcheck_last',@v) " +
                        "ON CONFLICT(key) DO UPDATE SET value=@v", ("@v", today));
-                Notify.Owner(c, result.ok ? "info" : "warning",
-                    result.ok ? "Самопроверка пройдена" : "Самопроверка нашла проблемы",
-                    result.ok ? $"Все проверки пройдены: {result.total}."
-                        : $"Проблем: {result.failed} из {result.total}. Откройте «Мониторинг» → «Самопроверка».",
-                    "#/monitoring", $"selfcheck:{today}", "monitoring");
+                // Владельцу пишем только о проблемах: при успехе уведомление лишнее.
+                if (!result.ok)
+                    Notify.Owner(c, "warning", "Самопроверка нашла проблемы",
+                        $"Проблем: {result.failed} из {result.total}. Откройте «Мониторинг» → «Самопроверка».",
+                        "#/monitoring", $"selfcheck:{today}", "monitoring");
             }
         }
     }

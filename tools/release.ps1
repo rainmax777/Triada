@@ -3,7 +3,9 @@
     [int]$Keep = 5,
     [string]$Notes = "",
     [switch]$CleanOnly,
-    [switch]$NoPublish
+    [switch]$NoPublish,
+    [string]$Rollback = "",
+    [switch]$SkipPush
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,6 +91,11 @@ if ($CleanOnly) {
     exit 0
 }
 
+if ($Rollback) {
+    & (Join-Path $PSScriptRoot 'rollback.ps1') -Version $Rollback
+    exit $LASTEXITCODE
+}
+
 if (-not $Version) {
     $Version = Step-Version (Get-CurrentVersion)
     Write-Host ("Версия не указана — беру следующую: " + $Version)
@@ -102,14 +109,14 @@ $managerStage = Join-Path $dist ("_manager-stage-" + $Version)
 Write-Host ("Релиз " + $Version)
 if (Test-Path -LiteralPath $stage) { Remove-ProjectPath $stage }
 if (Test-Path -LiteralPath $managerStage) { Remove-ProjectPath $managerStage }
-Write-Host "1/7  уборка временных файлов..."
+Write-Host "1/8  уборка временных файлов..."
 Invoke-Cleanup | Out-Null
 
-Write-Host "2/7  сборка Windows x64 (self-contained)..."
+Write-Host "2/8  сборка Windows x64 (self-contained)..."
 & dotnet publish (Join-Path $root 'Triada.Server\Triada.Server.csproj') -c Release -r win-x64 --self-contained true -p:Version=$Version -o $stage
 if ($LASTEXITCODE -ne 0) { throw "Сборка не удалась (код $LASTEXITCODE)" }
 
-Write-Host "3/7  сборка менеджера Triada.Manager.exe (self-contained, одним файлом)..."
+Write-Host "3/8  сборка менеджера Triada.Manager.exe (self-contained, одним файлом)..."
 & dotnet publish (Join-Path $root 'Triada.Manager\Triada.Manager.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -p:Version=$Version -o $managerStage
 if ($LASTEXITCODE -ne 0) { throw "Сборка менеджера не удалась (код $LASTEXITCODE)" }
 $managerExe = Join-Path $managerStage 'Triada.Manager.exe'
@@ -146,7 +153,7 @@ if ($swText -notmatch "const CACHE = '[^']*';") { throw "В sw.js не найд�
 $swText = ([regex]"const CACHE = '[^']*';").Replace($swText, "const CACHE = 'triada-" + $Version + "';", 1)
 [IO.File]::WriteAllText($swPath, $swText, (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Host ("4/7  архив dist\releases\Triada-" + $Version + ".zip ...")
+Write-Host ("4/8  архив dist\releases\Triada-" + $Version + ".zip ...")
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 
@@ -157,14 +164,20 @@ if ($Notes -and $Notes.Trim().Length -gt 0) {
     Write-Host ('  заметки к релизу: ' + $notesPath)
 }
 
-Write-Host "5/7  очистка сцены и старых версий..."
+if (-not $NoPublish -and -not $SkipPush) {
+    Write-Host "5/8  отправка коммита в origin..."
+    & git -C $root push origin HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Не удалось отправить коммит в origin (код $LASTEXITCODE)" }
+}
+
+Write-Host "6/8  очистка сцены и старых версий..."
 Remove-ProjectPath $stage
 $pruned = Invoke-PruneReleases $Keep
 
 if (-not $NoPublish) {
-    Write-Host "6/7  публикация: локальный каталог и GitHub..."
+    Write-Host "7/8  публикация: локальный каталог и GitHub..."
     & (Join-Path $PSScriptRoot publish.ps1) -Version $Version -Notes $Notes
-    Write-Host "7/7  проверка публикации..."
+    Write-Host "8/8  проверка публикации..."
     & (Join-Path $PSScriptRoot verify-release.ps1) -Version $Version
     if ($LASTEXITCODE -ne 0) { throw "Проверка публикации не удалась (код $LASTEXITCODE)" }
 }

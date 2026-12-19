@@ -1,6 +1,17 @@
 # Shared helpers for the Triada tool scripts.
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without BOM as ANSI.
 
+# Newest release archive version in a folder, compared as version numbers.
+function Get-TriadaLatestReleaseVersion([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return '' }
+    $latest = Get-ChildItem -LiteralPath $Dir -Filter 'Triada-*.zip' -File |
+        Where-Object { $_.Name -match '^Triada-(\d+\.\d+\.\d+)\.zip$' } |
+        ForEach-Object { [pscustomobject]@{ Key = [version]$Matches[1]; Text = $Matches[1] } } |
+        Sort-Object Key -Descending | Select-Object -First 1
+    if ($latest) { return $latest.Text }
+    return ''
+}
+
 function Get-TriadaMachineDataDir {
     try { return [Environment]::GetEnvironmentVariable('TRIADA_DATA_DIR', 'Machine') } catch { return $null }
 }

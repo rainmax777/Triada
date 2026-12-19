@@ -152,7 +152,9 @@ public static class OpsApi
             using var c = db.Open();
             var items = Api.MaskFor(user, c.Rows("""
                 SELECT t.*, d.name AS direction_name, d.color AS direction_color,
-                       l.name AS location_name, u.full_name AS student_name
+                       l.name AS location_name, u.full_name AS student_name,
+                       (SELECT COUNT(*) FROM subscriptions s
+                         WHERE s.student_id=t.student_id AND s.status IN ('active','frozen')) AS has_subscription
                 FROM trials t
                 LEFT JOIN directions d ON d.id=t.direction_id
                 LEFT JOIN locations l ON l.id=t.location_id
@@ -217,7 +219,21 @@ public static class OpsApi
             values["updated_at"] = Db.Now();
             c.Update("trials", id, values);
             Audit.Write(c, user.Id, "trial_update", "trial", id, body.Str("status"));
-            return Api.Ok(new { ok = true });
+
+            // «Пришёл» на пробном: сразу предлагаем сотрудникам оформить абонемент.
+            var oldStatus = Convert.ToString(row["status"]) ?? "";
+            var newStatus = Convert.ToString(values.GetValueOrDefault("status", row["status"])) ?? "";
+            var offer = newStatus == "attended" && oldStatus != "attended";
+            if (offer)
+            {
+                var name = Convert.ToString(values.GetValueOrDefault("name", row["name"])) ?? "";
+                var phone = (Convert.ToString(values.GetValueOrDefault("phone", row["phone"])) ?? "").Trim();
+                Notify.Staff(c, "info", "Пробное пройдено — предложите абонемент",
+                    $"{name}{(phone.Length > 0 ? ", " + phone : "")} был на пробном занятии. " +
+                    "Оформите абонемент в ближайшие 2 дня.",
+                    "#/students", $"trial-offer:{id}", "trials");
+            }
+            return Api.Ok(new { ok = true, offer_subscription = offer });
         });
 
         app.MapDelete("/api/ops/trials/{id:long}", (HttpContext ctx, Db db, long id) =>
@@ -382,6 +398,8 @@ public static class OpsApi
         if (startsAt.Length < 16) return null;
         var trainers = TrainerLinks.Parse(trainerCsv);
         if (trainers.Count == 0 && groupId is null) return null;
+        var absent = AbsenceApi.Conflict(c, startsAt, trainers);
+        if (absent is not null) return absent;
         var rows = c.Rows("""
             SELECT l.id, l.starts_at, l.duration_min, l.trainer_id, l.trainer_ids, l.group_id, g.name AS group_name,
                    (SELECT GROUP_CONCAT(tu.full_name, ', ') FROM users tu

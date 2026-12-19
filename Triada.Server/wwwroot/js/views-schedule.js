@@ -78,12 +78,13 @@ async function calendarPage(root, mode) {
   const actions = isOwnerMode
     ? actionButton('+ Занятие', 'new', 'btn btn-primary')
       + actionButton('Сгенерировать по шаблону', 'generate')
+      + actionButton('Недоступность', 'absences')
       + actionButton('Проверить конфликты', 'conflicts')
       + actionButton('Импорт Excel', 'import')
       + actionButton('Очистить комментарии', 'clear-comments', 'btn btn-danger')
     : isAdminMode
-      ? actionButton('Проверить конфликты', 'conflicts')
-      : '';
+      ? actionButton('Недоступность', 'absences') + actionButton('Проверить конфликты', 'conflicts')
+      : actionButton('Недоступность', 'absences');
 
   root.innerHTML = `
     <div class="page-head">
@@ -114,6 +115,7 @@ async function calendarPage(root, mode) {
   const fGroup = root.querySelector('select[name="f-group"]');
   if (fGroup) fGroup.onchange = () => { filters.groupId = fGroup.value; load(); };
   bindAction(root, 'conflicts', () => openConflictsModal());
+  bindAction(root, 'absences', () => openAbsencesModal());
   if (isOwnerMode) {
     bindAction(root, 'import', () => openImportModal());
     const fTrainer = root.querySelector('select[name="f-trainer"]');
@@ -644,6 +646,74 @@ export async function TrainerSalaryPage(root) {
     }
   };
   input.onchange = load;
+  await load();
+}
+
+/* ---------- недоступность преподавателя: отпуск или больничный ---------- */
+function openAbsencesModal() {
+  openSectionModal('Недоступность преподавателей', renderAbsences);
+}
+
+async function renderAbsences(body) {
+  const isStaff = ['owner', 'admin'].includes(state.user?.role);
+  const today = todayISO();
+  body.innerHTML = `
+    <p class="small muted">Отметьте отпуск или больничный на даты. В эти дни занятие с преподавателем не сохранится — сервер попросит выбрать замену.</p>
+    <div class="form-row">
+      ${isStaff ? field({ name: 'trainer_id', label: 'Преподаватель', type: 'select', required: true,
+        options: [{ value: '', label: '— выберите преподавателя —' }, ...trainerOptions()] }) : ''}
+      ${field({ name: 'kind', label: 'Причина', type: 'select', value: 'vacation', options: [
+        { value: 'vacation', label: 'Отпуск' }, { value: 'sick', label: 'Больничный' }, { value: 'other', label: 'Другое' }
+      ] })}
+    </div>
+    <div class="form-row">
+      ${field({ name: 'from_on', label: 'С даты', type: 'date', value: today, required: true })}
+      ${field({ name: 'to_on', label: 'По дату', type: 'date', value: today, required: true })}
+    </div>
+    ${field({ name: 'note', label: 'Комментарий', value: '', placeholder: 'Например: поездка на сборы' })}
+    <button class="btn btn-primary" data-act="add-absence" type="button">Отметить</button>
+    <div id="absence-list" style="margin-top:14px"><div class="empty">Загрузка…</div></div>`;
+
+  const list = body.querySelector('#absence-list');
+  const staffSel = body.querySelector('select[name="trainer_id"]');
+  const kindLabels = { vacation: 'отпуск', sick: 'больничный', other: 'недоступен' };
+
+  async function load() {
+    const q = new URLSearchParams();
+    if (isStaff && staffSel?.value) q.set('trainerId', staffSel.value);
+    list.innerHTML = '<div class="empty">Загрузка…</div>';
+    try {
+      const rows = await api.get(`/api/trainer-absences${q.toString() ? '?' + q : ''}`);
+      if (!rows.length) { list.innerHTML = emptyState('Недоступность не отмечена'); return; }
+      list.innerHTML = rows.map((a) => `
+        <div class="small" style="display:flex;gap:10px;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+          <span>${isStaff ? `<b>${esc(a.trainer_name || '')}</b> · ` : ''}${esc(kindLabels[a.kind] || a.kind)}
+            с ${esc(fmtDate(a.from_on))} по ${esc(fmtDate(a.to_on))}${a.note ? ' · ' + esc(a.note) : ''}</span>
+          <button class="btn btn-sm" data-del="${a.id}" type="button">Удалить</button>
+        </div>`).join('');
+      list.querySelectorAll('[data-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Удалить недоступность? Занятия можно будет снова ставить на эти даты.'))) return;
+          try { await api.del(`/api/trainer-absences/${b.dataset.del}`); toast('Запись удалена', 'good'); await load(); }
+          catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { list.innerHTML = errorNotice(e); }
+  }
+
+  if (staffSel) staffSel.onchange = load;
+  body.querySelector('[data-act="add-absence"]').onclick = async () => {
+    const v = formValues(body);
+    if (isStaff && !v.trainer_id) return toast('Выберите преподавателя', 'bad');
+    if ((v.from_on || '') > (v.to_on || '')) return toast('Дата начала позже даты окончания', 'bad');
+    const payload = { kind: v.kind, from_on: v.from_on, to_on: v.to_on, note: v.note || '' };
+    if (isStaff) payload.trainer_id = Number(v.trainer_id);
+    try {
+      await api.post('/api/trainer-absences', payload);
+      toast('Недоступность отмечена', 'good');
+      await load();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
   await load();
 }
 

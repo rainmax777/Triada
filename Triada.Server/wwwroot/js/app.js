@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
-import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice } from './ui.js';
+import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice, confirmBox } from './ui.js';
 import { UI_ICONS, UI_THEMES, normalizePrefs, applyUiPrefs, iconMarkup, brandLogo } from './ui-theme.js';
 
 // Короткая дата для шапки на телефоне: «сб, 12.12». День недели помогает не смотреть год.
@@ -781,6 +781,8 @@ async function openProfile() {
       <button class="btn" data-act="save-contacts" type="button">Сохранить контакты</button>
       <div class="section-title">Уведомления на устройстве</div>
       <div id="push-settings"><div class="small muted">Проверяем…</div></div>
+      ${dev ? '' : `<div class="section-title">Календарь занятий</div>
+      <div id="calendar-export"><div class="small muted">Проверяем…</div></div>`}
       <div class="section-title">Смена пароля</div>
       <div class="form-row">
         ${field({ name: 'current', label: 'Текущий пароль', type: 'password', required: true })}
@@ -816,7 +818,51 @@ async function openProfile() {
     openHelp();
   };
   mountPushSettings(root.querySelector('#push-settings'));
+  mountCalendarExport(root.querySelector('#calendar-export'));
   mountUiPrefs(root.querySelector('#ui-prefs'));
+}
+
+/* Подписка на расписание в календаре телефона: постоянная ссылка и файл .ics. */
+async function mountCalendarExport(box) {
+  if (!box) return;
+  const load = async () => {
+    try {
+      const info = await api.get('/api/me/calendar');
+      const url = `${location.origin}${info.path}`;
+      box.innerHTML = `
+        <p class="small muted">Добавьте занятия в календарь телефона: скопируйте ссылку и выберите в календаре «Подписаться на календарь» (или «Добавить по URL»).</p>
+        <input class="input" id="calendar-url" readonly value="${esc(url)}">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn btn-primary" data-act="calendar-copy" type="button">Скопировать ссылку</button>
+          <a class="btn" href="${esc(info.path)}">Скачать .ics</a>
+          <button class="btn btn-sm" data-act="calendar-reset" type="button">Обновить ссылку</button>
+        </div>`;
+      const input = box.querySelector('#calendar-url');
+      box.querySelector('[data-act="calendar-copy"]').onclick = async () => {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
+          else { input.select(); document.execCommand('copy'); }
+          toast('Ссылка скопирована', 'good');
+        } catch {
+          input.select();
+          toast('Не удалось скопировать — выделите ссылку и скопируйте вручную', 'bad');
+        }
+      };
+      box.querySelector('[data-act="calendar-reset"]').onclick = async () => {
+        if (!(await confirmBox('Обновить ссылку? Старая ссылка перестанет работать, и календарь нужно будет подключить заново.', {
+          title: 'Обновление ссылки', okText: 'Обновить'
+        }))) return;
+        try {
+          await api.post('/api/me/calendar/reset');
+          toast('Новая ссылка готова', 'good');
+          await load();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    } catch (e) {
+      box.innerHTML = errorNotice(e);
+    }
+  };
+  await load();
 }
 
 /* ---------- вид интерфейса ---------- */

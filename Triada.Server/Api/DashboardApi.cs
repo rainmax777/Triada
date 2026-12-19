@@ -318,7 +318,8 @@ public static class DashboardApi
                    AND a.status IN ('present','late') AND l.status<>'cancelled') AS unpaid_lessons,
               (SELECT COALESCE(SUM(i.amount),0) FROM invoices i
                  WHERE i.student_id=u.id AND i.status='open' AND i.lesson_id IS NOT NULL) AS unpaid_amount,
-              (SELECT MIN(s.ends_on) FROM subscriptions s WHERE s.student_id=u.id AND s.status='active') AS sub_ends
+              (SELECT MIN(s.ends_on) FROM subscriptions s WHERE s.student_id=u.id AND s.status='active') AS sub_ends,
+              (SELECT st.payment_promise_on FROM students st WHERE st.user_id=u.id) AS promise_on
             FROM users u WHERE u.role='student' AND u.active=1{scope}
             """, args.ToArray());
         var result = new List<Dictionary<string, object?>>();
@@ -340,9 +341,15 @@ public static class DashboardApi
                 ["unpaid_lessons"] = lessons,
                 ["unpaid_lessons_amount"] = unpaidAmount,
                 ["total_debt"] = Math.Round(total, 2),
-                ["sub_ends"] = r["sub_ends"]
+                ["sub_ends"] = r["sub_ends"],
+                ["promise_on"] = Convert.ToString(r["promise_on"]) ?? ""
             });
         }
-        return result.OrderByDescending(r => Convert.ToDouble(r["total_debt"])).ToList();
+        // должники с обещанной датой — сверху по дате, остальные — по размеру долга
+        return result
+            .OrderBy(r => string.IsNullOrEmpty((string)r["promise_on"]!) ? 1 : 0)
+            .ThenBy(r => (string)r["promise_on"]!, StringComparer.Ordinal)
+            .ThenByDescending(r => Convert.ToDouble(r["total_debt"]))
+            .ToList();
     }
 }

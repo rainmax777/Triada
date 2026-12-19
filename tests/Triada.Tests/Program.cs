@@ -69,6 +69,10 @@ var tests = new (string Name, Action Body)[]
     ("Мониторинг: непрочитанные уведомления — только выбранного профиля", UnreadNotificationsPerProfile),
     ("Уведомления: адресаты мониторинга, посещений и тестового сообщения", NotificationAudience),
     ("Уведомления: отмена отдельного занятия", LessonCancellationNotice),
+    ("Календарь: ссылка подписки и файл iCal для ученика, родителя и тренера", CalendarSubscription),
+    ("Недоступность: отпуск и больничный предупреждают при создании занятия", TrainerAbsenceBlocksLesson),
+    ("Долги: обещанная оплата в списке и напоминания семье и владельцу", PaymentPromiseReminders),
+    ("Пробные: напоминание через 2 дня и автоконверсия по абонементу", TrialFollowUpAutomation),
     ("Уведомления: окно тихих часов и его границы", NoticeQuietWindowBounds),
     ("Уведомления: уборка старых доставок и устройств", NoticePruneOldData),
     ("Разработчик: суммы скрыты, итоги не падают", DeveloperMoneyMasking),
@@ -2378,6 +2382,165 @@ static void LessonCancellationNotice()
     Check.Same(2L, t.Connection.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @k",
             ("@k", $"lesson-cancelled:{lesson}%")),
         "повторная отмена не дублирует сообщение");
+}
+
+static void CalendarSubscription()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var student = AddUser(c, "student", "Ученик Календарь");
+    var other = AddUser(c, "student", "Другой Ученик");
+    var parent = AddUser(c, "parent", "Родитель Календаря");
+    var trainer = AddUser(c, "trainer", "Тренер Календаря");
+    c.Insert("parent_links", new Dictionary<string, object?>
+    {
+        ["parent_id"] = parent, ["student_id"] = student, ["relation"] = "мама"
+    });
+    var group = AddGroup(c, "Hip-Hop, зал 1");
+    var strangerGroup = AddGroup(c, "Барабаны");
+    Enroll(c, student, group);
+    Enroll(c, other, strangerGroup);
+    var day = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
+    c.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["trainer_id"] = trainer, ["starts_at"] = day + "T18:00",
+        ["duration_min"] = 90, ["topic"] = "Связка; финал", ["status"] = "planned",
+        ["created_at"] = Db.Now()
+    });
+    c.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["trainer_id"] = trainer, ["starts_at"] = day + "T20:00",
+        ["duration_min"] = 60, ["status"] = "cancelled", ["notice"] = "Праздник, зал закрыт",
+        ["created_at"] = Db.Now()
+    });
+    c.Insert("lessons", new Dictionary<string, object?>
+    {
+        ["group_id"] = strangerGroup, ["starts_at"] = day + "T10:00",
+        ["duration_min"] = 60, ["status"] = "planned", ["created_at"] = Db.Now()
+    });
+
+    var token = CalendarApi.EnsureToken(c, student);
+    Check.Same(token, CalendarApi.EnsureToken(c, student), "повторный запрос отдаёт ту же ссылку");
+    Check.True(token.Length >= 32, "токен ссылки длинный и случайный");
+
+    var studentIcs = CalendarApi.BuildIcs(c, student, "student");
+    Check.True(studentIcs.StartsWith("BEGIN:VCALENDAR\r\n"), "файл начинается с календаря iCal");
+    Check.True(studentIcs.Contains("DTSTART:" + day.Replace("-", "") + "T180000"), "время занятия в iCal");
+    Check.True(studentIcs.Contains("DTEND:" + day.Replace("-", "") + "T193000"), "время окончания с учётом длительности");
+    Check.True(studentIcs.Contains("STATUS:CANCELLED"), "отменённое занятие помечено отменённым");
+    Check.True(studentIcs.Contains("Связка\\; финал"), "точка с запятой экранируется");
+    Check.True(studentIcs.Contains("Праздник\\, зал закрыт"), "запятая экранируется");
+    Check.True(!studentIcs.Contains("Барабаны"), "чужая группа не попадает в календарь ученика");
+    foreach (var line in studentIcs.Split("\r\n"))
+        Check.True(Encoding.UTF8.GetByteCount(line) <= 75, "строка iCal не длиннее 75 байт");
+
+    var parentIcs = CalendarApi.BuildIcs(c, parent, "parent");
+    Check.True(parentIcs.Contains("Hip-Hop"), "родитель видит занятия ребёнка");
+    Check.True(!parentIcs.Contains("Барабаны"), "родитель не видит чужие группы");
+    var trainerIcs = CalendarApi.BuildIcs(c, trainer, "trainer");
+    Check.True(trainerIcs.Contains("Hip-Hop"), "тренер видит свои занятия");
+    var otherIcs = CalendarApi.BuildIcs(c, other, "student");
+    Check.True(otherIcs.Contains("Барабаны") && !otherIcs.Contains("Hip-Hop"), "другой ученик видит только свою группу");
+}
+
+static void TrainerAbsenceBlocksLesson()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var trainer = AddUser(c, "trainer", "Тренер Отпуск");
+    var group = AddGroup(c, "Группа Отпуск");
+    var day = DateTime.Today.AddDays(5);
+    var from = day.ToString("yyyy-MM-dd");
+    var to = day.AddDays(3).ToString("yyyy-MM-dd");
+    c.Insert("trainer_absences", new Dictionary<string, object?>
+    {
+        ["trainer_id"] = trainer, ["from_on"] = from, ["to_on"] = to,
+        ["kind"] = "vacation", ["note"] = "", ["created_at"] = Db.Now()
+    });
+    var msg = AbsenceApi.Conflict(c, from + "T18:00", new[] { trainer });
+    Check.True(msg is not null && msg.Contains("в отпуске") && msg.Contains("замену"),
+        "предупреждение про отпуск и замену");
+    Check.True(AbsenceApi.Conflict(c, day.AddDays(-1).ToString("yyyy-MM-dd") + "T18:00", new[] { trainer }) is null,
+        "до отпуска преподаватель доступен");
+    Check.True(AbsenceApi.Conflict(c, day.AddDays(4).ToString("yyyy-MM-dd") + "T18:00", new[] { trainer }) is null,
+        "после отпуска преподаватель доступен");
+    var vacation = OpsApi.LessonConflict(c, from + "T18:00", 60, trainer.ToString(), group, null);
+    Check.True(vacation is not null && vacation.Contains("отпуске"), "создание занятия предупреждает об отпуске");
+    c.Exec("UPDATE trainer_absences SET kind='sick' WHERE trainer_id=@t", ("@t", trainer));
+    var sick = OpsApi.LessonConflict(c, from + "T18:00", 60, trainer.ToString(), group, null);
+    Check.True(sick is not null && sick.Contains("больничном"), "больничный тоже предупреждает");
+}
+
+static void PaymentPromiseReminders()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Обещал Оплату");
+    var other = AddStudent(c, "Ученик Без Обещания");
+    var parent = AddUser(c, "parent", "Родитель Обещал");
+    c.Insert("parent_links", new Dictionary<string, object?>
+    {
+        ["parent_id"] = parent, ["student_id"] = student, ["relation"] = "мама"
+    });
+    var tariff = AddTariff(c, "8 занятий", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today.AddDays(-5), today.AddDays(25), 4400, 0, "active");
+    AddSubscription(c, other, tariff, null, today.AddDays(-5), today.AddDays(25), 9000, 0, "active");
+    var todayText = today.ToString("yyyy-MM-dd");
+    c.Exec("UPDATE students SET payment_promise_on=@d WHERE user_id=@s", ("@d", todayText), ("@s", student));
+
+    var debts = DashboardApi.Debtors(c);
+    var mine = debts.First(r => Convert.ToInt64(r["id"]) == student);
+    Check.Same(todayText, mine["promise_on"], "должник показывает обещанную дату");
+    Check.Same(student, Convert.ToInt64(debts[0]["id"]), "должники с обещанной датой идут первыми");
+
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Сегодня день оплаты'",
+            ("@u", parent)), "в день обещанной оплаты напоминание уходит родителю");
+
+    var yesterday = today.AddDays(-1).ToString("yyyy-MM-dd");
+    c.Exec("UPDATE students SET payment_promise_on=@d WHERE user_id=@s", ("@d", yesterday), ("@s", student));
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("""
+            SELECT COUNT(*) FROM notifications
+            WHERE user_id=@u AND title='Обещанная оплата не поступила' AND dedupe_key LIKE 'promise-overdue:%'
+            """, ("@u", owner)), "после срока владелец получает уведомление");
+}
+
+static void TrialFollowUpAutomation()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var old = DateTime.Now.AddDays(-3).ToString("yyyy-MM-dd HH:mm:ss");
+    var day = DateTime.Today.AddDays(-3).ToString("yyyy-MM-dd") + "T18:00";
+    var trial = c.Insert("trials", new Dictionary<string, object?>
+    {
+        ["name"] = "Пробник Иванов", ["phone"] = "+79990000001", ["scheduled_at"] = day,
+        ["status"] = "attended", ["created_at"] = old, ["updated_at"] = old
+    });
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND dedupe_key=@k",
+            ("@u", owner), ("@k", $"trial-unsold:{trial}:{owner}")),
+        "через 2 дня владелец получает напоминание о пробном без абонемента");
+
+    var student = AddStudent(c, "Ученик После Пробного");
+    var tariff = AddTariff(c, "8 занятий · пробный", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 4400, 4400, "active");
+    var buyer = c.Insert("trials", new Dictionary<string, object?>
+    {
+        ["name"] = "Купивший Абонемент", ["phone"] = "+79990000002", ["scheduled_at"] = day,
+        ["status"] = "attended", ["student_id"] = student, ["created_at"] = old, ["updated_at"] = old
+    });
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same("converted", Convert.ToString(c.Scalar("SELECT status FROM trials WHERE id=@id", ("@id", buyer))),
+        "пробное с действующим абонементом становится «Купил»");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @k",
+            ("@k", $"trial-unsold:{buyer}:%")), "по купившему напоминание не приходит");
 }
 
 static void MachineStatsSnapshot()

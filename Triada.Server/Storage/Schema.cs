@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS students (
   trial_date   TEXT NOT NULL DEFAULT '',
   medical_note TEXT NOT NULL DEFAULT '',
   status       TEXT NOT NULL DEFAULT 'active',  -- active | paused | left
-  can_pay      INTEGER NOT NULL DEFAULT 0       -- 1: ученик оплачивает сам, даже если есть родитель
+  can_pay      INTEGER NOT NULL DEFAULT 0,      -- 1: ученик оплачивает сам, даже если есть родитель
+  payment_promise_on TEXT NOT NULL DEFAULT ''   -- дата, когда обещали оплатить
 );
 
 CREATE TABLE IF NOT EXISTS trainers (
@@ -512,6 +513,27 @@ CREATE TABLE IF NOT EXISTS import_log (
   errors     TEXT NOT NULL DEFAULT '',
   at         TEXT NOT NULL
 );
+
+-- подписка на календарь: постоянная ссылка для календаря телефона
+CREATE TABLE IF NOT EXISTS calendar_tokens (
+  token      TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_calendar_tokens_user ON calendar_tokens(user_id);
+
+-- недоступность преподавателя: отпуск, больничный или другая причина на даты
+CREATE TABLE IF NOT EXISTS trainer_absences (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  trainer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_on    TEXT NOT NULL,
+  to_on      TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'vacation', -- vacation | sick | other
+  note       TEXT NOT NULL DEFAULT '',
+  created_by INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_trainer_absences_trainer ON trainer_absences(trainer_id, from_on, to_on);
 """;
 
     public static void Apply(SqliteConnection c)
@@ -561,6 +583,7 @@ CREATE TABLE IF NOT EXISTS import_log (
                      "ALTER TABLE push_subscriptions ADD COLUMN last_ok TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE push_deliveries ADD COLUMN shown_at TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0",
+                     "ALTER TABLE students ADD COLUMN payment_promise_on TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''"
                  })
         {

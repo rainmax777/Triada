@@ -145,6 +145,7 @@ function openUserForm(role, user, onSaved) {
       ${field({ name: 'source', label: 'Откуда узнали', value: user?.source || '' })}
       ${field({ name: 'trial_date', label: 'Пробное занятие', type: 'date', value: user?.trial_date || '' })}
     </div>
+    ${field({ name: 'payment_promise_on', label: 'Обещали оплатить до', type: 'date', value: user?.payment_promise_on || '', hint: 'Дата, когда родитель обещал оплатить. В этот день семье уйдёт напоминание, а после срока — владельцу.' })}
     ${field({ name: 'location_id', label: 'Площадка', type: 'select', value: user?.location_id || '', options: [{ value: '', label: '— не указана —' }, ...locationOptions()] })}
     ${field({ name: 'parent_ids', label: 'Родители (для доступа к оплате)', type: 'multiselect',
       options: parentOptions(), value: (user?.parents || '').split('; ').map((p) => {
@@ -1294,12 +1295,13 @@ export async function DebtorsPage(root) {
       </div>`
     + table([
       { label: 'Ученик' }, { label: 'Абонементы', num: true }, { label: 'Счета', num: true },
-      { label: 'Занятия без оплаты', num: true }, { label: 'Итого', num: true }, { label: '', num: true }
+      { label: 'Занятия без оплаты', num: true }, { label: 'Обещали оплатить' }, { label: 'Итого', num: true }, { label: '', num: true }
     ], rows, (d) => `<tr>
       <td><b>${esc(d.full_name)}</b><div class="small muted">${esc(d.phone || '')}${d.sub_ends ? ' · абонемент до ' + esc(fmtDate(d.sub_ends)) : ''}</div></td>
       <td class="num">${money(d.sub_debt)}</td>
       <td class="num">${money(d.invoice_debt)}</td>
       <td class="num">${d.unpaid_lessons} шт.${Number(d.unpaid_lessons_amount) ? `<div class="small muted">${money(d.unpaid_lessons_amount)}</div>` : ''}</td>
+      <td class="nowrap">${d.promise_on ? `<span class="badge ${d.promise_on < todayISO() ? 'bad' : 'info'}">${esc(fmtDate(d.promise_on))}</span>` : '—'}</td>
       <td class="num strong" style="color:#ff9c9c">${money(d.total_debt)}</td>
       <td class="num"><div class="row-actions">
         <button class="btn btn-sm" data-pay="${d.id}" data-amount="${d.total_debt}" type="button">Принять оплату</button>
@@ -1316,7 +1318,7 @@ export async function DebtorsPage(root) {
       openModal({
         title: 'Напоминание об оплате',
         content: `<p class="small muted">Скопируйте текст и отправьте ученику или родителю в мессенджер.</p>
-          <textarea class="textarea" rows="5" readonly>${esc(`Здравствуйте! Напоминаем об оплате занятий в школе ТриадА. Задолженность: ${money(d.total_debt)}. Пожалуйста, оплатите абонемент. Телефон школы: ${state.meta?.school?.phone || ''}`)}</textarea>`,
+          <textarea class="textarea" rows="5" readonly>${esc(`Здравствуйте! Напоминаем об оплате занятий в школе ТриадА. Задолженность: ${money(d.total_debt)}.${d.promise_on ? ` Вы обещали оплатить до ${fmtDate(d.promise_on)}.` : ''} Пожалуйста, оплатите абонемент. Телефон школы: ${state.meta?.school?.phone || ''}`)}</textarea>`,
         footer: `${btn('Закрыть', 'close')}`
       }).root.querySelector('[data-act="close"]').onclick = function () { this.closest('.modal-backdrop').remove(); };
     };

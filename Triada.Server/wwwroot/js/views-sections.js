@@ -46,6 +46,7 @@ async function renderTrials(body) {
           <td><div class="row-actions">
             <button class="btn btn-sm" data-act="trial-status" data-status="attended" type="button">Пришёл</button>
             <button class="btn btn-sm" data-act="trial-status" data-status="converted" type="button">Купил</button>
+            ${r.status === 'attended' ? '<button class="btn btn-sm btn-primary" data-act="trial-offer" type="button">Оформить абонемент</button>' : ''}
             <button class="btn btn-sm" data-act="edit-trial" type="button">Изменить</button>
           </div></td>
         </tr>`, 'Пробных пока нет')}
@@ -58,14 +59,29 @@ async function renderTrials(body) {
     tr.querySelectorAll('[data-act="trial-status"]').forEach((btn) => {
       btn.onclick = async () => {
         try {
-          await api.put(`/api/ops/trials/${row.id}`, { status: btn.dataset.status });
+          const res = await api.put(`/api/ops/trials/${row.id}`, { status: btn.dataset.status });
           toast('Статус обновлён', 'good');
           await renderTrials(body);
+          if (res?.offer_subscription) openTrialOffer(row);
         } catch (e) { toast(e.message, 'bad'); }
       };
     });
+    tr.querySelector('[data-act="trial-offer"]')?.addEventListener('click', () => openTrialOffer(row));
     tr.querySelector('[data-act="edit-trial"]').onclick = () => trialForm(row, () => renderTrials(body));
   });
+}
+
+// После отметки «Пришёл» помощник сразу предлагает оформить абонемент.
+function openTrialOffer(trial) {
+  const m = openModal({
+    title: 'Предложите абонемент',
+    content: `
+      <div class="kv"><span class="k">Контакт</span><span>${esc(trial.name)}${trial.phone ? ' · ' + esc(trial.phone) : ''}</span></div>
+      <p class="small muted">Человек был на пробном занятии. Оформите его в ученики и подберите абонемент, пока впечатление свежее.</p>
+      <div class="notice">Если абонемент не оформлен за 2 дня, владельцу придёт напоминание.</div>`,
+    footer: '<a class="btn btn-primary" href="#/students">Открыть учеников</a><button class="btn" data-act="close" type="button">Закрыть</button>'
+  });
+  m.root.querySelector('[data-act="close"]').onclick = () => m.close();
 }
 
 function trialForm(row, onSaved) {

@@ -47,7 +47,7 @@ public sealed class ReminderWorker : BackgroundService
         return ids;
     }
 
-    private void Run()
+    public void Run()
     {
         using var c = _db.Open();
         if (!Notify.Enabled(c)) return;
@@ -133,11 +133,52 @@ public sealed class ReminderWorker : BackgroundService
                     $"Новых заявок больше суток: {n}.", "#/requests", $"requests-waiting:{dayKey}", "requests");
         }
 
+        // Обещанная оплата: в назначенный день напоминаем семье, после срока — владельцу.
+        foreach (var d in DashboardApi.Debtors(c))
+        {
+            var promise = Convert.ToString(d["promise_on"]) ?? "";
+            if (promise.Length == 0) continue;
+            var sid = Convert.ToInt64(d["id"]);
+            var debt = Convert.ToDouble(d["total_debt"]);
+            if (promise == today)
+                Notify.StudentFamily(c, sid, "payments", "info", "Сегодня день оплаты",
+                    $"Вы обещали оплатить занятия до {promise}. Задолженность: {debt:0.##} ₽. " +
+                    "Оплатите или сообщите об оплате в разделе «Оплата».",
+                    $"promise-today:{sid}:{dayKey}", link: "#/me-payments");
+            else if (string.CompareOrdinal(promise, today) < 0)
+                Notify.Owner(c, "warning", "Обещанная оплата не поступила",
+                    $"{d["full_name"]}: обещали оплатить {promise}, долг {debt:0.##} ₽.",
+                    "#/debtors", $"promise-overdue:{sid}:{dayKey}", "requests");
+        }
+
         if (c.Long("SELECT COUNT(*) FROM trials WHERE status IN ('new','scheduled') AND scheduled_at LIKE @d",
                 ("@d", today + "%")) > 0)
             Notify.Staff(c, "info", "Пробные занятия сегодня",
                 "На сегодня запланированы пробные занятия. Проверьте воронку пробных.",
                 "#/students", $"trials-today:{dayKey}", "trials");
+
+        // Пробные: привязанный ученик с действующим абонементом — уже купил.
+        var trialNow = Db.Now();
+        c.Exec("""
+            UPDATE trials SET status='converted', updated_at=@now
+            WHERE status='attended' AND student_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM subscriptions s
+                          WHERE s.student_id=trials.student_id AND s.status IN ('active','frozen'))
+            """, ("@now", trialNow));
+        // Пробное пройдено, а абонемента нет два дня — напоминание владельцу.
+        var trialCut = DateTime.Now.AddDays(-2).ToString("yyyy-MM-dd HH:mm:ss");
+        foreach (var row in c.Rows("""
+            SELECT id, name, phone, scheduled_at FROM trials
+            WHERE status='attended' AND updated_at<>'' AND updated_at<=@cut
+            """, ("@cut", trialCut)))
+        {
+            var phone = (Convert.ToString(row["phone"]) ?? "").Trim();
+            var when = (Convert.ToString(row["scheduled_at"]) ?? "").Replace('T', ' ');
+            Notify.Owner(c, "warning", "Пробное без абонемента",
+                $"{row["name"]}{(phone.Length > 0 ? ", " + phone : "")}: пробное {when}, абонемент не оформлен. " +
+                "Позвоните и предложите абонемент.",
+                "#/students", $"trial-unsold:{row["id"]}", "trials");
+        }
 
         var backup = BackupStore.ReadStatus(_db);
         var alertHours = Notify.Int(c, "backup_alert_hours", 36);

@@ -383,6 +383,8 @@ AuthApi.Map(app);
 MetaApi.Map(app);
 DashboardApi.Map(app);
 MeApi.Map(app);
+CalendarApi.Map(app);
+AbsenceApi.Map(app);
 TrainerApi.Map(app);
     AdminApi.Map(app);
     BackupApi.Map(app);

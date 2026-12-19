@@ -106,7 +106,20 @@ powershell -ExecutionPolicy Bypass -File tools\restart-service.ps1
 1. Собрать пакет (версия — следующая за `build.json`):
    `powershell -File tools\release.ps1 -Version 1.1.30 -Notes "..."`
    Получится `dist\releases\Triada-1.1.30.zip` (сервер + менеджер + `server.cmd`).
-2. Загрузить и установить через API владельца:
+   Скрипт сам отправляет текущий коммит в `origin` (шаг `5/8`) до публикации релиза:
+   если `git push` не удался, публикация не начинается. Отключить отправку — ключ
+   `-SkipPush` (например, для черновой сборки с `-NoPublish`).
+2. Обновить боевую установку одной командой (вход владельца, пароль из
+   `dist\Triada-prod\owner-password.txt`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\update-prod.ps1 -Version 1.1.30
+```
+
+   Скрипт загружает архив через API владельца, запускает установку и ждёт, пока
+   `/api/health` покажет новую версию и новый `pid`. Другой адрес, логин или файл
+   пароля задаются ключами `-Url`, `-Login`, `-PasswordFile`. Вместо ручной загрузки
+   можно по-прежнему выполнить запросы через API:
 
 ```bash
 curl -H "Cookie: triada_session=<owner>" -F "file=@dist/releases/Triada-1.1.30.zip" \
@@ -121,6 +134,19 @@ curl -X POST -H "Content-Type: application/json" -H "Cookie: triada_session=<own
    Если новая сборка не ответила — автоматический откат к прежней сборке и базе.
 4. Откат вручную: `POST /api/admin/update/rollback` с `{"stamp":"...","confirm":"ROLLBACK"}`.
    Снять зависшее задание: `/api/admin/update/cancel` с `confirm: "CANCEL"`.
+   Откат опубликованного релиза на старую версию (убирает более новые версии из
+   локального каталога и из `feed.json` на GitHub, ставит `latest` на нужную версию):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\rollback.ps1 -Version 1.1.29
+# то же через скрипт релиза:
+powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Rollback 1.1.29
+```
+
+   Архив нужной версии должен лежать в `dist\releases`. Файлы более новых версий
+   остаются на GitHub, но из `feed.json` и локального каталога исключаются.
+   Для проверки на учебном каталоге без GitHub и сервера обновлений:
+   `-CatalogDir <папка> -SkipGitHub -SkipHealth`.
 5. Файлы конкретной установки (`config.cmd`, `server.cmd`, `owner-password.txt`,
    `manager.settings.json`) из пакета не распаковываются и не копируются при
    установке: порт, внешний адрес, логин и пароль владельца сохраняются.
@@ -146,6 +172,8 @@ curl -X POST -H "Content-Type: application/json" -H "Cookie: triada_session=<own
 - `dotnet run --project tests/Triada.Tests -c Release` — 52 проверки, включая
   иерархию ролей, восстановление копии, сохранение `config.cmd` при обновлении
   и шифрование push-payload.
+- `tools\tests\ui-smoke.mjs --url ... --login ... --password ...` — проверка
+  разделов, окон и мобильного меню (свайп и плавное затемнение) на стенде.
 
 ## 5. Права и роли
 
@@ -295,6 +323,19 @@ $env:TRIADA_ALLOWED_HOSTS = "localhost;127.0.0.1"
 что разделы и роли работают. После проверки закрыть процесс. Боевая служба и база
 не затрагиваются.
 
+Быстрый стенд из последнего релиза (порт 5090, тестовая база `TriadaData\test`,
+метка «ТЕСТ»):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\stand-prep.ps1
+powershell -ExecutionPolicy Bypass -File tools\stand-prep.ps1 -Version 1.1.63
+powershell -ExecutionPolicy Bypass -File tools\stand-prep.ps1 -KeepData
+```
+
+Скрипт останавливает прежний стенд, распаковывает архив из `dist\releases` в
+`dist\_stand-app`, очищает тестовую базу (кроме `-KeepData`) и запускает сервер.
+Остановка — `tools\test-stand.ps1 stop`. Боевая установка и её база не затрагиваются.
+
 ## 9. Чек-лист обновления
 
 - [ ] Собраны и пройдены тесты (`52/52`), пакет `Triada-X.Y.Z.zip` создан.
@@ -318,6 +359,14 @@ $env:TRIADA_ALLOWED_HOSTS = "localhost;127.0.0.1"
   в CI (`.github/workflows/tools-check.yml`).
 - `tools\verify-feed.ps1` — проверка `feed.json` (версии, порядок, ссылки, SHA256);
   CI проверяет фид при пуше в ветку `releases`.
+- `tools\release.ps1 -Version X.Y.Z` собирает архив, отправляет коммит в `origin`,
+  публикует релиз локально и на GitHub и проверяет публикацию. `-SkipPush` отключает
+  отправку коммита, `-NoPublish` — публикацию, `-Rollback X.Y.Z` — откат релиза.
+- `tools\update-prod.ps1 [-Version X.Y.Z]` — обновить боевую установку через API
+  владельца и дождаться новой версии; `-Url`, `-Login`, `-PasswordFile` меняют цель.
+- `tools\rollback.ps1 -Version X.Y.Z` — откатить опубликованный релиз на старую версию.
+- `tools\stand-prep.ps1 [-Version X.Y.Z] [-KeepData]` — поднять тестовый стенд из
+  последнего релиза на порту 5090 с чистой тестовой базой.
 - `tools\publish.ps1` берёт папку данных по тому же правилу, что служба
   (переменная уровня компьютера → переменная процесса → `<prod>\data`), падает,
   если заданная папка не существует, и после записи каталога сверяет файлы,

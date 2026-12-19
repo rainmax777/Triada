@@ -99,6 +99,62 @@ async function main() {
       }
     }
 
+    // Мобильное меню: свайп слева направо открывает меню и затемнение,
+    // обратный свайп закрывает. Размер экрана и касания включаем через CDP.
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 844, deviceScaleFactor: 1, mobile: true
+    });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await cdp.send('Page.navigate', { url: `${base}/?smoke=mobile#/notifications` });
+    const mobileReady = await cdp.waitFor("!!document.querySelector('.topbar') && document.readyState === 'complete'");
+    await sleep(600);
+    const menuState = () => cdp.eval(`(() => {
+      const sb = document.getElementById('sidebar');
+      const sc = document.getElementById('scrim');
+      const cs = getComputedStyle(sc);
+      return {
+        open: !!sb && sb.classList.contains('open'),
+        scrim: !!sc && sc.classList.contains('show'),
+        opacity: parseFloat(cs.opacity),
+        transition: cs.transitionProperty,
+        scrimDuration: parseFloat(cs.transitionDuration),
+        sidebarDuration: sb ? parseFloat(getComputedStyle(sb).transitionDuration) : 0
+      };
+    })()`);
+    const swipe = async (x1, x2, y = 420) => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart', touchPoints: [{ x: x1, y, id: 1 }]
+      });
+      const steps = 8;
+      for (let i = 1; i <= steps; i++) {
+        await sleep(16);
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: x1 + ((x2 - x1) * i) / steps, y, id: 1 }]
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    if (!mobileReady) { fail('mobile: страница не загрузилась на узком экране'); }
+    else {
+      await swipe(60, 300);
+      await sleep(500);
+      const opened = await menuState();
+      if (!opened.open) { fail('mobile: свайп вправо не открыл меню'); }
+      else if (!opened.scrim) { fail('mobile: после свайпа нет затемнения'); }
+      else if (!opened.transition.includes('opacity') || !(opened.scrimDuration > 0)) { fail('mobile: у затемнения нет плавного перехода'); }
+      else if (opened.scrimDuration !== opened.sidebarDuration) { fail(`mobile: затемнение (${opened.scrimDuration}s) и меню (${opened.sidebarDuration}s) идут с разной скоростью`); }
+      else if (opened.opacity < 0.95) { fail(`mobile: затемнение не проявилось (opacity ${opened.opacity})`); }
+      else { console.log('  [ ok ] mobile: свайп вправо открыл меню, затемнение проявилось'); }
+
+      await swipe(320, 40);
+      await sleep(500);
+      const closed = await menuState();
+      if (closed.open || closed.scrim) { fail('mobile: свайп влево не закрыл меню'); }
+      else if (closed.opacity > 0.05) { fail(`mobile: затемнение не исчезло (opacity ${closed.opacity})`); }
+      else { console.log('  [ ok ] mobile: свайп влево закрыл меню, затемнение исчезло'); }
+    }
+
     if (cdp.exceptions.length > 0) {
       failed += cdp.exceptions.length;
       for (const ex of cdp.exceptions) console.log('  [fail] ошибка JS: ' + String(ex).split('\n')[0]);

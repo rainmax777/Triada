@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-19T09:26:59Z",
-    "latest":  "1.1.64",
+    "generatedAt":  "2026-12-20T11:43:48Z",
+    "latest":  "1.1.65",
     "releases":  [
+                     {
+                         "version":  "1.1.65",
+                         "releasedAt":  "2026-12-20",
+                         "notes":  "Безопасность: /api/health отдаёт версию, PID и имя базы только с localhost; /api/meta до входа больше не показывает реквизиты оплаты, ссылку СБП, дату и залы.",
+                         "file":  "Triada-1.1.65.zip",
+                         "sizeBytes":  92200351,
+                         "sha256":  "75A5DACF2AFF9A6A3E9A6693078B68586BD7A94E7D14C7449F046F0B9296A980",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.65/Triada-1.1.65.zip"
+                     },
                      {
                          "version":  "1.1.64",
                          "releasedAt":  "2026-12-19",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92183565,
                          "sha256":  "73DFF30075F88265308708957D8B3CFF06B1E3B58AA92A4B18EAF351BC423798",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.61/Triada-1.1.61.zip"
-                     },
-                     {
-                         "version":  "1.1.60",
-                         "releasedAt":  "2026-12-17",
-                         "notes":  "",
-                         "file":  "Triada-1.1.60.zip",
-                         "sizeBytes":  92183505,
-                         "sha256":  "2D7E81E4558E73027D97DA9E6394B62C420845E22AAF58C312F3DD8C034CBAAA",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.60/Triada-1.1.60.zip"
                      }
                  ]
 }

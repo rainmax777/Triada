@@ -7,7 +7,8 @@ public static class MetaApi
     // Тестовый стенд помечает себя в интерфейсе, чтобы его не путали с боевой установкой.
     private static bool TestStand => Db.Env("TRIADA_TEST_STAND", "") is "1" or "true" or "yes";
 
-    private static readonly string[] PublicSettings = { "school_name", "school_tagline", "phone", "site", "payment_details", "sbp_payment_url", "currency" };
+    // Реквизиты (payment_details, sbp_payment_url) сюда не входят: до входа они не нужны.
+    private static readonly string[] PublicSettings = { "school_name", "school_tagline", "phone", "site", "currency" };
 
     public static void Map(WebApplication app)
     {
@@ -22,11 +23,9 @@ public static class MetaApi
                 .Where(settings.ContainsKey)
                 .ToDictionary(k => k, k => settings[k]);
 
-            if (user is null)
-            {
-                var publicLocations = c.Rows("SELECT * FROM locations WHERE active=1 ORDER BY name COLLATE ru");
-                return Api.Ok(new { school, test_stand = TestStand, today = Db.Today(), locations = publicLocations });
-            }
+            // До входа отдаём только оформление экрана входа: название, слоган,
+            // телефон, сайт и валюту. Залы, дата и метка стенда — после входа.
+            if (user is null) return Api.Ok(new { school });
 
             var scopeArgs = new List<(string Name, object? Value)>();
             var locationIds = user.IsAdmin ? AdminScope.LocationIds(user, c) : null;

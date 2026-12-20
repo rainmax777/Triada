@@ -367,17 +367,24 @@ app.UseStaticFiles(new StaticFileOptions
     }
 });
 
-app.MapGet("/api/health", () => Api.Ok(new
+app.MapGet("/api/health", (HttpContext ctx) =>
 {
-    ok = true,
-    version = HealthVersion(),
-    // версия именно запущенной сборки: по ней служба-супервизор отличает новую
-    // сборку от старой, которая ещё может отвечать на том же порту
-    running = RunningVersion(),
-    pid = Environment.ProcessId,
-    time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-    db = Path.GetFileName(db.FilePath)
-}));
+    // Подробности (версия, PID, база) — только для своего компьютера: так спрашивают
+    // служба, Triada.Manager и скрипты. Снаружи отвечаем только «работаю».
+    var ip = ctx.Connection.RemoteIpAddress;
+    if (ip is null || !System.Net.IPAddress.IsLoopback(ip)) return Api.Ok(new { ok = true });
+    return Api.Ok(new
+    {
+        ok = true,
+        version = HealthVersion(),
+        // версия именно запущенной сборки: по ней служба-супервизор отличает новую
+        // сборку от старой, которая ещё может отвечать на том же порту
+        running = RunningVersion(),
+        pid = Environment.ProcessId,
+        time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+        db = Path.GetFileName(db.FilePath)
+    });
+});
 
 AuthApi.Map(app);
 MetaApi.Map(app);

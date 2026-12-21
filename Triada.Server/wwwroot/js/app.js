@@ -388,8 +388,9 @@ function renderShell() {
       && !(item.route === 'me-payments' && state.user.role === 'student' && !state.user.canPay)) }))
     .filter((group) => group.items.length > 0);
   // Администратор с профилем преподавателя сохраняет доступ к своим занятиям и зарплате.
+  // Группу ставим после первой: «Панель» остаётся самым верхним пунктом меню.
   if (state.user.role === 'admin' && hasTrainerProfile() && can('trainer')) {
-    nav.unshift({
+    nav.splice(1, 0, {
       label: 'Преподавание',
       items: [
         { route: 'calendar', label: 'Мои занятия', icon: 'calendar' },

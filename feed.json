@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-20T11:43:48Z",
-    "latest":  "1.1.65",
+    "generatedAt":  "2026-12-21T22:42:12Z",
+    "latest":  "1.1.66",
     "releases":  [
+                     {
+                         "version":  "1.1.66",
+                         "releasedAt":  "2026-12-22",
+                         "notes":  "Исправлено меню преподавателя-администратора: пункт «Панель» снова самый верхний.",
+                         "file":  "Triada-1.1.66.zip",
+                         "sizeBytes":  92200508,
+                         "sha256":  "7AEE12D57D35FDEC7624A891169A76ACD846F3A487821E039E826D7EB019FC86",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.66/Triada-1.1.66.zip"
+                     },
                      {
                          "version":  "1.1.65",
                          "releasedAt":  "2026-12-20",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92184898,
                          "sha256":  "698AC2AB343163CA60A72B9BA24817C0CBF27CA1BC29F0C984CC9E45DC4F6BB2",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.62/Triada-1.1.62.zip"
-                     },
-                     {
-                         "version":  "1.1.61",
-                         "releasedAt":  "2026-12-17",
-                         "notes":  "",
-                         "file":  "Triada-1.1.61.zip",
-                         "sizeBytes":  92183565,
-                         "sha256":  "73DFF30075F88265308708957D8B3CFF06B1E3B58AA92A4B18EAF351BC423798",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.61/Triada-1.1.61.zip"
                      }
                  ]
 }

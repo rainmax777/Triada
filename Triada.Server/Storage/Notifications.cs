@@ -183,6 +183,19 @@ public static class Notify
         return SendUsers(c, evt, ids, kind, title, body, link, dedupeKey);
     }
 
+    /// <summary>Ученики группы и их родители: задания, отмена занятия.</summary>
+    public static int GroupFamily(SqliteConnection c, long groupId, string evt, string kind, string title,
+        string body, string dedupeKey = "", string link = "#/notifications")
+    {
+        var ids = c.Rows("""
+            SELECT student_id AS id FROM enrollments WHERE group_id=@g AND active=1
+            UNION
+            SELECT p.parent_id AS id FROM enrollments e JOIN parent_links p ON p.student_id=e.student_id
+            WHERE e.group_id=@g AND e.active=1
+            """, ("@g", groupId)).Select(r => Convert.ToInt64(r["id"]));
+        return SendUsers(c, evt, ids, kind, title, body, link, dedupeKey);
+    }
+
     /// <summary>Ученики и родители одной площадки: отмена занятий, форс-мажор.</summary>
     public static int LocationFamily(SqliteConnection c, string evt, long locationId, string kind,
         string title, string body, string dedupeKey = "")
@@ -215,17 +228,9 @@ public static class Notify
         var notice = (Convert.ToString(lesson["notice"]) ?? "").Trim();
         if (notice.Length > 0) body += " " + notice;
 
-        var ids = c.Rows("""
-            SELECT e.student_id AS id FROM enrollments e
-            WHERE e.group_id=@g AND e.active=1
-            UNION
-            SELECT p.parent_id FROM parent_links p WHERE p.student_id IN (
-              SELECT e.student_id FROM enrollments e WHERE e.group_id=@g AND e.active=1)
-            """, ("@g", Convert.ToInt64(lesson["group_id"]))).Select(r => Convert.ToInt64(r["id"]));
-
         // ключ включает время занятия: перенесённое и снова отменённое сообщение придёт заново
-        return SendUsers(c, "lessons", ids, "warning", "Занятие отменено", body,
-            "#/notifications", $"lesson-cancelled:{lessonId}:{startsAt}");
+        return GroupFamily(c, Convert.ToInt64(lesson["group_id"]), "lessons", "warning", "Занятие отменено", body,
+            $"lesson-cancelled:{lessonId}:{startsAt}", "#/notifications");
     }
 
     /// <summary>Объявление школы: кому именно его показывать.</summary>

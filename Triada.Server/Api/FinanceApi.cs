@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Triada.Auth;
 using Triada.Data;
 
 namespace Triada.Api;
@@ -409,12 +410,9 @@ public static class FinanceApi
         {
             var owner = ctx.Require("owner", "admin");
             using var c = db.Open();
-            var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", id));
-            if (req is null) return Api.Fail("Заявка не найдена", 404);
-            if ((string)req["status"]! != "new") return Api.Fail("Заявка уже обработана");
-            if (!AdminScope.CanAccessStudent(owner, c, Convert.ToInt64(req["student_id"])))
-                return Api.Fail("Заявка недоступна администратору", 403);
-
+            var (found, error) = LoadFreezeRequest(c, owner, id);
+            if (error is not null) return error;
+            var req = found!;
             var studentId = Convert.ToInt64(req["student_id"]);
             var days = Convert.ToInt32(req["days"]);
             long freezeId;
@@ -440,11 +438,9 @@ public static class FinanceApi
             var owner = ctx.Require("owner", "admin");
             var body = await Api.Body(ctx);
             using var c = db.Open();
-            var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", id));
-            if (req is null) return Api.Fail("Заявка не найдена", 404);
-            if ((string)req["status"]! != "new") return Api.Fail("Заявка уже обработана");
-            if (!AdminScope.CanAccessStudent(owner, c, Convert.ToInt64(req["student_id"])))
-                return Api.Fail("Заявка недоступна администратору", 403);
+            var (found, error) = LoadFreezeRequest(c, owner, id);
+            if (error is not null) return error;
+            var req = found!;
             var comment = body.Str("comment").Trim();
             if (comment.Length > 500) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
             c.Exec("""
@@ -729,6 +725,18 @@ public static class FinanceApi
         if (status == "cancelled") return;
         c.Exec("UPDATE invoices SET status=@s WHERE id=@id",
             ("@s", paid + 0.01 >= Convert.ToDouble(inv["amount"]) ? "paid" : "open"), ("@id", invoiceId));
+    }
+
+    /// <summary>Новая заявка на заморозку, доступная администратору; иначе готовая ошибка ответа.</summary>
+    private static (Dictionary<string, object?>? Row, IResult? Error) LoadFreezeRequest(
+        SqliteConnection c, CurrentUser owner, long id)
+    {
+        var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", id));
+        if (req is null) return (null, Api.Fail("Заявка не найдена", 404));
+        if ((string)req["status"]! != "new") return (null, Api.Fail("Заявка уже обработана"));
+        if (!AdminScope.CanAccessStudent(owner, c, Convert.ToInt64(req["student_id"])))
+            return (null, Api.Fail("Заявка недоступна администратору", 403));
+        return (req, null);
     }
 
     public static long CreateSubscription(SqliteConnection c, long ownerId, long studentId, Dictionary<string, JsonElement> body)

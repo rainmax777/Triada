@@ -84,19 +84,28 @@ public static class StudentMediaApi
             var title = AuthService.Cut(form["title"].ToString().Trim(), 150);
             var comment = AuthService.Cut(form["comment"].ToString().Trim(), 500);
             if (title.Length == 0) title = originalName;
-            var mediaId = c.Insert("student_media", new Dictionary<string, object?>
+            long mediaId;
+            try
             {
-                ["student_id"] = id,
-                ["kind"] = kind,
-                ["title"] = title,
-                ["comment"] = comment,
-                ["file_name"] = stored,
-                ["original_name"] = AuthService.Cut(originalName, 180),
-                ["mime"] = type.Mime,
-                ["size"] = file.Length,
-                ["uploaded_by"] = user.Id,
-                ["created_at"] = Db.Now()
-            });
+                mediaId = c.Insert("student_media", new Dictionary<string, object?>
+                {
+                    ["student_id"] = id,
+                    ["kind"] = kind,
+                    ["title"] = title,
+                    ["comment"] = comment,
+                    ["file_name"] = stored,
+                    ["original_name"] = AuthService.Cut(originalName, 180),
+                    ["mime"] = type.Mime,
+                    ["size"] = file.Length,
+                    ["uploaded_by"] = user.Id,
+                    ["created_at"] = Db.Now()
+                });
+            }
+            catch
+            {
+                DeleteFile(db, stored);
+                throw;
+            }
             Audit.Write(c, user.Id, "student_media_add", "student", id, $"{kind}: {title}");
             return Api.Ok(new { id = mediaId });
         });
@@ -135,9 +144,8 @@ public static class StudentMediaApi
     }
 
     /// <summary>Удаляет все фото и видео ученика вместе с файлами (удаление и обезличивание).</summary>
-    public static void DeleteAllForStudent(Db db, long studentId)
+    public static void DeleteAllForStudent(SqliteConnection c, Db db, long studentId)
     {
-        using var c = db.Open();
         var files = c.Rows("SELECT file_name FROM student_media WHERE student_id=@s", ("@s", studentId))
             .Select(r => (string?)r["file_name"] ?? "").Where(f => f.Length > 0).ToList();
         c.Exec("DELETE FROM student_media WHERE student_id=@s", ("@s", studentId));

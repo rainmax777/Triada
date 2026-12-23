@@ -1328,8 +1328,8 @@ export async function DebtorsPage(root) {
 /* ================= заявки ================= */
 export async function RequestsPage(root) {
   let filter = 'new';
-  root.innerHTML = `<div class="page-head"><div><h1>Заявки на оплату</h1>
-    <div class="desc">Ученики и родители сообщают об оплате — подтвердите поступление</div></div></div>
+  root.innerHTML = `<div class="page-head"><div><h1>Заявки</h1>
+    <div class="desc">Оплаты и заморозки от учеников и родителей — подтвердите или отклоните</div></div></div>
     <div class="chips" id="req-filters" style="margin-bottom:14px">
       <button class="chip active" data-f="new" type="button">Новые</button>
       <button class="chip" data-f="confirmed" type="button">Подтверждённые</button>

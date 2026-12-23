@@ -798,7 +798,6 @@ export async function MeHomeworkPage(root) {
                 : h.due_on ? `<span class="badge warn">до ${esc(fmtDate(h.due_on))}</span>` : ''}</div>
           </div>
           ${h.description ? `<div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(h.description)}</div>` : ''}
-          ${done && h.done_comment ? `<div class="small muted" style="margin-top:6px">Комментарий: ${esc(h.done_comment)}</div>` : ''}
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             ${done
               ? `<button class="btn btn-sm" data-undone="${h.id}" type="button">Отменить отметку</button>`

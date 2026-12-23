@@ -617,7 +617,9 @@ export async function TrainerStudentsPage(root) {
 }
 
 /* ---------- домашние задания преподавателя: группа или ученик ---------- */
-function openHomeworkModal(students) {
+async function openHomeworkModal(students) {
+  let groups = [];
+  try { groups = await api.get('/api/trainer/groups'); } catch { groups = []; }
   const m = openModal({
     title: 'Домашние задания',
     wide: true,
@@ -627,7 +629,7 @@ function openHomeworkModal(students) {
         <div class="form-row">
           ${field({ name: 'target', label: 'Кому', type: 'select', value: '', options: [
             { value: '', label: '— группе или ученику —' },
-            ...groupOptions().map((g) => ({ value: 'g:' + g.value, label: 'Группа · ' + g.label })),
+            ...groups.map((g) => ({ value: 'g:' + g.id, label: 'Группа · ' + g.name })),
             ...students.map((s) => ({ value: 's:' + s.id, label: 'Ученик · ' + s.full_name }))
           ] })}
           ${field({ name: 'due_on', label: 'Срок (необязательно)', type: 'date', value: '' })}

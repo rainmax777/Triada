@@ -29,6 +29,7 @@ function noticeLink(href, body, cls = '') {
 // Плашки на главной владельца и администратора.
 function dashboardNotices(s) {
   return `${s.requests_new > 0 ? noticeLink('#/requests', `Новых заявок на оплату: <b>${s.requests_new}</b>. Перейти к заявкам`) : ''}
+    ${s.freezes_new > 0 ? noticeLink('#/requests', `Новых заявок на заморозку: <b>${s.freezes_new}</b>. Перейти к заявкам`) : ''}
     ${s.unmarked > 0 ? noticeLink('#/calendar', `Не отмечено посещений в прошедших занятиях: <b>${s.unmarked}</b>. Открыть расписание`, 'bad') : ''}`;
 }
 
@@ -151,7 +152,7 @@ export async function AdminDashboard(root) {
       <div class="actions">
         <a class="btn btn-primary" href="#/calendar">Расписание</a>
         <a class="btn" href="#/students">Ученики</a>
-        <a class="btn" href="#/requests">Заявки на оплату</a>
+        <a class="btn" href="#/requests">Заявки</a>
       </div>
     </div>
 

@@ -550,6 +550,9 @@ CREATE TABLE IF NOT EXISTS freeze_requests (
   processed_at    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_freeze_requests_sub ON freeze_requests(subscription_id, status);
+-- у абонемента может быть только одна заявка на заморозку в ожидании
+CREATE UNIQUE INDEX IF NOT EXISTS ux_freeze_requests_pending ON freeze_requests(subscription_id)
+  WHERE status='new';
 
 -- домашние задания: группе или одному ученику
 CREATE TABLE IF NOT EXISTS homework (

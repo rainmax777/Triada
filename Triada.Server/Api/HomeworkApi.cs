@@ -42,24 +42,24 @@ public static class HomeworkApi
                     """);
                 args.Add(("@t", user.Id));
             }
-            else if (!user.IsOwner && !user.IsDeveloper)
+            else if (user.IsAdmin && !user.IsDeveloper)
             {
-                where.Add(AdminScope.StudentInScopeSql(user, c,
-                    "COALESCE(h.student_id, (SELECT e.student_id FROM enrollments e WHERE e.group_id=h.group_id AND e.active=1 LIMIT 1))",
-                    "hw", args));
+                where.Add(AdminScopeSql(user, c, args));
             }
             args.Add(("@viewerStudent", studentId ?? 0));
             var rows = c.Rows($"""
                 SELECT h.*, u.full_name AS created_by_name,
                        g.name AS group_name, su.full_name AS student_name,
-                       (SELECT COUNT(*) FROM homework_done d WHERE d.homework_id=h.id AND d.done=1) AS done_count,
+                       (SELECT COUNT(*) FROM homework_done d WHERE d.homework_id=h.id AND d.done=1
+                          AND (h.student_id IS NOT NULL OR EXISTS (
+                               SELECT 1 FROM enrollments e WHERE e.group_id=h.group_id
+                                 AND e.student_id=d.student_id AND e.active=1))) AS done_count,
                        (CASE WHEN h.group_id IS NOT NULL
                              THEN (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=h.group_id AND e.active=1)
                              ELSE 1 END) AS total_count,
                        (SELECT GROUP_CONCAT(du.full_name, ', ') FROM homework_done d JOIN users du ON du.id=d.student_id
                          WHERE d.homework_id=h.id AND d.done=1) AS done_names,
                        (SELECT d.done FROM homework_done d WHERE d.homework_id=h.id AND d.student_id=@viewerStudent) AS student_done,
-                       (SELECT d.comment FROM homework_done d WHERE d.homework_id=h.id AND d.student_id=@viewerStudent) AS student_comment,
                        (SELECT d.marked_at FROM homework_done d WHERE d.homework_id=h.id AND d.student_id=@viewerStudent) AS student_marked_at
                 FROM homework h
                 LEFT JOIN users u ON u.id=h.created_by
@@ -77,7 +77,7 @@ public static class HomeworkApi
             var body = await Api.Body(ctx);
             var groupId = body.LngOrNull("groupId");
             var studentId = body.LngOrNull("studentId");
-            if (groupId is null == studentId is null)
+            if ((groupId is null) == (studentId is null))
                 return Api.Fail("Выберите что-то одно: группу или ученика");
             var title = body.Str("title").Trim();
             if (title.Length < 2) return Api.Fail("Укажите название задания");
@@ -97,8 +97,8 @@ public static class HomeworkApi
                 if (group is null) return Api.Fail("Группа не найдена", 404);
                 if (user.IsTrainer && !TrainerOwnsGroup(c, user.Id, gid))
                     return Api.Fail("Это не ваша группа", 403);
-                if (user.IsAdmin && user.IsDeveloper == false &&
-                    !AdminScope.CanAccessLocation(user, c, group["location_id"] is null ? null : Convert.ToInt64(group["location_id"])))
+                if (user.IsAdmin && !user.IsDeveloper && !AdminScope.CanAccessLocation(user, c,
+                        group["location_id"] is null ? null : Convert.ToInt64(group["location_id"])))
                     return Api.Fail("Группа недоступна администратору", 403);
                 targetName = Convert.ToString(group["name"]) ?? "";
             }
@@ -120,25 +120,13 @@ public static class HomeworkApi
                 ["created_at"] = Db.Now()
             });
 
-            var ids = new List<long>();
-            if (groupId is long targetGroup)
-            {
-                ids.AddRange(c.Rows("""
-                    SELECT student_id AS id FROM enrollments WHERE group_id=@g AND active=1
-                    UNION
-                    SELECT p.parent_id AS id FROM enrollments e JOIN parent_links p ON p.student_id=e.student_id
-                    WHERE e.group_id=@g AND e.active=1
-                    """, ("@g", targetGroup)).Select(r => Convert.ToInt64(r["id"])));
-            }
-            else
-            {
-                ids.Add(studentId!.Value);
-                ids.AddRange(c.Rows("SELECT parent_id AS id FROM parent_links WHERE student_id=@s",
-                    ("@s", studentId.Value)).Select(r => Convert.ToInt64(r["id"])));
-            }
             var dueText = dueOn.Length > 0 ? $" Срок: {dueOn}." : "";
-            Notify.SendUsers(c, "homework", ids, "info", "Новое домашнее задание",
-                $"{targetName}: {title}.{dueText}", "#/me-homework", $"homework:{id}");
+            if (groupId is long targetGroup)
+                Notify.GroupFamily(c, targetGroup, "homework", "info", "Новое домашнее задание",
+                    $"{targetName}: {title}.{dueText}", $"homework:{id}", "#/me-homework");
+            else
+                Notify.StudentFamily(c, studentId!.Value, "homework", "info", "Новое домашнее задание",
+                    $"{targetName}: {title}.{dueText}", $"homework:{id}", "#/me-homework");
             Audit.Write(c, user.Id, "homework_add", "homework", id, $"{targetName}: {title}");
             return Api.Ok(new { id });
         });
@@ -163,8 +151,7 @@ public static class HomeworkApi
             using var c = db.Open();
             var rows = c.Rows("""
                 SELECT h.*, u.full_name AS created_by_name, g.name AS group_name,
-                       d.done, d.comment AS done_comment, d.marked_at,
-                       mu.full_name AS marked_by_name
+                       d.done, d.marked_at, mu.full_name AS marked_by_name
                 FROM homework h
                 LEFT JOIN users u ON u.id=h.created_by
                 LEFT JOIN groups g ON g.id=h.group_id
@@ -185,8 +172,6 @@ public static class HomeworkApi
             var studentId = MeApi.ResolveStudent(ctx, db, body.LngOrNull("studentId"));
             if (studentId == 0) return Api.Fail("Ученик не найден", 404);
             var done = body.Bool("done");
-            var comment = body.Str("comment").Trim();
-            if (comment.Length > 500) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
 
             using var c = db.Open();
             var hw = c.Row("SELECT id, group_id, student_id FROM homework WHERE id=@id", ("@id", id));
@@ -198,17 +183,30 @@ public static class HomeworkApi
             if (!visible) return Api.Fail("Задание недоступно", 403);
 
             c.Exec("""
-                INSERT INTO homework_done(homework_id, student_id, done, comment, marked_by, marked_at)
-                VALUES(@h,@s,@d,@c,@u,@at)
+                INSERT INTO homework_done(homework_id, student_id, done, marked_by, marked_at)
+                VALUES(@h,@s,@d,@u,@at)
                 ON CONFLICT(homework_id, student_id) DO UPDATE SET
-                  done=excluded.done, comment=excluded.comment,
-                  marked_by=excluded.marked_by, marked_at=excluded.marked_at
-                """, ("@h", id), ("@s", studentId), ("@d", done ? 1 : 0), ("@c", comment),
+                  done=excluded.done, marked_by=excluded.marked_by, marked_at=excluded.marked_at
+                """, ("@h", id), ("@s", studentId), ("@d", done ? 1 : 0),
                 ("@u", user.Id), ("@at", Db.Now()));
             Audit.Write(c, user.Id, "homework_done", "homework", id,
                 $"{studentId}: {(done ? "сделано" : "не сделано")}");
-            return Api.Ok(new { ok = true, done = done ? 1 : 0, comment });
+            return Api.Ok(new { ok = true, done = done ? 1 : 0 });
         });
+    }
+
+    /// <summary>Администратор видит задания своих учеников и своих площадок.</summary>
+    private static string AdminScopeSql(CurrentUser user, SqliteConnection c, List<(string Name, object? Value)> args)
+    {
+        var locationIds = AdminScope.LocationIds(user, c);
+        if (locationIds is null) return "1=1";
+        var groupsIn = AdminScope.InClause(locationIds, "hwGroup", args);
+        var students = AdminScope.StudentInScopeSql(user, c, "h.student_id", "hwStu", args);
+        return $"""
+            ((h.student_id IS NOT NULL AND {students})
+             OR (h.group_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM groups hg WHERE hg.id=h.group_id AND hg.location_id IN ({groupsIn}))))
+            """;
     }
 
     private static bool TrainerOwnsGroup(SqliteConnection c, long trainerId, long groupId) =>
@@ -231,11 +229,13 @@ public static class HomeworkApi
         }
         if (user.IsAdmin)
         {
-            var studentId = hw["student_id"] is null
-                ? c.Long("SELECT student_id FROM enrollments WHERE group_id=@g AND active=1 LIMIT 1",
-                    ("@g", hw["group_id"] ?? 0))
-                : Convert.ToInt64(hw["student_id"]);
-            return studentId == 0 || AdminScope.CanAccessStudent(user, c, studentId);
+            if (hw["group_id"] is not null)
+            {
+                var locationId = c.Scalar("SELECT location_id FROM groups WHERE id=@g", ("@g", hw["group_id"]!));
+                return locationId is null
+                       || AdminScope.CanAccessLocation(user, c, Convert.ToInt64(locationId));
+            }
+            return AdminScope.CanAccessStudent(user, c, Convert.ToInt64(hw["student_id"]));
         }
         return false;
     }

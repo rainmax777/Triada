@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { state } from './store.js';
 import { openModal, esc, money, isHidden, fmtDate, fmtDateTime, todayISO, toast, emptyState, field, formValues, confirmBox, METHOD_LABELS, errorNotice } from './ui.js';
 import { openPaymentForm } from './views-admin.js';
 
@@ -130,6 +131,7 @@ export async function openStudentCard(studentId, fallbackName = '') {
   const subs = data.subscriptions || [];
   const visits = data.visits || [];
   const payments = data.payments || [];
+  const staff = !!state.user?.isDeveloper || ['owner', 'admin'].includes(state.user?.role);
   root.querySelector('.modal-head h3').textContent = s.full_name || fallbackName || 'Карточка ученика';
   root.querySelector('.modal-body').innerHTML = `
     <div class="card tight" style="margin-bottom:12px">
@@ -144,9 +146,9 @@ export async function openStudentCard(studentId, fallbackName = '') {
     </div>
 
     <div class="row-actions" style="margin-bottom:14px">
-      <button class="btn btn-primary" data-act="pay" type="button">Принять оплату</button>
+      ${staff ? '<button class="btn btn-primary" data-act="pay" type="button">Принять оплату</button>' : ''}
       ${s.phone ? `<a class="btn" href="tel:${esc(s.phone)}">Позвонить</a>` : ''}
-      <button class="btn" data-act="students" type="button">Открыть в учениках</button>
+      ${staff ? '<button class="btn" data-act="students" type="button">Открыть в учениках</button>' : ''}
     </div>
 
     <div class="section-title">Абонементы</div>
@@ -202,15 +204,14 @@ export async function openStudentCard(studentId, fallbackName = '') {
       const done = Number(h.student_done) === 1;
       const groupLine = h.group_id
         ? `Сделали: ${Number(h.done_count) || 0} из ${Number(h.total_count) || 0}${h.done_names ? ' · ' + esc(h.done_names) : ''}`
-        : (done ? 'Сделано' : 'Не сделано');
+        : '';
       return `<div class="card tight" style="margin-bottom:8px">
         <div style="display:flex;gap:8px;justify-content:space-between;align-items:flex-start">
           <div>
             <div class="strong">${esc(h.title)} ${done ? '<span class="badge good">сделано</span>' : (h.group_id ? '' : '<span class="badge warn">не сделано</span>')}</div>
             <div class="small muted">${esc(h.group_name || 'Личное задание')}${h.due_on ? ' · до ' + esc(fmtDate(h.due_on)) : ''}${h.created_by_name ? ' · ' + esc(h.created_by_name) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
             ${h.description ? `<div class="small" style="white-space:pre-line;margin-top:4px;color:#c9c8d2">${esc(h.description)}</div>` : ''}
-            <div class="small muted" style="margin-top:4px">${groupLine}</div>
-            ${h.student_comment ? `<div class="small muted">Комментарий: ${esc(h.student_comment)}</div>` : ''}
+            ${groupLine ? `<div class="small muted" style="margin-top:4px">${groupLine}</div>` : ''}
           </div>
           <button class="btn btn-sm" data-hw-del="${h.id}" type="button" title="Удалить задание">✕</button>
         </div>
@@ -305,7 +306,8 @@ export async function openStudentCard(studentId, fallbackName = '') {
     m.close();
     openPaymentForm({ studentId: Number(studentId), amount: Number(data.debt) > 0 ? Number(data.debt) : null, onSaved: () => toast('Оплата сохранена', 'good') });
   };
-  m.root.querySelector('[data-act="students"]').onclick = () => {
+  const studentsBtn = m.root.querySelector('[data-act="students"]');
+  if (studentsBtn) studentsBtn.onclick = () => {
     m.close();
     location.hash = '#/students';
   };

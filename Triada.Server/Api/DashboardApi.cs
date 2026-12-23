@@ -88,6 +88,7 @@ public static class DashboardApi
                         debt_total = Api.Money(user, debt),
                         debtors_count = debtRows.Count,
                         requests_new = c.Long("SELECT COUNT(*) FROM payment_requests WHERE status='new'"),
+                        freezes_new = c.Long("SELECT COUNT(*) FROM freeze_requests WHERE status='new'"),
                         unmarked = c.Long("SELECT COUNT(*) FROM lessons WHERE status='planned' AND starts_at < @n",
                             ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")))
                     },
@@ -125,6 +126,7 @@ public static class DashboardApi
                         lessons_week = c.Long("SELECT COUNT(*) FROM lessons WHERE starts_at >= @a AND starts_at < @b",
                             ("@a", today), ("@b", DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"))),
                         requests_new = c.Long("SELECT COUNT(*) FROM payment_requests WHERE status='new'"),
+                        freezes_new = c.Long("SELECT COUNT(*) FROM freeze_requests WHERE status='new'"),
                         unmarked = c.Long("SELECT COUNT(*) FROM lessons WHERE status='planned' AND starts_at < @n",
                             ("@n", DateTime.Now.ToString("yyyy-MM-ddTHH:mm")))
                     },

@@ -95,7 +95,7 @@ const ROUTES = {
   subscriptions: { title: 'Абонементы', render: SubscriptionsPage, staff: true, permission: 'finance' },
   invoices: { title: 'Счета', render: InvoicesPage, staff: true, permission: 'invoices' },
   debtors: { title: 'Должники', render: DebtorsPage, staff: true, permission: 'finance' },
-  requests: { title: 'Заявки на оплату', render: RequestsPage, staff: true, permission: 'finance' },
+  requests: { title: 'Заявки', render: RequestsPage, staff: true, permission: 'finance' },
   salary: { title: 'Зарплаты сотрудников', render: SalaryPage, owner: true },
   expenses: { title: 'Расходы', render: ExpensesPage, owner: true },
   announcements: { title: 'Объявления', render: AnnouncementsPage, staff: true, permission: 'announcements' },

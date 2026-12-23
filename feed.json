@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-23T12:33:30Z",
-    "latest":  "1.1.69",
+    "generatedAt":  "2026-12-23T14:07:08Z",
+    "latest":  "1.1.70",
     "releases":  [
+                     {
+                         "version":  "1.1.70",
+                         "releasedAt":  "2026-12-23",
+                         "notes":  "Freeze requests, homework and student media; subscription search, group checks, debt fixes and one-request form data; owner report by subscriptions.",
+                         "file":  "Triada-1.1.70.zip",
+                         "sizeBytes":  92244660,
+                         "sha256":  "09354E475BDD08BBDFA3660294D21CE279C9EB5CB17AD01D864D8CBD100AFAAE",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.70/Triada-1.1.70.zip"
+                     },
                      {
                          "version":  "1.1.69",
                          "releasedAt":  "2026-12-23",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92200508,
                          "sha256":  "7AEE12D57D35FDEC7624A891169A76ACD846F3A487821E039E826D7EB019FC86",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.66/Triada-1.1.66.zip"
-                     },
-                     {
-                         "version":  "1.1.65",
-                         "releasedAt":  "2026-12-20",
-                         "notes":  "Безопасность: /api/health отдаёт версию, PID и имя базы только с localhost; /api/meta до входа больше не показывает реквизиты оплаты, ссылку СБП, дату и залы.",
-                         "file":  "Triada-1.1.65.zip",
-                         "sizeBytes":  92200351,
-                         "sha256":  "75A5DACF2AFF9A6A3E9A6693078B68586BD7A94E7D14C7449F046F0B9296A980",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.65/Triada-1.1.65.zip"
                      }
                  ]
 }

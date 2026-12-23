@@ -164,6 +164,7 @@ public static class DatabaseReset
 
             try { c.Exec("VACUUM"); } catch { /* размер файла не критичен */ }
             try { c.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { }
+            ClearMedia(Path.GetDirectoryName(dbPath!)!);
         }
         catch (Exception ex)
         {
@@ -178,6 +179,17 @@ public static class DatabaseReset
         return (new DatabaseResetResult(dbPath!, backupPath, ownerLogin, full,
             ownerPassword, developerLogin, developerPassword, passwordsFile,
             adminLogin, adminPassword), "");
+    }
+
+    /// <summary>Сброс удаляет таблицу student_media, поэтому файлы фото и видео из папки media рядом с базой тоже удаляются.</summary>
+    private static void ClearMedia(string dataRoot)
+    {
+        var dir = Path.Combine(dataRoot, "media");
+        if (!Directory.Exists(dir)) return;
+        foreach (var file in Directory.EnumerateFiles(dir))
+        {
+            try { File.Delete(file); } catch { /* файл занят — сброс базы важнее */ }
+        }
     }
 
     private static void InsertUser(SqliteConnection c, SqliteTransaction tx, string role, string name,

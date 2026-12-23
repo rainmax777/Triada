@@ -157,6 +157,7 @@ public static class PrivacyApi
                 }
                 catch { /* файл мог быть уже удалён */ }
             }
+            StudentMediaApi.DeleteAllForStudent(db, id);
             Audit.Write(c, owner.RealId, "user_anonymize", "user", id,
                 $"было: {AuthService.Cut(oldName, 80)}");
             return Api.Ok(new { ok = true, login, message = "Персональные данные удалены, история платежей и посещений сохранена" });

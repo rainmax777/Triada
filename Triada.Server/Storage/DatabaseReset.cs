@@ -27,7 +27,8 @@ public static class DatabaseReset
     private static readonly string[] AlwaysClear =
     {
         "attendance", "lesson_rsvp", "attendance_confirm", "lessons",
-        "subscription_freezes", "payments", "invoices", "payment_requests", "subscriptions", "expenses",
+        "subscription_freezes", "freeze_requests", "homework_done", "homework", "student_media",
+        "payments", "invoices", "payment_requests", "subscriptions", "expenses",
         "closure_subscriptions", "school_closures", "announcements",
         "push_deliveries", "push_subscriptions", "notification_prefs", "notifications",
         "waitlist", "trials", "import_log", "bug_reports",

@@ -381,6 +381,85 @@ public static class FinanceApi
             return Api.Ok(new { ok = true });
         });
 
+        // ---------- заявки на заморозку абонемента ----------
+        app.MapGet("/api/admin/freeze-requests", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var status = ctx.Request.Query["status"].ToString();
+            using var c = db.Open();
+            var args = new List<(string, object?)> { ("@st", status) };
+            var sql = """
+                SELECT fr.*, u.full_name AS student_name, u.phone AS student_phone,
+                       t.name AS tariff_name, g.name AS group_name, cu.full_name AS created_by_name,
+                       s.ends_on AS sub_ends_on, s.lessons_left, s.lessons_total, s.status AS sub_status
+                FROM freeze_requests fr
+                JOIN users u ON u.id=fr.student_id
+                JOIN subscriptions s ON s.id=fr.subscription_id
+                LEFT JOIN tariffs t ON t.id=s.tariff_id
+                LEFT JOIN groups g ON g.id=s.group_id
+                LEFT JOIN users cu ON cu.id=fr.created_by
+                WHERE (@st='' OR fr.status=@st)
+                """;
+            sql += AdminScope.StudentFilter(user, c, "fr.student_id", "frq", args);
+            sql += " ORDER BY fr.created_at DESC, fr.id DESC LIMIT 200";
+            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
+        });
+
+        app.MapPost("/api/admin/freeze-requests/{id:long}/confirm", (HttpContext ctx, Db db, long id) =>
+        {
+            var owner = ctx.Require("owner", "admin");
+            using var c = db.Open();
+            var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", id));
+            if (req is null) return Api.Fail("Заявка не найдена", 404);
+            if ((string)req["status"]! != "new") return Api.Fail("Заявка уже обработана");
+            if (!AdminScope.CanAccessStudent(owner, c, Convert.ToInt64(req["student_id"])))
+                return Api.Fail("Заявка недоступна администратору", 403);
+
+            var studentId = Convert.ToInt64(req["student_id"]);
+            var days = Convert.ToInt32(req["days"]);
+            long freezeId;
+            using (var tx = c.BeginTransaction())
+            {
+                freezeId = Freezes.Start(c, Convert.ToInt64(req["subscription_id"]), days,
+                    (string?)req["reason"] ?? "", owner.Id);
+                c.Exec("""
+                    UPDATE freeze_requests
+                    SET status='confirmed', processed_by=@u, processed_at=@at
+                    WHERE id=@id
+                    """, ("@u", owner.Id), ("@at", Db.Now()), ("@id", id));
+                tx.Commit();
+            }
+            Notify.StudentFamily(c, studentId, "freezes", "info", "Абонемент заморожен",
+                $"Заморозка на {days} дн. подтверждена администратором.", $"freeze-confirmed:{id}", "#/me-subscriptions");
+            Audit.Write(c, owner.Id, "freeze_request_confirm", "freeze_request", id, $"заморозка #{freezeId}");
+            return Api.Ok(new { ok = true, freeze_id = freezeId });
+        });
+
+        app.MapPost("/api/admin/freeze-requests/{id:long}/reject", async (HttpContext ctx, Db db, long id) =>
+        {
+            var owner = ctx.Require("owner", "admin");
+            var body = await Api.Body(ctx);
+            using var c = db.Open();
+            var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", id));
+            if (req is null) return Api.Fail("Заявка не найдена", 404);
+            if ((string)req["status"]! != "new") return Api.Fail("Заявка уже обработана");
+            if (!AdminScope.CanAccessStudent(owner, c, Convert.ToInt64(req["student_id"])))
+                return Api.Fail("Заявка недоступна администратору", 403);
+            var comment = body.Str("comment").Trim();
+            if (comment.Length > 500) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
+            c.Exec("""
+                UPDATE freeze_requests
+                SET status='rejected', comment=@c, processed_by=@u, processed_at=@at
+                WHERE id=@id
+                """, ("@c", comment), ("@u", owner.Id), ("@at", Db.Now()), ("@id", id));
+            Notify.StudentFamily(c, Convert.ToInt64(req["student_id"]), "freezes", "warning",
+                "Заявка на заморозку отклонена",
+                comment.Length > 0 ? comment : "Обратитесь к администратору школы.",
+                $"freeze-rejected:{id}", "#/me-subscriptions");
+            Audit.Write(c, owner.Id, "freeze_request_reject", "freeze_request", id, comment);
+            return Api.Ok(new { ok = true });
+        });
+
         // ---------- финансовая сводка ----------
         app.MapGet("/api/admin/finance", (HttpContext ctx, Db db) =>
         {

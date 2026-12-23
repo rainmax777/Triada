@@ -484,6 +484,7 @@ public static class AdminApi
                 ? c.Rows("SELECT student_id FROM parent_links WHERE parent_id=@p", ("@p", id))
                     .Select(r => Convert.ToInt64(r["student_id"])).ToList()
                 : new List<long>();
+            StudentMediaApi.DeleteAllForStudent(db, id);
             c.Exec("DELETE FROM users WHERE id=@id", ("@id", id));
             foreach (var sid in orphaned) NormalizeCanPay(c, sid);
             Audit.Write(c, owner.Id, "user_delete", "user", id, (string)row["full_name"]!);

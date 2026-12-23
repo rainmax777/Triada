@@ -21,7 +21,7 @@ function applyTestStand() {
 }
 import { OwnerDashboard, AdminDashboard, TrainerDashboard, MeHome } from './views-home.js';
 import { OwnerCalendarPage, AdminCalendarPage, TrainerCalendarPage, TrainerStudentsPage, TrainerSalaryPage } from './views-schedule.js';
-import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage } from './views-me.js';
+import { MeSchedulePage, MeSubscriptionsPage, MePaymentsPage, MeHomeworkPage } from './views-me.js';
 import { openBugReport, FeedbackPage } from './views-feedback.js';
 import { MonitoringPage } from './views-monitoring.js';
 import { NotificationsPage, openMyNotifications } from './views-notifications.js';
@@ -117,7 +117,8 @@ const ROUTES = {
     title: 'Абонементы',
     render: MeSubscriptionsPage
   },
-  'me-payments': { title: 'Оплата', render: MePaymentsPage }
+  'me-payments': { title: 'Оплата', render: MePaymentsPage },
+  'me-homework': { title: 'Домашние задания', render: MeHomeworkPage }
 };
 
 const NAV = {
@@ -212,7 +213,8 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонемент', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' },
+        { route: 'me-homework', label: 'Задания', icon: 'check' }
       ]
     }
   ],
@@ -222,7 +224,8 @@ const NAV = {
         { route: 'me', label: 'Главная', icon: 'home' },
         { route: 'me-schedule', label: 'Расписание', icon: 'calendar' },
         { route: 'me-subscriptions', label: 'Абонементы', icon: 'tag' },
-        { route: 'me-payments', label: 'Оплата', icon: 'card' }
+        { route: 'me-payments', label: 'Оплата', icon: 'card' },
+        { route: 'me-homework', label: 'Задания', icon: 'check' }
       ]
     }
   ]

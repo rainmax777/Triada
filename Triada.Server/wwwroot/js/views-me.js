@@ -355,18 +355,18 @@ export async function MeSchedulePage(root) {
   await load();
 }
 
-/* Заморозка абонемента: пауза в пределах дней, разрешённых тарифом. */
+/* Заявка на заморозку абонемента: администратор подтверждает её в разделе «Заявки». */
 function openFreezeDialog(sub, studentId, onDone) {
   if (!sub) return;
   const left = Math.max(0, Number(sub.freeze_left) || 0);
   const m = openModal({
-    title: 'Заморозка абонемента',
+    title: 'Заявка на заморозку абонемента',
     content: `
       <div class="small muted" style="margin-bottom:12px">${esc(sub.tariff_name || 'Абонемент')} · остаток ${Number(sub.lessons_total) === 0 ? 'безлимит' : `${sub.lessons_left}/${sub.lessons_total}`} зан.</div>
       ${field({ name: 'days', label: 'На сколько дней', type: 'number', min: 1, max: left, value: left, required: true })}
       ${field({ name: 'reason', label: 'Причина', type: 'textarea', rows: 3, placeholder: 'Болезнь, поездка…', required: true })}
-      <div class="form-hint">Остаток занятий и оплата сохранятся. После возобновления дата окончания сдвинется на число дней паузы. По тарифу доступно ${left} дн.</div>`,
-    footer: `<button class="btn" data-act="close" type="button">Отмена</button><button class="btn btn-primary" data-act="save" type="button">Заморозить</button>`
+      <div class="form-hint">Заявка уйдёт администратору школы. После подтверждения абонемент встанет на паузу: остаток занятий сохранится, а срок сдвинется на число дней паузы. По тарифу доступно ${left} дн.</div>`,
+    footer: `<button class="btn" data-act="close" type="button">Отмена</button><button class="btn btn-primary" data-act="save" type="button">Отправить заявку</button>`
   });
   const r = m.root;
   r.querySelector('[data-act="close"]').onclick = () => m.close();
@@ -379,7 +379,7 @@ function openFreezeDialog(sub, studentId, onDone) {
     if (reason.length < 3) return toast('Укажите причину заморозки', 'bad');
     try {
       await api.post(`/api/me/subscriptions/${sub.id}/freeze`, { studentId, days, reason });
-      toast('Абонемент заморожен', 'good');
+      toast('Заявка на заморозку отправлена. Администратор подтвердит её.', 'good');
       m.close();
       onDone();
     } catch (e) { toast(e.message, 'bad'); }
@@ -400,7 +400,8 @@ function subscriptionDetails(s, { buttons = false } = {}) {
     <div class="small muted">${Number(s.days_left) >= 0 ? `до окончания ${s.days_left} ${plural(s.days_left, ['день', 'дня', 'дней'])}` : 'срок истёк'}</div>
     ${frozen ? `<div class="notice" style="margin-top:10px">Абонемент на паузе${s.frozen_until ? ` до ${esc(fmtDate(s.frozen_until))}` : ''}. Остаток занятий сохранён — после возобновления срок сдвинется на дни паузы.${buttons ? `
       <div style="margin-top:8px"><button class="btn btn-sm" data-resume="${s.id}" type="button">Возобновить</button></div>` : ''}</div>` : ''}
-    ${!frozen && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    ${s.pending_freeze ? `<div class="notice" style="margin-top:10px">Заявка на заморозку на ${Number(s.pending_freeze.days)} дн. отправлена ${esc(fmtDate(s.pending_freeze.created_at))} и ждёт подтверждения администратора.${s.pending_freeze.reason ? ` Причина: ${esc(s.pending_freeze.reason)}` : ''}</div>` : ''}
+    ${!frozen && !s.pending_freeze && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       Заморозка: доступно ${Number(s.freeze_left)} из ${s.freeze_days} дн.
       ${buttons && Number(s.can_freeze) ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
     </div>` : ''}
@@ -420,7 +421,7 @@ export async function openMeSubscription(sub, studentId, onChanged) {
   const s = (items || []).find((x) => Number(x.id) === id);
   if (!s) { toast('Абонемент не найден', 'bad'); return; }
   const frozen = s.status === 'frozen';
-  const canFreeze = !frozen && Number(s.freeze_days) > 0 && Number(s.can_freeze);
+  const canFreeze = !frozen && Number(s.freeze_days) > 0 && Number(s.can_freeze) && !s.pending_freeze;
   const m = openModal({
     title: s.tariff_name || 'Абонемент',
     content: `
@@ -750,6 +751,72 @@ export async function MePaymentsPage(root) {
   }
 
   root.querySelector('[data-act="report"]').onclick = openReport;
+  mountChild();
+  await load();
+}
+
+/* ================= домашние задания ================= */
+export async function MeHomeworkPage(root) {
+  const children = await api.get('/api/me/children');
+  if (!children.length) {
+    root.innerHTML = `<div class="page-head"><h1>Домашние задания</h1></div>
+      ${emptyState('Нет привязанных учеников. Обратитесь к администратору школы.')}`;
+    return;
+  }
+  let current = pickChild(children);
+  root.innerHTML = `<div class="page-head">
+      <div><h1>Домашние задания</h1><div class="desc">Задания преподавателей: что сделать и что уже сделано</div></div>
+    </div>
+    <div id="child-slot"></div>
+    <div id="hw-body"><div class="empty">Загрузка…</div></div>`;
+
+  const mark = async (id, done, btn) => {
+    btn.disabled = true;
+    try {
+      await api.post(`/api/me/homework/${id}/done`, { studentId: current.id, done });
+      toast(done ? 'Отмечено: сделано' : 'Отметка снята', 'good');
+      await load();
+    } catch (e) { toast(e.message, 'bad'); btn.disabled = false; }
+  };
+
+  const load = async () => {
+    const box = root.querySelector('#hw-body');
+    try {
+      const rows = await api.get(`/api/me/homework?studentId=${current.id}`);
+      const today = todayISO();
+      box.innerHTML = rows.length === 0 ? emptyState('Заданий пока нет') : rows.map((h) => {
+        const done = Number(h.done) === 1;
+        const overdue = h.due_on && h.due_on < today && !done;
+        return `<div class="card" style="margin-bottom:12px">
+          <div class="card-head">
+            <div>
+              <h3>${esc(h.title)}</h3>
+              <div class="small muted">${esc(h.group_name || 'Личное задание')}${h.created_by_name ? ' · ' + esc(h.created_by_name) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
+            </div>
+            <div class="more">${done ? '<span class="badge good">Сделано</span>'
+              : overdue ? `<span class="badge bad">Срок был ${esc(fmtDate(h.due_on))}</span>`
+                : h.due_on ? `<span class="badge warn">до ${esc(fmtDate(h.due_on))}</span>` : ''}</div>
+          </div>
+          ${h.description ? `<div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(h.description)}</div>` : ''}
+          ${done && h.done_comment ? `<div class="small muted" style="margin-top:6px">Комментарий: ${esc(h.done_comment)}</div>` : ''}
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            ${done
+              ? `<button class="btn btn-sm" data-undone="${h.id}" type="button">Отменить отметку</button>`
+              : `<button class="btn btn-primary btn-sm" data-done="${h.id}" type="button">Сделано</button>`}
+            ${done && h.marked_by_name ? `<span class="small muted">Отметил(а): ${esc(h.marked_by_name)}${h.marked_at ? ' · ' + esc(fmtDate(h.marked_at)) : ''}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      box.querySelectorAll('[data-done]').forEach((b) => { b.onclick = () => mark(b.dataset.done, true, b); });
+      box.querySelectorAll('[data-undone]').forEach((b) => { b.onclick = () => mark(b.dataset.undone, false, b); });
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+  };
+
+  function mountChild() {
+    root.querySelector('#child-slot').innerHTML = childSelector(children, current.id);
+    bindChildSelector(root, children, current.id, (c) => { current = c; mountChild(); load(); });
+  }
+
   mountChild();
   await load();
 }

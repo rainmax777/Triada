@@ -1336,7 +1336,9 @@ export async function RequestsPage(root) {
       <button class="chip" data-f="rejected" type="button">Отклонённые</button>
       <button class="chip" data-f="" type="button">Все</button>
     </div>
-    <div id="req-box"><div class="empty">Загрузка…</div></div>`;
+    <div id="req-box"><div class="empty">Загрузка…</div></div>
+    <div class="section-title" style="margin-top:24px">Заявки на заморозку</div>
+    <div id="freeze-box"><div class="empty">Загрузка…</div></div>`;
 
   const load = async () => {
     const box = root.querySelector('#req-box');
@@ -1374,6 +1376,52 @@ export async function RequestsPage(root) {
     } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 
+  const loadFreezes = async () => {
+    const box = root.querySelector('#freeze-box');
+    try {
+      const rows = await api.get('/api/admin/freeze-requests?status=new');
+      box.innerHTML = rows.length === 0 ? emptyState('Новых заявок на заморозку нет') : rows.map((r) => `
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-head">
+            <div>
+              <h3>${esc(r.student_name)} · ${Number(r.days)} ${plural(Number(r.days), ['день', 'дня', 'дней'])}</h3>
+              <div class="small muted">${esc(fmtDateTime(r.created_at))}${r.tariff_name ? ' · ' + esc(r.tariff_name) : ''}${r.group_name ? ' · ' + esc(r.group_name) : ''}${r.sub_ends_on ? ' · абонемент до ' + esc(fmtDate(r.sub_ends_on)) : ''}</div>
+            </div>
+            <div class="more"><span class="badge warn">Ждёт решения</span></div>
+          </div>
+          ${r.reason ? `<div class="small" style="color:#c9c8d2">Причина: ${esc(r.reason)}</div>` : ''}
+          <div class="small muted" style="margin-top:6px">${esc(r.student_phone || '')}${r.created_by_name ? ' · заявку оставил(а): ' + esc(r.created_by_name) : ''}</div>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" data-freeze-ok="${r.id}" type="button">Подтвердить заморозку</button>
+            <button class="btn btn-danger btn-sm" data-freeze-no="${r.id}" type="button">Отклонить</button>
+          </div>
+        </div>`).join('');
+
+      box.querySelectorAll('[data-freeze-ok]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Подтвердить заморозку? Абонемент встанет на паузу, срок продлится на дни паузы.'))) return;
+          b.disabled = true;
+          try {
+            await api.post(`/api/admin/freeze-requests/${b.dataset.freezeOk}/confirm`);
+            toast('Заморозка подтверждена', 'good');
+            await loadFreezes();
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
+      });
+      box.querySelectorAll('[data-freeze-no]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Отклонить заявку на заморозку? Ученик увидит отказ.'))) return;
+          b.disabled = true;
+          try {
+            await api.post(`/api/admin/freeze-requests/${b.dataset.freezeNo}/reject`, { comment: 'Заморозка не согласована' });
+            toast('Заявка отклонена');
+            await loadFreezes();
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
+      });
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+  };
+
   root.querySelectorAll('[data-f]').forEach((c) => {
     c.onclick = () => {
       root.querySelectorAll('[data-f]').forEach((x) => x.classList.remove('active'));
@@ -1382,7 +1430,7 @@ export async function RequestsPage(root) {
       load();
     };
   });
-  await load();
+  await Promise.all([load(), loadFreezes()]);
 }
 
 function openConfirmRequest(req, onSaved) {

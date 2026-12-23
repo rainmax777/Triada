@@ -171,7 +171,7 @@ public static class SearchApi
         });
     }
 
-    private static bool CanSeeStudent(CurrentUser user, SqliteConnection c, long studentId)
+    public static bool CanSeeStudent(CurrentUser user, SqliteConnection c, long studentId)
     {
         if (user.IsDeveloper) return true;
         if (user.IsOwner) return true;
@@ -184,7 +184,7 @@ public static class SearchApi
     }
 
     /// <summary>Ученик занимается в группе преподавателя.</summary>
-    private static string TrainerStudentScope(long trainerId) => $"""
+    public static string TrainerStudentScope(long trainerId) => $"""
         EXISTS (SELECT 1 FROM enrollments te JOIN groups tg ON tg.id=te.group_id
                 WHERE te.student_id=u.id AND te.active=1
                   AND (tg.trainer_id={trainerId} OR instr(',' || tg.trainer_ids || ',', ',{trainerId},') > 0))

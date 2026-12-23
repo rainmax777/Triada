@@ -534,6 +534,63 @@ CREATE TABLE IF NOT EXISTS trainer_absences (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_trainer_absences_trainer ON trainer_absences(trainer_id, from_on, to_on);
+
+-- заявки на заморозку абонемента из личного кабинета: администратор подтверждает
+CREATE TABLE IF NOT EXISTS freeze_requests (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  student_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by      INTEGER,
+  days            INTEGER NOT NULL DEFAULT 0,
+  reason          TEXT NOT NULL DEFAULT '',
+  status          TEXT NOT NULL DEFAULT 'new', -- new | confirmed | rejected
+  comment         TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL DEFAULT '',
+  processed_by    INTEGER,
+  processed_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_freeze_requests_sub ON freeze_requests(subscription_id, status);
+
+-- домашние задания: группе или одному ученику
+CREATE TABLE IF NOT EXISTS homework (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id    INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+  student_id  INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  due_on      TEXT NOT NULL DEFAULT '',
+  created_by  INTEGER,
+  created_at  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_homework_group ON homework(group_id);
+CREATE INDEX IF NOT EXISTS ix_homework_student ON homework(student_id);
+
+-- отметки выполнения домашних заданий учеником или родителем
+CREATE TABLE IF NOT EXISTS homework_done (
+  homework_id INTEGER NOT NULL REFERENCES homework(id) ON DELETE CASCADE,
+  student_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  done        INTEGER NOT NULL DEFAULT 1,
+  comment     TEXT NOT NULL DEFAULT '',
+  marked_by   INTEGER,
+  marked_at   TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (homework_id, student_id)
+);
+
+-- фото и видео из карточки ученика; файлы лежат в папке media рядом с базой
+CREATE TABLE IF NOT EXISTS student_media (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL DEFAULT 'photo', -- photo | video
+  title         TEXT NOT NULL DEFAULT '',
+  comment       TEXT NOT NULL DEFAULT '',
+  file_name     TEXT NOT NULL DEFAULT '',
+  original_name TEXT NOT NULL DEFAULT '',
+  mime          TEXT NOT NULL DEFAULT '',
+  size          INTEGER NOT NULL DEFAULT 0,
+  uploaded_by   INTEGER,
+  created_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_student_media_student ON student_media(student_id);
 """;
 
     public static void Apply(SqliteConnection c)

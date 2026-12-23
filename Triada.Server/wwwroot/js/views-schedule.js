@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { state, groupOptions, trainerOptions, locationOptions } from './store.js';
+import { openStudentCard } from './views-search.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateFull, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox,
   field, formValues, toast, table, lessonStatusBadge, emptyState, plural, ATT_LABELS, errorNotice,
@@ -593,12 +594,13 @@ export async function TrainerStudentsPage(root) {
   const rows = await api.get('/api/trainer/students');
   root.innerHTML = `
     <div class="page-head"><div><h1>Мои ученики</h1>
-      <div class="desc">Телефоны для связи и статистика посещений</div></div></div>
+      <div class="desc">Телефоны для связи, статистика посещений, задания и фото</div></div>
+      <div class="actions"><button class="btn btn-primary" data-act="homework" type="button">Домашние задания</button></div></div>
     ${rows.length === 0 ? emptyState('Учеников пока нет') : `
     <div class="table-wrap"><table>
       <thead><tr><th>Ученик</th><th>Группы</th><th>Контакты</th><th class="num">Посещений</th><th>Последний раз</th></tr></thead>
       <tbody>${rows.map((s) => `
-        <tr>
+        <tr data-student="${s.id}" role="button" tabindex="0" style="cursor:pointer">
           <td><b>${esc(s.full_name)}</b>${s.phone ? `<div class="small muted">${esc(s.phone)}</div>` : ''}</td>
           <td>${esc(s.groups || '—')}</td>
           <td class="small">${esc(s.parents || '—')}</td>
@@ -607,6 +609,85 @@ export async function TrainerStudentsPage(root) {
         </tr>`).join('')}
       </tbody>
     </table></div>`}`;
+  root.querySelectorAll('tr[data-student]').forEach((tr) => {
+    const s = rows.find((x) => Number(x.id) === Number(tr.dataset.student));
+    bindActivate(tr, () => openStudentCard(Number(tr.dataset.student), s?.full_name || ''));
+  });
+  root.querySelector('[data-act="homework"]').onclick = () => openHomeworkModal(rows);
+}
+
+/* ---------- домашние задания преподавателя: группа или ученик ---------- */
+function openHomeworkModal(students) {
+  const m = openModal({
+    title: 'Домашние задания',
+    wide: true,
+    content: `
+      <div class="card tight" style="margin-bottom:14px">
+        <div class="card-head"><h3>Новое задание</h3></div>
+        <div class="form-row">
+          ${field({ name: 'target', label: 'Кому', type: 'select', value: '', options: [
+            { value: '', label: '— группе или ученику —' },
+            ...groupOptions().map((g) => ({ value: 'g:' + g.value, label: 'Группа · ' + g.label })),
+            ...students.map((s) => ({ value: 's:' + s.id, label: 'Ученик · ' + s.full_name }))
+          ] })}
+          ${field({ name: 'due_on', label: 'Срок (необязательно)', type: 'date', value: '' })}
+        </div>
+        ${field({ name: 'title', label: 'Название', required: true, placeholder: 'Например: выучить связку' })}
+        ${field({ name: 'description', label: 'Описание', type: 'textarea', rows: 3 })}
+        <button class="btn btn-primary" data-act="hw-add" type="button">Дать задание</button>
+        <div class="form-hint">Ученик увидит задание в разделе «Задания» и сможет отметить его сделанным.</div>
+      </div>
+      <div id="hw-list"><div class="empty">Загрузка…</div></div>`,
+    footer: '<button class="btn" data-act="close" type="button">Закрыть</button>'
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const list = r.querySelector('#hw-list');
+
+  const load = async () => {
+    list.innerHTML = '<div class="empty">Загрузка…</div>';
+    try {
+      const rows = await api.get('/api/trainer/homework');
+      list.innerHTML = rows.length === 0 ? emptyState('Заданий пока нет') : '<div class="section-title">Выданные задания</div>' + rows.map((h) => `
+        <div class="card tight" style="margin-bottom:8px">
+          <div style="display:flex;gap:8px;justify-content:space-between;align-items:flex-start">
+            <div>
+              <div class="strong">${esc(h.title)}</div>
+              <div class="small muted">${esc(h.group_name || h.student_name || '')}${h.due_on ? ' · до ' + esc(fmtDate(h.due_on)) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
+              ${h.description ? `<div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(h.description)}</div>` : ''}
+              <div class="small muted" style="margin-top:4px">Сделали: ${Number(h.done_count) || 0} из ${Number(h.total_count) || 0}${h.done_names ? ' · ' + esc(h.done_names) : ''}</div>
+            </div>
+            <button class="btn btn-sm" data-hw-del="${h.id}" type="button">Удалить</button>
+          </div>
+        </div>`).join('');
+      list.querySelectorAll('[data-hw-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Удалить домашнее задание?'))) return;
+          try { await api.del(`/api/trainer/homework/${b.dataset.hwDel}`); toast('Задание удалено', 'good'); await load(); }
+          catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { list.innerHTML = `${errorNotice(e)}`; }
+  };
+
+  r.querySelector('[data-act="hw-add"]').onclick = async () => {
+    const v = formValues(r);
+    const target = String(v.target || '');
+    if (!target) return toast('Выберите группу или ученика', 'bad');
+    if (!String(v.title || '').trim()) return toast('Укажите название задания', 'bad');
+    const payload = { title: v.title, description: v.description || '', due_on: v.due_on || '' };
+    if (target.startsWith('g:')) payload.groupId = Number(target.slice(2));
+    else payload.studentId = Number(target.slice(2));
+    try {
+      await api.post('/api/trainer/homework', payload);
+      toast('Задание добавлено', 'good');
+      r.querySelector('input[name="title"]').value = '';
+      r.querySelector('textarea[name="description"]').value = '';
+      r.querySelector('select[name="target"]').value = '';
+      await load();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  load();
 }
 
 /* ================= зарплата преподавателя ================= */

@@ -253,13 +253,19 @@ public static class MeApi
                 r["freeze_days"] = limit;
                 r["freeze_used"] = used;
                 r["freeze_left"] = limit > 0 ? Math.Max(0, limit - used) : 0;
-                r["can_freeze"] = (string?)r["status"] == "active" && limit - used > 0
+                var pending = c.Row("""
+                    SELECT id, days, reason, created_at FROM freeze_requests
+                    WHERE subscription_id=@id AND status='new' ORDER BY id DESC LIMIT 1
+                    """, ("@id", id));
+                r["pending_freeze"] = pending;
+                r["can_freeze"] = pending is null && (string?)r["status"] == "active" && limit - used > 0
                                    && (total == 0 || left > 0) ? 1 : 0;
                 r["freezes"] = Freezes.History(c, id);
             }
             return Api.Ok(Api.MaskMoney(ctx.Require(), rows));
         });
 
+        // Заморозка из кабинета создаёт заявку: администратор подтверждает её в разделе «Заявки».
         app.MapPost("/api/me/subscriptions/{id:long}/freeze", async (HttpContext ctx, Db db, long id) =>
         {
             var user = ctx.Require("student", "parent", "owner");
@@ -276,9 +282,27 @@ public static class MeApi
             if (reason.Length < 3) return Api.Fail("Укажите причину заморозки");
             if (reason.Length > 500) return Api.Fail("Причина слишком длинная (до 500 символов)");
             if (!body.ContainsKey("days")) return Api.Fail("Укажите срок заморозки в днях");
+            var days = (int)body.Lng("days");
+            Freezes.Check(c, id, days);
+            if (c.Long("SELECT COUNT(*) FROM freeze_requests WHERE subscription_id=@id AND status='new'",
+                    ("@id", id)) > 0)
+                return Api.Fail("Заявка на заморозку уже отправлена и ждёт подтверждения администратора");
 
-            var freezeId = Freezes.Start(c, id, (int)body.Lng("days"), reason, user.Id);
-            return Api.Ok(new { id = freezeId });
+            var requestId = c.Insert("freeze_requests", new Dictionary<string, object?>
+            {
+                ["subscription_id"] = id,
+                ["student_id"] = studentId,
+                ["created_by"] = user.Id,
+                ["days"] = days,
+                ["reason"] = reason,
+                ["status"] = "new",
+                ["created_at"] = Db.Now()
+            });
+            var studentName = Convert.ToString(c.Scalar("SELECT full_name FROM users WHERE id=@id", ("@id", studentId))) ?? "";
+            Notify.Staff(c, "info", "Заявка на заморозку", $"{studentName}: {days} дн. · {reason}",
+                "#/requests", evt: "freezes");
+            Audit.Write(c, user.Id, "subscription_freeze_request", "subscription", id, $"{days} дн. · {reason}");
+            return Api.Ok(new { id = requestId, pending = true });
         });
 
         app.MapPost("/api/me/subscriptions/{id:long}/resume", async (HttpContext ctx, Db db, long id) =>

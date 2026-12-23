@@ -58,10 +58,9 @@ public static class Freezes
         return used;
     }
 
-    /// <summary>Ставит абонемент на паузу. Срок окончания пока не двигается: он сдвинется
-    /// при возобновлении на фактические дни паузы.</summary>
-    public static long Start(SqliteConnection c, long subscriptionId, int days, string reason,
-        long? actorId, DateTime? startOn = null)
+    /// <summary>Проверка, что абонемент можно заморозить на этот срок. Базу не меняет:
+    /// её вызывают и заморозка, и заявка из кабинета до подтверждения администратором.</summary>
+    public static void Check(SqliteConnection c, long subscriptionId, int days, DateTime? startOn = null)
     {
         var sub = c.Row("SELECT * FROM subscriptions WHERE id=@id", ("@id", subscriptionId))
                   ?? throw new ApiException("Абонемент не найден", 404);
@@ -84,6 +83,15 @@ public static class Freezes
         var remaining = limit - UsedDays(c, subscriptionId, start);
         if (remaining <= 0) throw new ApiException("Лимит заморозки по тарифу исчерпан");
         if (days > remaining) throw new ApiException($"По тарифу доступно {remaining} дн. заморозки");
+    }
+
+    /// <summary>Ставит абонемент на паузу. Срок окончания пока не двигается: он сдвинется
+    /// при возобновлении на фактические дни паузы.</summary>
+    public static long Start(SqliteConnection c, long subscriptionId, int days, string reason,
+        long? actorId, DateTime? startOn = null)
+    {
+        Check(c, subscriptionId, days, startOn);
+        var start = (startOn ?? DateTime.Today).Date;
 
         c.Exec("""
             UPDATE subscriptions SET status='frozen', frozen_from=@f, frozen_until=@u

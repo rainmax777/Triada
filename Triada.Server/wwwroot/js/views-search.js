@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { openModal, esc, money, isHidden, fmtDate, fmtDateTime, toast, emptyState, METHOD_LABELS, errorNotice } from './ui.js';
+import { openModal, esc, money, isHidden, fmtDate, fmtDateTime, todayISO, toast, emptyState, field, formValues, confirmBox, METHOD_LABELS, errorNotice } from './ui.js';
 import { openPaymentForm } from './views-admin.js';
 
 const STATUS_LABELS = { present: 'был', late: 'опоздал', absent: 'прогул', excused: 'уважительная' };
@@ -114,9 +114,13 @@ export async function openStudentCard(studentId, fallbackName = '') {
   const root = m.root;
   root.querySelector('[data-act="close"]').onclick = () => m.close();
 
-  let data;
+  let data, media = [], homework = [];
   try {
-    data = await api.get(`/api/search/student/${studentId}`);
+    [data, media, homework] = await Promise.all([
+      api.get(`/api/search/student/${studentId}`),
+      api.get(`/api/students/${studentId}/media`).catch(() => []),
+      api.get(`/api/trainer/homework?studentId=${studentId}`).catch(() => [])
+    ]);
   } catch (e) {
     root.querySelector('.modal-body').innerHTML = `${errorNotice(e)}`;
     return;
@@ -172,7 +176,129 @@ export async function openStudentCard(studentId, fallbackName = '') {
         <td class="num strong">${money(p.amount)}</td>
         <td class="small">${esc(METHOD_LABELS[p.method] || p.method || '')}${p.purpose ? ` · ${esc(p.purpose)}` : ''}</td>
       </tr>`).join('')}</tbody></table></div>`
-      : emptyState('Оплат пока нет')}`;
+      : emptyState('Оплат пока нет')}
+
+    <div class="section-title">Домашние задания</div>
+    <div class="row-actions" style="margin-bottom:10px">
+      <button class="btn btn-sm btn-primary" data-act="hw-add" type="button">+ Задание</button>
+    </div>
+    <div id="hw-box"></div>
+
+    <div class="section-title" style="margin-top:16px">Фото и видео</div>
+    <div class="row-actions" style="margin-bottom:10px;align-items:center">
+      <input type="text" class="input" data-media-title placeholder="Название (необязательно)" style="max-width:240px">
+      <label class="btn btn-sm btn-primary" style="cursor:pointer">Загрузить
+        <input type="file" data-media-file accept="image/*,video/*" style="display:none">
+      </label>
+      <span class="small muted">Фото до 15 МБ, видео до 60 МБ</span>
+    </div>
+    <div id="media-box"></div>`;
+
+  const hwBox = m.root.querySelector('#hw-box');
+  const mediaBox = m.root.querySelector('#media-box');
+
+  const renderHomework = () => {
+    hwBox.innerHTML = homework.length === 0 ? emptyState('Заданий нет') : homework.map((h) => {
+      const done = Number(h.student_done) === 1;
+      const groupLine = h.group_id
+        ? `Сделали: ${Number(h.done_count) || 0} из ${Number(h.total_count) || 0}${h.done_names ? ' · ' + esc(h.done_names) : ''}`
+        : (done ? 'Сделано' : 'Не сделано');
+      return `<div class="card tight" style="margin-bottom:8px">
+        <div style="display:flex;gap:8px;justify-content:space-between;align-items:flex-start">
+          <div>
+            <div class="strong">${esc(h.title)} ${done ? '<span class="badge good">сделано</span>' : (h.group_id ? '' : '<span class="badge warn">не сделано</span>')}</div>
+            <div class="small muted">${esc(h.group_name || 'Личное задание')}${h.due_on ? ' · до ' + esc(fmtDate(h.due_on)) : ''}${h.created_by_name ? ' · ' + esc(h.created_by_name) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
+            ${h.description ? `<div class="small" style="white-space:pre-line;margin-top:4px;color:#c9c8d2">${esc(h.description)}</div>` : ''}
+            <div class="small muted" style="margin-top:4px">${groupLine}</div>
+            ${h.student_comment ? `<div class="small muted">Комментарий: ${esc(h.student_comment)}</div>` : ''}
+          </div>
+          <button class="btn btn-sm" data-hw-del="${h.id}" type="button" title="Удалить задание">✕</button>
+        </div>
+      </div>`;
+    }).join('');
+    hwBox.querySelectorAll('[data-hw-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Удалить домашнее задание?'))) return;
+        try {
+          await api.del(`/api/trainer/homework/${b.dataset.hwDel}`);
+          homework = homework.filter((x) => Number(x.id) !== Number(b.dataset.hwDel));
+          renderHomework();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  };
+
+  const renderMedia = () => {
+    mediaBox.innerHTML = media.length === 0 ? emptyState('Фото и видео пока нет') : `<div class="grid grid-2" style="gap:10px">${media.map((x) => `
+      <div class="card tight">
+        ${x.kind === 'photo'
+          ? `<img src="/api/students/${studentId}/media/${x.id}" alt="${esc(x.title || 'Фото')}" loading="lazy" style="width:100%;border-radius:8px;max-height:220px;object-fit:cover">`
+          : `<video src="/api/students/${studentId}/media/${x.id}" controls preload="metadata" style="width:100%;border-radius:8px;max-height:240px"></video>`}
+        <div class="strong" style="margin-top:6px">${esc(x.title || x.original_name || '')}</div>
+        <div class="small muted">${x.kind === 'photo' ? 'Фото' : 'Видео'}${x.created_at ? ' · ' + esc(fmtDate(x.created_at)) : ''}${x.uploaded_by_name ? ' · ' + esc(x.uploaded_by_name) : ''}</div>
+        ${x.comment ? `<div class="small" style="color:#c9c8d2">${esc(x.comment)}</div>` : ''}
+        <div style="margin-top:6px"><button class="btn btn-sm" data-media-del="${x.id}" type="button">Удалить</button></div>
+      </div>`).join('')}</div>`;
+    mediaBox.querySelectorAll('[data-media-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('Удалить файл из карточки ученика?'))) return;
+        try {
+          await api.del(`/api/students/${studentId}/media/${b.dataset.mediaDel}`);
+          media = media.filter((x) => Number(x.id) !== Number(b.dataset.mediaDel));
+          renderMedia();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    });
+  };
+
+  renderHomework();
+  renderMedia();
+
+  m.root.querySelector('[data-act="hw-add"]').onclick = () => {
+    const hw = openModal({
+      title: 'Новое домашнее задание',
+      content: `
+        ${field({ name: 'title', label: 'Название', required: true, placeholder: 'Например: выучить связку' })}
+        ${field({ name: 'description', label: 'Описание', type: 'textarea', rows: 3 })}
+        ${field({ name: 'due_on', label: 'Срок (необязательно)', type: 'date', value: todayISO() })}`,
+      footer: '<button class="btn" data-act="cancel" type="button">Отмена</button><button class="btn btn-primary" data-act="save" type="button">Дать задание</button>'
+    });
+    hw.root.querySelector('[data-act="cancel"]').onclick = () => hw.close();
+    hw.root.querySelector('[data-act="save"]').onclick = async () => {
+      const v = formValues(hw.root);
+      if (!String(v.title || '').trim()) return toast('Укажите название задания', 'bad');
+      try {
+        await api.post('/api/trainer/homework', {
+          studentId: Number(studentId),
+          title: v.title,
+          description: v.description || '',
+          due_on: v.due_on || ''
+        });
+        toast('Задание добавлено', 'good');
+        hw.close();
+        homework = await api.get(`/api/trainer/homework?studentId=${studentId}`);
+        renderHomework();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  };
+
+  const fileInput = m.root.querySelector('[data-media-file]');
+  fileInput.onchange = async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('title', m.root.querySelector('[data-media-title]').value || '');
+    toast('Загружаем файл…');
+    try {
+      await api.postForm(`/api/students/${studentId}/media`, fd);
+      toast('Файл добавлен', 'good');
+      fileInput.value = '';
+      m.root.querySelector('[data-media-title]').value = '';
+      media = await api.get(`/api/students/${studentId}/media`);
+      renderMedia();
+    } catch (e) { toast(e.message, 'bad'); fileInput.value = ''; }
+  };
 
   const payBtn = m.root.querySelector('[data-act="pay"]');
   if (payBtn) payBtn.onclick = () => {

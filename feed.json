@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-23T11:50:04Z",
-    "latest":  "1.1.68",
+    "generatedAt":  "2026-12-23T12:33:30Z",
+    "latest":  "1.1.69",
     "releases":  [
+                     {
+                         "version":  "1.1.69",
+                         "releasedAt":  "2026-12-23",
+                         "notes":  "Clear the media folder when the database is reset.",
+                         "file":  "Triada-1.1.69.zip",
+                         "sizeBytes":  92224406,
+                         "sha256":  "7BDCC2508F1631E28129707A40DC034EC6F01F859B890E9F7A0BD47C2A3F1013",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.69/Triada-1.1.69.zip"
+                     },
                      {
                          "version":  "1.1.68",
                          "releasedAt":  "2026-12-23",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92200351,
                          "sha256":  "75A5DACF2AFF9A6A3E9A6693078B68586BD7A94E7D14C7449F046F0B9296A980",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.65/Triada-1.1.65.zip"
-                     },
-                     {
-                         "version":  "1.1.64",
-                         "releasedAt":  "2026-12-19",
-                         "notes":  "Календарь с подпиской, недоступность тренеров, обещанная оплата и автоматизация пробных занятий.",
-                         "file":  "Triada-1.1.64.zip",
-                         "sizeBytes":  92200146,
-                         "sha256":  "645031D2C3D470D17756F228C598D2EF5CF189E606F558700CE7854F9D9F5D97",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.64/Triada-1.1.64.zip"
                      }
                  ]
 }

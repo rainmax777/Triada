@@ -145,7 +145,7 @@ public static class FinanceApi
             using var c = db.Open();
             if (!AdminScope.CanAccessStudent(user, c, studentId))
                 return Api.Fail("Ученик недоступен администратору", 403);
-            var groups = c.Rows("""
+            var groups = c.Rows($"""
                 SELECT g.id, g.name,
                        (SELECT GROUP_CONCAT(gt.tariff_id, ',') FROM group_tariffs gt WHERE gt.group_id=g.id) AS tariff_ids,
                        (SELECT GROUP_CONCAT(t.id, ',') FROM tariffs t

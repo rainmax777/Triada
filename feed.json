@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-23T11:34:07Z",
-    "latest":  "1.1.67",
+    "generatedAt":  "2026-12-23T11:50:04Z",
+    "latest":  "1.1.68",
     "releases":  [
+                     {
+                         "version":  "1.1.68",
+                         "releasedAt":  "2026-12-23",
+                         "notes":  "Freeze requests: simpler code, one pending request per subscription, new requests on dashboard; homework: trainer sees only own groups, correct admin scope and done count; media cleanup fixes.",
+                         "file":  "Triada-1.1.68.zip",
+                         "sizeBytes":  92224262,
+                         "sha256":  "3881A39D6AB92CD2BBD708BEB3A6DA886B36CFBB581C3FEDFC05A223A05D55CF",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.68/Triada-1.1.68.zip"
+                     },
                      {
                          "version":  "1.1.67",
                          "releasedAt":  "2026-12-23",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92200146,
                          "sha256":  "645031D2C3D470D17756F228C598D2EF5CF189E606F558700CE7854F9D9F5D97",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.64/Triada-1.1.64.zip"
-                     },
-                     {
-                         "version":  "1.1.63",
-                         "releasedAt":  "2026-12-18",
-                         "notes":  "Triada 1.1.63",
-                         "file":  "Triada-1.1.63.zip",
-                         "sizeBytes":  92185995,
-                         "sha256":  "5111B8B6170F6AF8B8ACF73A8B35BD666E8DE2BCFC363A70CA2D5D9732195951",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.63/Triada-1.1.63.zip"
                      }
                  ]
 }

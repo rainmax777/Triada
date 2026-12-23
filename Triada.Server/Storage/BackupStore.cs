@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -25,6 +26,79 @@ public static class BackupStore
             : configured;
         Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    /// <summary>Архив фото и видео лежит рядом с копией базы: triada-….media.zip.</summary>
+    public static string MediaZipPathFor(string dbBackupPath)
+        => Path.ChangeExtension(dbBackupPath, ".media.zip");
+
+    public static string MediaDirectoryFor(string dbPath)
+        => Path.Combine(Path.GetDirectoryName(dbPath) ?? ".", "media");
+
+    /// <summary>Создаёт ZIP с файлами из папки media. Пустая папка даёт пустой архив.</summary>
+    public static bool CreateMediaArchive(string mediaDir, string archivePath, out string error)
+    {
+        var tempPath = archivePath + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(archivePath) ?? ".");
+            TryDelete(tempPath);
+            using (var zip = ZipFile.Open(tempPath, ZipArchiveMode.Create))
+            {
+                if (Directory.Exists(mediaDir))
+                {
+                    foreach (var path in Directory.EnumerateFiles(mediaDir))
+                    {
+                        var name = Path.GetFileName(path);
+                        if (name.Length == 0) continue;
+                        zip.CreateEntryFromFile(path, name, CompressionLevel.Optimal);
+                    }
+                }
+            }
+            File.Move(tempPath, archivePath, true);
+            error = "";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            TryDelete(tempPath);
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>Заменяет папку media содержимым архива: файлов без записей не остаётся.</summary>
+    public static bool RestoreMediaArchive(string archivePath, string mediaDir, out string error)
+    {
+        var tempDir = mediaDir + ".restore-tmp";
+        try
+        {
+            if (!File.Exists(archivePath)) { error = "Архив фото и видео не найден"; return false; }
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            Directory.CreateDirectory(tempDir);
+            using (var zip = ZipFile.OpenRead(archivePath))
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    var name = Path.GetFileName(entry.FullName);
+                    if (string.IsNullOrEmpty(name) || name != entry.FullName) continue;
+                    entry.ExtractToFile(Path.Combine(tempDir, name), true);
+                }
+            }
+            Directory.CreateDirectory(mediaDir);
+            foreach (var old in Directory.EnumerateFiles(mediaDir)) TryDelete(old);
+            foreach (var file in Directory.EnumerateFiles(tempDir))
+                File.Move(file, Path.Combine(mediaDir, Path.GetFileName(file)), true);
+            Directory.Delete(tempDir, true);
+            error = "";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            return false;
+        }
     }
 
     public static int Keep => ReadInt("TRIADA_BACKUP_KEEP", DefaultKeep, 3, 90);
@@ -179,6 +253,16 @@ public static class BackupStore
             }
 
             File.Move(tempPath, finalPath, true);
+
+            // фото и видео учеников хранятся рядом с базой в папке media — кладём их в архив к копии
+            var mediaArchive = MediaZipPathFor(finalPath);
+            if (!CreateMediaArchive(MediaDirectoryFor(db.FilePath), mediaArchive, out var mediaError))
+            {
+                logger.LogWarning("Backup media archive failed: {Error}", mediaError);
+                Notify.Staff(db, "alert", "Фото и видео не попали в копию",
+                    "Копия базы создана, но архив фото и видео не создан: " + mediaError,
+                    "#/settings", "backup-media:" + DateTime.Today.ToString("yyyy-MM-dd"), "backup");
+            }
             Trim(dir, Keep, logger);
 
             var file = new FileInfo(finalPath);
@@ -222,25 +306,58 @@ public static class BackupStore
         status.ExternalAt = "";
         if (target.Length == 0) return;
 
+        var mediaSource = MediaZipPathFor(localPath);
         try
         {
             Directory.CreateDirectory(target);
             var key = BackupCipher.Key;
-            var name = Path.GetFileName(localPath) + (key is null ? "" : ".enc");
-            var finalPath = Path.Combine(target, name);
-            var tempPath = finalPath + ".tmp";
-            TryDelete(tempPath);
-            var sourceHash = BackupCipher.Sha256(localPath);
+            if (!CopyFileToDir(localPath, target, key, out var name, out var copyError))
+                throw new InvalidOperationException(copyError);
+            if (File.Exists(mediaSource) && !CopyFileToDir(mediaSource, target, key, out _, out var mediaCopyError))
+                throw new InvalidOperationException("фото и видео: " + mediaCopyError);
+            TrimExternal(target, Keep, logger);
+            status.ExternalFile = name;
+            status.ExternalEncrypted = key is not null;
+            status.ExternalAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            logger.LogInformation("External backup copied: {File} encrypted={Encrypted}", name, key is not null);
+        }
+        catch (Exception ex)
+        {
+            var mediaName = Path.GetFileName(mediaSource);
+            TryDelete(Path.Combine(target, Path.GetFileName(localPath) + ".enc.tmp"));
+            TryDelete(Path.Combine(target, Path.GetFileName(localPath) + ".tmp"));
+            TryDelete(Path.Combine(target, mediaName + ".enc.tmp"));
+            TryDelete(Path.Combine(target, mediaName + ".tmp"));
+            status.ExternalError = ex.Message;
+            logger.LogError(ex, "External backup copy failed");
+            Notify.Staff(db, "alert", "Внешняя копия не создана",
+                "Локальная копия готова, но копирование в " + target + " не удалось: " + ex.Message,
+                "#/monitoring", "backup-external:" + DateTime.Today.ToString("yyyy-MM-dd"), "backup");
+        }
+    }
 
+    /// <summary>Копирует один файл во внешнюю папку; при ключе — шифрует и проверяет расшифровкой.</summary>
+    private static bool CopyFileToDir(string source, string targetDir, string? key, out string finalName, out string error)
+    {
+        finalName = "";
+        error = "";
+        Directory.CreateDirectory(targetDir);
+        var name = Path.GetFileName(source) + (key is null ? "" : ".enc");
+        var finalPath = Path.Combine(targetDir, name);
+        var tempPath = finalPath + ".tmp";
+        TryDelete(tempPath);
+        try
+        {
+            var sourceHash = BackupCipher.Sha256(source);
             if (key is null)
             {
-                File.Copy(localPath, tempPath, true);
+                File.Copy(source, tempPath, true);
                 if (!string.Equals(BackupCipher.Sha256(tempPath), sourceHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("контрольная сумма внешней копии не совпала");
             }
             else
             {
-                if (!BackupCipher.Encrypt(localPath, tempPath, key, out var encryptError))
+                if (!BackupCipher.Encrypt(source, tempPath, key, out var encryptError))
                     throw new InvalidOperationException(encryptError);
                 var checkPath = tempPath + ".check";
                 try
@@ -252,23 +369,15 @@ public static class BackupStore
                 }
                 finally { TryDeleteDatabase(checkPath); }
             }
-
             File.Move(tempPath, finalPath, true);
-            TrimExternal(target, Keep, logger);
-            status.ExternalFile = name;
-            status.ExternalEncrypted = key is not null;
-            status.ExternalAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-            logger.LogInformation("External backup copied: {File} encrypted={Encrypted}", name, key is not null);
+            finalName = name;
+            return true;
         }
         catch (Exception ex)
         {
-            TryDelete(Path.Combine(target, Path.GetFileName(localPath) + ".enc.tmp"));
-            TryDelete(Path.Combine(target, Path.GetFileName(localPath) + ".tmp"));
-            status.ExternalError = ex.Message;
-            logger.LogError(ex, "External backup copy failed");
-            Notify.Staff(db, "alert", "Внешняя копия не создана",
-                "Локальная копия готова, но копирование в " + target + " не удалось: " + ex.Message,
-                "#/monitoring", "backup-external:" + DateTime.Today.ToString("yyyy-MM-dd"), "backup");
+            TryDelete(tempPath);
+            error = ex.Message;
+            return false;
         }
     }
 
@@ -281,7 +390,14 @@ public static class BackupStore
                      .OrderByDescending(f => f.LastWriteTimeUtc)
                      .Skip(keep))
         {
-            try { old.Delete(); }
+            try
+            {
+                old.Delete();
+                var baseName = old.Name.EndsWith(".enc", StringComparison.OrdinalIgnoreCase) ? old.Name[..^4] : old.Name;
+                var mediaName = Path.GetFileName(MediaZipPathFor(baseName));
+                TryDelete(Path.Combine(dir, mediaName));
+                TryDelete(Path.Combine(dir, mediaName + ".enc"));
+            }
             catch (Exception ex) { logger.LogWarning(ex, "Could not delete old external backup {File}", old.Name); }
         }
     }
@@ -357,6 +473,7 @@ public static class BackupStore
                 old.Delete();
                 TryDelete(old.FullName + "-wal");
                 TryDelete(old.FullName + "-shm");
+                TryDelete(MediaZipPathFor(old.FullName));
             }
             catch (Exception ex) { logger.LogWarning(ex, "Could not delete old backup {File}", old.Name); }
         }

@@ -59,6 +59,9 @@ public static class HomeworkApi
                              ELSE 1 END) AS total_count,
                        (SELECT GROUP_CONCAT(du.full_name, ', ') FROM homework_done d JOIN users du ON du.id=d.student_id
                          WHERE d.homework_id=h.id AND d.done=1) AS done_names,
+                       (SELECT GROUP_CONCAT(du.full_name || ': ' || d.comment, '; ') FROM homework_done d
+                          JOIN users du ON du.id=d.student_id
+                         WHERE d.homework_id=h.id AND d.done=1 AND d.comment<>'') AS done_notes,
                        (SELECT d.done FROM homework_done d WHERE d.homework_id=h.id AND d.student_id=@viewerStudent) AS student_done,
                        (SELECT d.marked_at FROM homework_done d WHERE d.homework_id=h.id AND d.student_id=@viewerStudent) AS student_marked_at
                 FROM homework h
@@ -151,7 +154,7 @@ public static class HomeworkApi
             using var c = db.Open();
             var rows = c.Rows("""
                 SELECT h.*, u.full_name AS created_by_name, g.name AS group_name,
-                       d.done, d.marked_at, mu.full_name AS marked_by_name
+                       d.done, d.comment, d.marked_at, mu.full_name AS marked_by_name
                 FROM homework h
                 LEFT JOIN users u ON u.id=h.created_by
                 LEFT JOIN groups g ON g.id=h.group_id
@@ -172,6 +175,8 @@ public static class HomeworkApi
             var studentId = MeApi.ResolveStudent(ctx, db, body.LngOrNull("studentId"));
             if (studentId == 0) return Api.Fail("Ученик не найден", 404);
             var done = body.Bool("done");
+            var comment = body.ContainsKey("comment") ? body.Str("comment").Trim() : null;
+            if (comment is { Length: > 500 }) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
 
             using var c = db.Open();
             var hw = c.Row("SELECT id, group_id, student_id FROM homework WHERE id=@id", ("@id", id));
@@ -182,17 +187,28 @@ public static class HomeworkApi
                               ("@g", hw["group_id"]!), ("@s", studentId)) > 0);
             if (!visible) return Api.Fail("Задание недоступно", 403);
 
-            c.Exec("""
-                INSERT INTO homework_done(homework_id, student_id, done, marked_by, marked_at)
-                VALUES(@h,@s,@d,@u,@at)
-                ON CONFLICT(homework_id, student_id) DO UPDATE SET
-                  done=excluded.done, marked_by=excluded.marked_by, marked_at=excluded.marked_at
-                """, ("@h", id), ("@s", studentId), ("@d", done ? 1 : 0),
-                ("@u", user.Id), ("@at", Db.Now()));
+            SaveDone(c, id, studentId, done, comment, user.Id);
             Audit.Write(c, user.Id, "homework_done", "homework", id,
-                $"{studentId}: {(done ? "сделано" : "не сделано")}");
-            return Api.Ok(new { ok = true, done = done ? 1 : 0 });
+                $"{studentId}: {(done ? "сделано" : "не сделано")}" +
+                (string.IsNullOrEmpty(comment) ? "" : " · " + comment));
+            return Api.Ok(new { ok = true, done = done ? 1 : 0, comment = comment ?? "" });
         });
+    }
+
+    /// <summary>Отметка выполнения и короткий комментарий ученика. Без comment прежний текст сохраняется.</summary>
+    public static void SaveDone(SqliteConnection c, long homeworkId, long studentId, bool done, string? comment, long markedBy)
+    {
+        var existing = c.Scalar("SELECT comment FROM homework_done WHERE homework_id=@h AND student_id=@s",
+            ("@h", homeworkId), ("@s", studentId)) as string;
+        var text = (comment ?? existing ?? "").Trim();
+        if (text.Length > 500) text = text[..500];
+        c.Exec("""
+            INSERT INTO homework_done(homework_id, student_id, done, comment, marked_by, marked_at)
+            VALUES(@h,@s,@d,@c,@u,@at)
+            ON CONFLICT(homework_id, student_id) DO UPDATE SET
+              done=excluded.done, comment=excluded.comment, marked_by=excluded.marked_by, marked_at=excluded.marked_at
+            """, ("@h", homeworkId), ("@s", studentId), ("@d", done ? 1 : 0), ("@c", text),
+            ("@u", markedBy), ("@at", Db.Now()));
     }
 
     /// <summary>Администратор видит задания своих учеников и своих площадок.</summary>

@@ -29,7 +29,8 @@ import { openSearch } from './views-search.js';
 import {
   StudentsPage, ParentsPage, TrainersPage, GroupsPage, TariffsPage, CatalogsPage,
   PaymentsPage, SubscriptionsPage, InvoicesPage, DebtorsPage, RequestsPage, SalaryPage, ExpensesPage,
-  AnnouncementsPage, SettingsPage, MessagesPage, AuditPage, WeekdayPage, AdminsPage, ClosuresPage, UpdatesPage
+  AnnouncementsPage, SettingsPage, MessagesPage, AuditPage, WeekdayPage, AdminsPage, ClosuresPage, UpdatesPage,
+  ReportPage
 } from './views-admin.js';
 
 /* ---------- иконки ---------- */
@@ -96,6 +97,7 @@ const ROUTES = {
   invoices: { title: 'Счета', render: InvoicesPage, staff: true, permission: 'invoices' },
   debtors: { title: 'Должники', render: DebtorsPage, staff: true, permission: 'finance' },
   requests: { title: 'Заявки', render: RequestsPage, staff: true, permission: 'finance' },
+  report: { title: 'Отчёт', render: ReportPage, owner: true, permission: 'finance' },
   salary: { title: 'Зарплаты сотрудников', render: SalaryPage, owner: true },
   expenses: { title: 'Расходы', render: ExpensesPage, owner: true },
   announcements: { title: 'Объявления', render: AnnouncementsPage, staff: true, permission: 'announcements' },
@@ -143,6 +145,7 @@ const NAV = {
         { route: 'invoices', label: 'Счета', icon: 'receipt' },
         { route: 'debtors', label: 'Должники', icon: 'alert' },
         { route: 'requests', label: 'Заявки', icon: 'inbox' },
+        { route: 'report', label: 'Отчёт за месяц', icon: 'chart' },
         { route: 'salary', label: 'Зарплаты', icon: 'banknote' },
         { route: 'expenses', label: 'Расходы', icon: 'receipt' },
         { route: 'tariffs', label: 'Тарифы', icon: 'wallet' }

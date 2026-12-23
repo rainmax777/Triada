@@ -658,6 +658,7 @@ async function openHomeworkModal(students) {
               <div class="small muted">${esc(h.group_name || h.student_name || '')}${h.due_on ? ' · до ' + esc(fmtDate(h.due_on)) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
               ${h.description ? `<div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(h.description)}</div>` : ''}
               <div class="small muted" style="margin-top:4px">Сделали: ${Number(h.done_count) || 0} из ${Number(h.total_count) || 0}${h.done_names ? ' · ' + esc(h.done_names) : ''}</div>
+              ${h.done_notes ? `<div class="small" style="color:#c9c8d2;margin-top:4px">Комментарии: ${esc(h.done_notes)}</div>` : ''}
             </div>
             <button class="btn btn-sm" data-hw-del="${h.id}" type="button">Удалить</button>
           </div>

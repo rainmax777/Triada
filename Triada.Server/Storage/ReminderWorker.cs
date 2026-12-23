@@ -122,6 +122,47 @@ public sealed class ReminderWorker : BackgroundService
             }
         }
 
+        // Домашние задания: срок завтра и просроченные — ученику и родителям, кто ещё не отметил.
+        var tomorrow = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
+        foreach (var row in c.Rows("""
+            SELECT h.id, h.title, h.due_on, e.student_id
+            FROM homework h JOIN enrollments e ON e.group_id=h.group_id AND e.active=1
+            WHERE h.due_on=@tomorrow
+              AND NOT EXISTS (SELECT 1 FROM homework_done d
+                              WHERE d.homework_id=h.id AND d.student_id=e.student_id AND d.done=1)
+            UNION
+            SELECT h.id, h.title, h.due_on, h.student_id
+            FROM homework h
+            WHERE h.student_id IS NOT NULL AND h.due_on=@tomorrow
+              AND NOT EXISTS (SELECT 1 FROM homework_done d
+                              WHERE d.homework_id=h.id AND d.student_id=h.student_id AND d.done=1)
+            """, ("@tomorrow", tomorrow)))
+        {
+            var sid = Convert.ToInt64(row["student_id"]);
+            Notify.StudentFamily(c, sid, "homework", "info", "Срок задания завтра",
+                $"«{row["title"]}» · срок {row["due_on"]}. Отметьте «Сделано», когда выполните.",
+                $"homework-due:{row["id"]}:{sid}:{row["due_on"]}", "#/me-homework");
+        }
+        foreach (var row in c.Rows("""
+            SELECT h.id, h.title, h.due_on, e.student_id
+            FROM homework h JOIN enrollments e ON e.group_id=h.group_id AND e.active=1
+            WHERE h.due_on<>'' AND h.due_on<@today
+              AND NOT EXISTS (SELECT 1 FROM homework_done d
+                              WHERE d.homework_id=h.id AND d.student_id=e.student_id AND d.done=1)
+            UNION
+            SELECT h.id, h.title, h.due_on, h.student_id
+            FROM homework h
+            WHERE h.student_id IS NOT NULL AND h.due_on<>'' AND h.due_on<@today
+              AND NOT EXISTS (SELECT 1 FROM homework_done d
+                              WHERE d.homework_id=h.id AND d.student_id=h.student_id AND d.done=1)
+            """, ("@today", today)))
+        {
+            var sid = Convert.ToInt64(row["student_id"]);
+            Notify.StudentFamily(c, sid, "homework", "warning", "Задание просрочено",
+                $"«{row["title"]}» · срок был {row["due_on"]}. Отметьте «Сделано», когда выполните.",
+                $"homework-overdue:{row["id"]}:{sid}", "#/me-homework");
+        }
+
         foreach (var row in c.Rows("""
             SELECT COUNT(*) AS n FROM payment_requests
             WHERE status='new' AND datetime(created_at) < datetime('now','-1 day')

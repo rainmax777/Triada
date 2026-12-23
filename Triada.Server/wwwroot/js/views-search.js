@@ -212,6 +212,7 @@ export async function openStudentCard(studentId, fallbackName = '') {
             <div class="small muted">${esc(h.group_name || 'Личное задание')}${h.due_on ? ' · до ' + esc(fmtDate(h.due_on)) : ''}${h.created_by_name ? ' · ' + esc(h.created_by_name) : ''}${h.created_at ? ' · ' + esc(fmtDate(h.created_at)) : ''}</div>
             ${h.description ? `<div class="small" style="white-space:pre-line;margin-top:4px;color:#c9c8d2">${esc(h.description)}</div>` : ''}
             ${groupLine ? `<div class="small muted" style="margin-top:4px">${groupLine}</div>` : ''}
+            ${h.done_notes ? `<div class="small" style="margin-top:4px;color:#c9c8d2">Комментарии учеников: ${esc(h.done_notes)}</div>` : ''}
           </div>
           <button class="btn btn-sm" data-hw-del="${h.id}" type="button" title="Удалить задание">✕</button>
         </div>
@@ -238,7 +239,8 @@ export async function openStudentCard(studentId, fallbackName = '') {
         <div class="strong" style="margin-top:6px">${esc(x.title || x.original_name || '')}</div>
         <div class="small muted">${x.kind === 'photo' ? 'Фото' : 'Видео'}${x.created_at ? ' · ' + esc(fmtDate(x.created_at)) : ''}${x.uploaded_by_name ? ' · ' + esc(x.uploaded_by_name) : ''}</div>
         ${x.comment ? `<div class="small" style="color:#c9c8d2">${esc(x.comment)}</div>` : ''}
-        <div style="margin-top:6px"><button class="btn btn-sm" data-media-del="${x.id}" type="button">Удалить</button></div>
+        ${Number(x.can_delete) ? `<div style="margin-top:6px"><button class="btn btn-sm" data-media-del="${x.id}" type="button">Удалить</button></div>`
+          : '<div class="small muted" style="margin-top:6px">Удалить может автор загрузки или администратор</div>'}
       </div>`).join('')}</div>`;
     mediaBox.querySelectorAll('[data-media-del]').forEach((b) => {
       b.onclick = async () => {

@@ -444,7 +444,7 @@ public static class OpsApi
 
         var expected = c.Num("SELECT COALESCE(SUM(price),0) FROM subscriptions WHERE status IN ('active','finished','frozen')");
         var allocated = c.Num("SELECT COALESCE(SUM(amount_paid),0) FROM subscriptions WHERE status IN ('active','finished','frozen')");
-        var openInvoices = c.Num("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='open'");
+        var openInvoices = c.Num("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE status='open' AND subscription_id IS NULL");
 
         var subs = c.Rows("""
             SELECT s.id, u.full_name AS student_name, t.name AS tariff_name, g.name AS group_name,
@@ -456,7 +456,7 @@ public static class OpsApi
             LEFT JOIN tariffs t ON t.id=s.tariff_id
             LEFT JOIN groups g ON g.id=s.group_id
             WHERE s.status IN ('active','finished','frozen')
-            ORDER BY s.ends_on DESC LIMIT 500
+            ORDER BY s.ends_on DESC
             """).Select(r =>
         {
             var price = Convert.ToDouble(r["price"]);

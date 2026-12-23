@@ -136,11 +136,48 @@ public static class FinanceApi
         });
 
         // ---------- абонементы ----------
+        // Данные для формы абонемента одним запросом: активные группы ученика, тарифы и его действующие абонементы.
+        app.MapGet("/api/admin/subscriptions/form-data", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            if (!long.TryParse(ctx.Request.Query["studentId"].ToString(), out var studentId) || studentId <= 0)
+                return Api.Fail("Выберите ученика");
+            using var c = db.Open();
+            if (!AdminScope.CanAccessStudent(user, c, studentId))
+                return Api.Fail("Ученик недоступен администратору", 403);
+            var groups = c.Rows("""
+                SELECT g.id, g.name,
+                       (SELECT GROUP_CONCAT(gt.tariff_id, ',') FROM group_tariffs gt WHERE gt.group_id=g.id) AS tariff_ids,
+                       (SELECT GROUP_CONCAT(t.id, ',') FROM tariffs t
+                         WHERE t.active=1 AND {Pricing.AvailableForGroupSql("g", "t")}) AS available_tariff_ids
+                FROM enrollments e JOIN groups g ON g.id=e.group_id
+                WHERE e.student_id=@id AND e.active=1 AND g.active=1
+                ORDER BY g.name COLLATE ru
+                """, ("@id", studentId));
+            var tariffs = Api.MaskMoney(user, c.Rows("SELECT * FROM tariffs WHERE active=1 ORDER BY name COLLATE ru"));
+            var subscriptions = Api.MaskMoney(user, c.Rows("""
+                SELECT s.id, s.status, s.starts_on, s.ends_on, s.lessons_left, s.lessons_total,
+                       s.price, s.amount_paid, MAX(s.price - s.amount_paid, 0) AS debt,
+                       t.name AS tariff_name, g.name AS group_name
+                FROM subscriptions s
+                LEFT JOIN tariffs t ON t.id=s.tariff_id
+                LEFT JOIN groups g ON g.id=s.group_id
+                WHERE s.student_id=@id AND s.status IN ('active','frozen')
+                ORDER BY s.ends_on, s.id
+                """, ("@id", studentId)));
+            return Api.Ok(new { groups, tariffs, subscriptions });
+        });
+
         app.MapGet("/api/admin/subscriptions", (HttpContext ctx, Db db) =>
         {
             var user = ctx.Require("owner", "admin");
             var status = ctx.Request.Query["status"].ToString();
             var studentId = ctx.Request.Query["studentId"].ToString();
+            var search = ctx.Request.Query["q"].ToString();
+            var sort = ctx.Request.Query["sort"].ToString();
+            var paged = int.TryParse(ctx.Request.Query["page"].ToString(), out var page) && page > 0;
+            var pageSize = int.TryParse(ctx.Request.Query["pageSize"].ToString(), out var ps) && ps > 0
+                ? Math.Min(ps, 200) : 100;
             var sql = """
                 SELECT s.*, u.full_name AS student_name, u.phone AS student_phone, t.name AS tariff_name,
                        t.duration_days, COALESCE(t.freeze_days, 0) AS freeze_days,
@@ -157,8 +194,17 @@ public static class FinanceApi
                 ("@status", status), ("@sid", long.TryParse(studentId, out var sid) ? sid : 0)
             };
             sql += AdminScope.StudentFilter(user, c, "s.student_id", "sub", args);
-            sql += " ORDER BY s.starts_on DESC, s.id DESC LIMIT 500";
-            return Api.Ok(Api.MaskFor(user, c.Rows(sql, args.ToArray())));
+            sql += " ORDER BY s.starts_on DESC, s.id DESC";
+            var rows = FilterAndSortSubscriptions(c.Rows(sql, args.ToArray()), search, sort);
+            if (!paged) return Api.Ok(Api.MaskFor(user, rows));
+            var total = rows.Count;
+            var lastPage = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
+            var current = Math.Min(page, lastPage);
+            var items = rows.Skip((current - 1) * pageSize).Take(pageSize).ToList();
+            return Api.Ok(new
+            {
+                items = Api.MaskFor(user, items), total, page = current, page_size = pageSize
+            });
         });
 
         app.MapPost("/api/admin/subscriptions", async (HttpContext ctx, Db db) =>
@@ -392,6 +438,7 @@ public static class FinanceApi
             var sql = """
                 SELECT fr.*, u.full_name AS student_name, u.phone AS student_phone,
                        t.name AS tariff_name, g.name AS group_name, cu.full_name AS created_by_name,
+                       pu.full_name AS processed_by_name,
                        s.ends_on AS sub_ends_on, s.lessons_left, s.lessons_total, s.status AS sub_status
                 FROM freeze_requests fr
                 JOIN users u ON u.id=fr.student_id
@@ -399,6 +446,7 @@ public static class FinanceApi
                 LEFT JOIN tariffs t ON t.id=s.tariff_id
                 LEFT JOIN groups g ON g.id=s.group_id
                 LEFT JOIN users cu ON cu.id=fr.created_by
+                LEFT JOIN users pu ON pu.id=fr.processed_by
                 WHERE (@st='' OR fr.status=@st)
                 """;
             sql += AdminScope.StudentFilter(user, c, "fr.student_id", "frq", args);
@@ -415,18 +463,7 @@ public static class FinanceApi
             var req = found!;
             var studentId = Convert.ToInt64(req["student_id"]);
             var days = Convert.ToInt32(req["days"]);
-            long freezeId;
-            using (var tx = c.BeginTransaction())
-            {
-                freezeId = Freezes.Start(c, Convert.ToInt64(req["subscription_id"]), days,
-                    (string?)req["reason"] ?? "", owner.Id);
-                c.Exec("""
-                    UPDATE freeze_requests
-                    SET status='confirmed', processed_by=@u, processed_at=@at
-                    WHERE id=@id
-                    """, ("@u", owner.Id), ("@at", Db.Now()), ("@id", id));
-                tx.Commit();
-            }
+            var freezeId = Freezes.ApproveRequest(c, req, owner.Id);
             Notify.StudentFamily(c, studentId, "freezes", "info", "Абонемент заморожен",
                 $"Заморозка на {days} дн. подтверждена администратором.", $"freeze-confirmed:{id}", "#/me-subscriptions");
             Audit.Write(c, owner.Id, "freeze_request_confirm", "freeze_request", id, $"заморозка #{freezeId}");
@@ -443,14 +480,10 @@ public static class FinanceApi
             var req = found!;
             var comment = body.Str("comment").Trim();
             if (comment.Length > 500) return Api.Fail("Комментарий слишком длинный (до 500 символов)");
-            c.Exec("""
-                UPDATE freeze_requests
-                SET status='rejected', comment=@c, processed_by=@u, processed_at=@at
-                WHERE id=@id
-                """, ("@c", comment), ("@u", owner.Id), ("@at", Db.Now()), ("@id", id));
-            Notify.StudentFamily(c, Convert.ToInt64(req["student_id"]), "freezes", "warning",
-                "Заявка на заморозку отклонена",
-                comment.Length > 0 ? comment : "Обратитесь к администратору школы.",
+            if (comment.Length == 0) comment = "Заморозка не согласована";
+            var studentId = Freezes.RejectRequest(c, req, owner.Id, comment);
+            Notify.StudentFamily(c, studentId, "freezes", "warning",
+                "Заявка на заморозку отклонена", comment,
                 $"freeze-rejected:{id}", "#/me-subscriptions");
             Audit.Write(c, owner.Id, "freeze_request_reject", "freeze_request", id, comment);
             return Api.Ok(new { ok = true });
@@ -642,6 +675,12 @@ public static class FinanceApi
     private static long InsertPayment(SqliteConnection c, long ownerId, long studentId, double amount, string method,
         string paidOn, long? subscriptionId, long? invoiceId, string purpose, string comment)
     {
+        // оплата счёта абонемента засчитывается и в абонемент
+        if (subscriptionId is null && invoiceId is not null)
+        {
+            var linked = c.Scalar("SELECT subscription_id FROM invoices WHERE id=@id", ("@id", invoiceId));
+            if (linked is not null) subscriptionId = Convert.ToInt64(linked);
+        }
         var id = c.Insert("payments", new Dictionary<string, object?>
         {
             ["student_id"] = studentId, ["subscription_id"] = subscriptionId, ["invoice_id"] = invoiceId,
@@ -655,7 +694,7 @@ public static class FinanceApi
     }
 
     /// <summary>
-    /// Оплата без привязки закрывает долги ученика: сначала открытые счета (в том числе разовые
+    /// Оплата без привязки закрывает долги ученика: сначала открытые счета без абонемента (в том числе разовые
     /// посещения), затем недоплаченные абонементы; остаток остаётся предоплатой.
     /// </summary>
     private static long AllocatePayment(SqliteConnection c, long ownerId, long studentId, double amount,
@@ -667,7 +706,7 @@ public static class FinanceApi
         foreach (var inv in c.Rows("""
             SELECT i.id, i.title, i.amount,
                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS paid
-            FROM invoices i WHERE i.student_id=@s AND i.status='open'
+            FROM invoices i WHERE i.student_id=@s AND i.status='open' AND i.subscription_id IS NULL
             ORDER BY i.due_on, i.id
             """, ("@s", studentId)))
         {
@@ -711,7 +750,10 @@ public static class FinanceApi
     public static void RecalcSubscription(SqliteConnection c, long? subscriptionId)
     {
         if (subscriptionId is null) return;
-        var paid = c.Num("SELECT COALESCE(SUM(amount),0) FROM payments WHERE subscription_id=@id", ("@id", subscriptionId));
+        var paid = c.Num("""
+            SELECT COALESCE(SUM(amount),0) FROM payments
+            WHERE subscription_id=@id OR invoice_id IN (SELECT id FROM invoices WHERE subscription_id=@id)
+            """, ("@id", subscriptionId));
         c.Exec("UPDATE subscriptions SET amount_paid=@p WHERE id=@id", ("@p", Math.Round(paid, 2)), ("@id", subscriptionId));
     }
 
@@ -739,6 +781,48 @@ public static class FinanceApi
         return (req, null);
     }
 
+    /// <summary>Поиск по ученику и телефону и сортировка списка абонементов на сервере.</summary>
+    public static List<Dictionary<string, object?>> FilterAndSortSubscriptions(
+        List<Dictionary<string, object?>> rows, string? search, string? sort)
+    {
+        static string Text(Dictionary<string, object?> row, string key) =>
+            row.TryGetValue(key, out var v) && v is not null ? Convert.ToString(v) ?? "" : "";
+
+        static double Number(Dictionary<string, object?> row, string key) =>
+            row.TryGetValue(key, out var v) && v is not null ? Convert.ToDouble(v) : 0d;
+
+        var q = (search ?? "").Trim();
+        if (q.Length > 0)
+            rows = rows.Where(row =>
+                Text(row, "student_name").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                Text(row, "student_phone").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+
+        return (sort ?? "").Trim() switch
+        {
+            "student_asc" => rows.OrderBy(r => Text(r, "student_name"), Db.NameComparer).ToList(),
+            "student_desc" => rows.OrderByDescending(r => Text(r, "student_name"), Db.NameComparer).ToList(),
+            "ends_asc" => rows.OrderBy(r => Text(r, "ends_on"), StringComparer.Ordinal).ToList(),
+            "ends_desc" => rows.OrderByDescending(r => Text(r, "ends_on"), StringComparer.Ordinal).ToList(),
+            "debt_desc" => rows.OrderByDescending(r => Number(r, "debt")).ToList(),
+            "price_desc" => rows.OrderByDescending(r => Number(r, "price")).ToList(),
+            "status" => rows.OrderBy(r => Text(r, "status"), StringComparer.Ordinal).ToList(),
+            _ => rows
+        };
+    }
+
+    /// <summary>Группа должна существовать, быть активной, а ученик — быть в неё записан.</summary>
+    private static void CheckGroupAccess(SqliteConnection c, long studentId, long groupId, int status = 400)
+    {
+        var group = c.Row("SELECT active FROM groups WHERE id=@id", ("@id", groupId))
+                    ?? throw new ApiException("Группа не найдена", 404);
+        if (Convert.ToInt64(group["active"]) != 1)
+            throw new ApiException("Группа не активна", status);
+        var enrolled = c.Long("SELECT COUNT(*) FROM enrollments WHERE group_id=@g AND student_id=@s AND active=1",
+            ("@g", groupId), ("@s", studentId));
+        if (enrolled == 0)
+            throw new ApiException("Ученик не записан в выбранную группу", status);
+    }
+
     public static long CreateSubscription(SqliteConnection c, long ownerId, long studentId, Dictionary<string, JsonElement> body)
     {
         var tariffId = body.LngOrNull("tariff_id");
@@ -747,9 +831,12 @@ public static class FinanceApi
             : c.Row("SELECT * FROM tariffs WHERE id=@id", ("@id", tariffId));
 
         var groupId = body.LngOrNull("group_id");
-        if (tariffId is not null && groupId is not null &&
-            !Pricing.TariffAvailableForGroup(c, groupId.Value, tariffId.Value))
-            throw new ApiException("Этот тариф не привязан к выбранной группе");
+        if (groupId is not null)
+        {
+            CheckGroupAccess(c, studentId, groupId.Value);
+            if (tariffId is not null && !Pricing.TariffAvailableForGroup(c, groupId.Value, tariffId.Value))
+                throw new ApiException("Этот тариф не привязан к выбранной группе");
+        }
 
         var startsOn = body.Str("starts_on", Db.Today());
         if (!DateTime.TryParse(startsOn, out var start)) throw new ApiException("Неверная дата начала");
@@ -757,6 +844,10 @@ public static class FinanceApi
             : tariff is null ? 30 : Convert.ToInt32(tariff["duration_days"]);
         var endsOn = body.Str("ends_on");
         if (endsOn.Length == 0) endsOn = start.AddDays(duration).ToString("yyyy-MM-dd");
+        if (!DateTime.TryParse(endsOn, out var endDate)) throw new ApiException("Неверная дата окончания");
+        if (endDate < start) throw new ApiException("Дата окончания раньше даты начала");
+        var status = body.Str("status", "active");
+        if (status == "active") CheckNoActiveSubscription(c, studentId, groupId, start, endDate);
 
         var total = body.ContainsKey("lessons_total") ? (int)body.Lng("lessons_total")
             : tariff is null ? 0 : Convert.ToInt32(tariff["lessons_count"]);
@@ -782,7 +873,7 @@ public static class FinanceApi
             ["base_price"] = Math.Round(basePrice, 2), ["price"] = Math.Round(price, 2),
             ["discount_percent"] = discountPercent, ["discount_type"] = discountType,
             ["amount_paid"] = Math.Round(paid, 2),
-            ["status"] = body.Str("status", "active"), ["comment"] = body.Str("comment"),
+            ["status"] = status, ["comment"] = body.Str("comment"),
             ["created_by"] = ownerId, ["created_at"] = Db.Now()
         });
 
@@ -802,6 +893,28 @@ public static class FinanceApi
         return id;
     }
 
+    /// <summary>Не даёт оформить второй действующий абонемент на те же даты.
+    /// Если группа выбрана, проверяются абонементы этой группы (и без группы);
+    /// если группа не выбрана — любой действующий абонемент ученика.</summary>
+    public static void CheckNoActiveSubscription(SqliteConnection c, long studentId, long? groupId,
+        DateTime start, DateTime end)
+    {
+        var row = c.Row("""
+            SELECT s.id, s.ends_on, COALESCE(t.name, 'Абонемент') AS tariff_name
+            FROM subscriptions s LEFT JOIN tariffs t ON t.id=s.tariff_id
+            WHERE s.student_id=@s AND s.status IN ('active','frozen')
+              AND s.starts_on<=@to AND s.ends_on>=@from
+              AND (@g=0 OR s.group_id=@g OR s.group_id IS NULL)
+            ORDER BY s.ends_on DESC LIMIT 1
+            """,
+            ("@s", studentId), ("@from", start.ToString("yyyy-MM-dd")),
+            ("@to", end.ToString("yyyy-MM-dd")), ("@g", groupId ?? 0L));
+        if (row is null) return;
+        throw new ApiException(
+            $"У ученика уже есть действующий абонемент «{row["tariff_name"]}» до {row["ends_on"]}. " +
+            "Укажите дату начала после окончания или выберите другую группу.");
+    }
+
     /// <summary>Новый абонемент по заявке ученика. Если по этой группе уже есть действующий,
     /// новый становится продлением и начинается на следующий день после его окончания.</summary>
     public static long CreateRenewalSubscription(SqliteConnection c, long ownerId, long studentId,
@@ -811,9 +924,7 @@ public static class FinanceApi
             ?? throw new ApiException("Тариф не найден", 404);
         if (groupId is not null)
         {
-            var enrolled = c.Long("SELECT COUNT(*) FROM enrollments WHERE group_id=@g AND student_id=@s AND active=1",
-                ("@g", groupId), ("@s", studentId));
-            if (enrolled == 0) throw new ApiException("Ученик не записан в эту группу", 403);
+            CheckGroupAccess(c, studentId, groupId.Value, 403);
             if (!Pricing.TariffAvailableForGroup(c, groupId.Value, tariffId))
                 throw new ApiException("Этот тариф не привязан к выбранной группе");
         }

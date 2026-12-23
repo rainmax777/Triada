@@ -363,7 +363,7 @@ public static class ExcelExport
                        sub.price, sub.amount_paid,
                        COALESCE((SELECT SUM(MAX(s2.price-s2.amount_paid,0)) FROM subscriptions s2
                           WHERE s2.student_id=u.id AND s2.status IN ('active','frozen','finished')),0) AS sub_debt,
-                       COALESCE((SELECT SUM(i.amount) FROM invoices i WHERE i.student_id=u.id AND i.status='open'),0) AS invoice_debt,
+                       COALESCE((SELECT SUM(i.amount) FROM invoices i WHERE i.student_id=u.id AND i.status='open' AND i.subscription_id IS NULL),0) AS invoice_debt,
                        (SELECT COUNT(*) FROM attendance a JOIN lessons l2 ON l2.id=a.lesson_id
                           WHERE a.student_id=u.id AND a.status IN ('present','late') AND l2.status='done') AS attended,
                        (SELECT COUNT(*) FROM attendance a JOIN lessons l2 ON l2.id=a.lesson_id

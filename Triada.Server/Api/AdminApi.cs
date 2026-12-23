@@ -29,7 +29,9 @@ public static class AdminApi
         ["alert_disk_free_gb"] = "5",
         ["alert_memory_percent"] = "90",
         ["alert_cpu_percent"] = "90",
-        ["privacy_screenshot_days"] = "180"
+        ["privacy_screenshot_days"] = "180",
+        ["media_max_files"] = "50",
+        ["media_max_mb"] = "500"
     };
 
     private sealed record Resource(string Table, string[] Columns, string ListSql, string OrderBy = "id DESC", string? DateExpr = null, int Limit = 500);

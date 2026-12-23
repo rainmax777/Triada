@@ -15,6 +15,43 @@ public static class StudentMediaApi
 {
     private const long MaxPhotoBytes = 15 * 1024 * 1024;
     private const long MaxVideoBytes = 60 * 1024 * 1024;
+    private const int DefaultMaxFiles = 50;
+    private const int DefaultMaxMb = 500;
+
+    /// <summary>Лимит числа файлов ученика из настроек школы; 0 — без ограничения.</summary>
+    public static int MaxFiles(SqliteConnection c) => SettingInt(c, "media_max_files", DefaultMaxFiles);
+
+    /// <summary>Лимит общего объёма фото и видео ученика из настроек школы; 0 — без ограничения.</summary>
+    public static long MaxBytes(SqliteConnection c)
+        => SettingInt(c, "media_max_mb", DefaultMaxMb) * 1024L * 1024L;
+
+    private static int SettingInt(SqliteConnection c, string key, int fallback)
+    {
+        var raw = Notify.Value(c, key, "");
+        return int.TryParse(raw, out var n) && n >= 0 ? n : fallback;
+    }
+
+    /// <summary>Почему файл нельзя добавить ученику; пустая строка — можно.</summary>
+    public static string LimitError(SqliteConnection c, long studentId, long addBytes)
+    {
+        var row = c.Row("""
+            SELECT COUNT(*) AS n, COALESCE(SUM(size),0) AS sz FROM student_media WHERE student_id=@s
+            """, ("@s", studentId));
+        var count = row is null ? 0 : Convert.ToInt64(row["n"]);
+        var size = row is null ? 0L : Convert.ToInt64(row["sz"]);
+        var maxFiles = MaxFiles(c);
+        if (maxFiles > 0 && count >= maxFiles)
+            return $"У ученика уже {count} файлов. Лимит: {maxFiles}.";
+        var maxBytes = MaxBytes(c);
+        if (maxBytes > 0 && size + addBytes > maxBytes)
+            return $"Фото и видео ученика превысят лимит {maxBytes / 1024 / 1024} МБ.";
+        return "";
+    }
+
+    /// <summary>Удалять файл может тот, кто его загрузил, а также владелец и администратор.</summary>
+    public static bool CanDelete(CurrentUser user, object? uploadedBy)
+        => user.IsOwner || user.IsAdmin || (uploadedBy is not null
+            && long.TryParse(Convert.ToString(uploadedBy), out var id) && id == user.Id);
 
     private static readonly Dictionary<string, (string Mime, string Kind)> Types = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -42,6 +79,7 @@ public static class StudentMediaApi
                 FROM student_media m LEFT JOIN users u ON u.id=m.uploaded_by
                 WHERE m.student_id=@s ORDER BY m.id DESC
                 """, ("@s", id));
+            foreach (var row in rows) row["can_delete"] = CanDelete(user, row["uploaded_by"]) ? 1 : 0;
             return Api.Ok(rows);
         });
 
@@ -67,6 +105,8 @@ public static class StudentMediaApi
             var kind = type.Kind;
             if (file.Length > (kind == "photo" ? MaxPhotoBytes : MaxVideoBytes))
                 return Api.Fail(kind == "photo" ? "Фото больше 15 МБ" : "Видео больше 60 МБ");
+            var limitError = LimitError(c, id, file.Length);
+            if (limitError.Length > 0) return Api.Fail(limitError);
 
             await using (var probe = file.OpenReadStream())
             {
@@ -133,9 +173,11 @@ public static class StudentMediaApi
             using var c = db.Open();
             if (!SearchApi.CanSeeStudent(user, c, id))
                 return Api.Fail("Ученик недоступен", 403);
-            var row = c.Row("SELECT file_name, title FROM student_media WHERE id=@m AND student_id=@s",
+            var row = c.Row("SELECT file_name, title, uploaded_by FROM student_media WHERE id=@m AND student_id=@s",
                 ("@m", mediaId), ("@s", id));
             if (row is null) return Api.Fail("Файл не найден", 404);
+            if (!CanDelete(user, row["uploaded_by"]))
+                return Api.Fail("Удалить файл может тот, кто его загрузил, или владелец и администратор", 403);
             c.Exec("DELETE FROM student_media WHERE id=@m", ("@m", mediaId));
             DeleteFile(db, (string?)row["file_name"]);
             Audit.Write(c, user.Id, "student_media_delete", "student", id, (string?)row["title"] ?? "");

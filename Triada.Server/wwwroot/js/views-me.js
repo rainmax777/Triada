@@ -400,12 +400,14 @@ function subscriptionDetails(s, { buttons = false } = {}) {
     <div class="small muted">${Number(s.days_left) >= 0 ? `до окончания ${s.days_left} ${plural(s.days_left, ['день', 'дня', 'дней'])}` : 'срок истёк'}</div>
     ${frozen ? `<div class="notice" style="margin-top:10px">Абонемент на паузе${s.frozen_until ? ` до ${esc(fmtDate(s.frozen_until))}` : ''}. Остаток занятий сохранён — после возобновления срок сдвинется на дни паузы.${buttons ? `
       <div style="margin-top:8px"><button class="btn btn-sm" data-resume="${s.id}" type="button">Возобновить</button></div>` : ''}</div>` : ''}
-    ${s.pending_freeze ? `<div class="notice" style="margin-top:10px">Заявка на заморозку на ${Number(s.pending_freeze.days)} дн. отправлена ${esc(fmtDate(s.pending_freeze.created_at))} и ждёт подтверждения администратора.${s.pending_freeze.reason ? ` Причина: ${esc(s.pending_freeze.reason)}` : ''}</div>` : ''}
+    ${s.pending_freeze ? `<div class="notice" style="margin-top:10px">Заявка на заморозку на ${Number(s.pending_freeze.days)} дн. отправлена ${esc(fmtDate(s.pending_freeze.created_at))} и ждёт подтверждения администратора.${s.pending_freeze.reason ? ` Причина: ${esc(s.pending_freeze.reason)}` : ''}${buttons ? `
+      <div style="margin-top:8px"><button class="btn btn-sm" data-cancel-freeze="${s.pending_freeze.id}" type="button">Отменить заявку</button></div>` : ''}</div>` : ''}
     ${!frozen && !s.pending_freeze && Number(s.freeze_days) > 0 ? `<div class="small muted" style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       Заморозка: доступно ${Number(s.freeze_left)} из ${s.freeze_days} дн.
       ${buttons && Number(s.can_freeze) ? `<button class="btn btn-sm" data-freeze="${s.id}" type="button">Заморозить</button>` : ''}
     </div>` : ''}
     ${(s.freezes || []).length ? `<div class="small muted" style="margin-top:8px">Заморозки: ${(s.freezes || []).map((f) => `${fmtDate(f.starts_on)} — ${f.ends_on ? fmtDate(f.ends_on) : 'сейчас'}${Number(f.days) ? ` (${f.days} дн.)` : ''}`).join('; ')}</div>` : ''}
+    ${(s.freeze_requests || []).length ? `<div class="small muted" style="margin-top:8px">Заявки на заморозку: ${(s.freeze_requests || []).map((q) => `${fmtDate(q.created_at)} · ${Number(q.days)} дн. · ${q.status === 'confirmed' ? 'подтверждена' : q.status === 'rejected' ? `отклонена${q.comment ? ` (${esc(q.comment)})` : ''}` : q.status === 'cancelled' ? 'отменена' : 'ждёт решения'}${q.processed_by_name ? ` · ${esc(q.processed_by_name)}` : ''}`).join('; ')}</div>` : ''}
     <div class="kv" style="margin-top:8px"><span class="k">Стоимость</span><span>${money(s.price)}</span></div>
     ${Number(s.discount_percent) > 0 ? `<div class="kv"><span class="k">Скидка</span><span>−${Number(s.discount_percent)}% · ${s.discount_type === 'automatic' ? 'автоматическая' : 'индивидуальная'}</span></div>` : ''}
     <div class="kv"><span class="k">Оплачено</span><span class="${Number(s.debt) > 0 ? 'strong' : ''}">${money(s.amount_paid)}${Number(s.debt) > 0 ? ` · долг ${money(s.debt)}` : ''}</span></div>`;
@@ -428,11 +430,22 @@ export async function openMeSubscription(sub, studentId, onChanged) {
       <div class="small muted" style="margin-bottom:12px">${s.group_name ? esc(s.group_name) + ' · ' : ''}${esc(fmtDate(s.starts_on))} — ${esc(fmtDate(s.ends_on))} ${subscriptionBadge(s.status)}</div>
       ${subscriptionDetails(s)}`,
     footer: `<button class="btn" data-act="close" type="button">Закрыть</button>
+      ${s.pending_freeze ? '<button class="btn" data-act="cancel-freeze" type="button">Отменить заявку</button>' : ''}
       ${canFreeze ? '<button class="btn" data-act="freeze" type="button">Заморозить</button>' : ''}
       ${frozen ? '<button class="btn btn-primary" data-act="resume" type="button">Возобновить</button>' : ''}`
   });
   const r = m.root;
   r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const cancelBtn = r.querySelector('[data-act="cancel-freeze"]');
+  if (cancelBtn) cancelBtn.onclick = async () => {
+    if (!(await confirmBox('Отменить заявку на заморозку? Абонемент останется действующим.'))) return;
+    try {
+      await api.post(`/api/me/freeze-requests/${s.pending_freeze.id}/cancel`, { studentId });
+      toast('Заявка на заморозку отменена', 'good');
+      m.close();
+      onChanged?.();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
   const freezeBtn = r.querySelector('[data-act="freeze"]');
   if (freezeBtn) freezeBtn.onclick = () => {
     m.close();
@@ -478,7 +491,7 @@ export async function MeSubscriptionsPage(root) {
       ]);
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
       const history = subs.filter((s) => s.status !== 'active' && s.status !== 'frozen');
-      const openInvoices = invoices.filter((i) => i.status === 'open');
+      const openInvoices = invoices.filter((i) => i.status === 'open' && !i.subscription_id);
       const debt = sumMoney(active, 'debt', openInvoices, 'amount');
 
       body.innerHTML = `
@@ -546,6 +559,17 @@ export async function MeSubscriptionsPage(root) {
         b.onclick = (e) => {
           e.stopPropagation();
           openFreezeDialog(active.find((x) => Number(x.id) === Number(b.dataset.freeze)), current.id, load);
+        };
+      });
+      body.querySelectorAll('[data-cancel-freeze]').forEach((b) => {
+        b.onclick = async (e) => {
+          e.stopPropagation();
+          if (!(await confirmBox('Отменить заявку на заморозку? Абонемент останется действующим.'))) return;
+          try {
+            await api.post(`/api/me/freeze-requests/${b.dataset.cancelFreeze}/cancel`, { studentId: current.id });
+            toast('Заявка на заморозку отменена', 'good');
+            load();
+          } catch (err) { toast(err.message, 'bad'); }
         };
       });
       body.querySelectorAll('[data-resume]').forEach((b) => {
@@ -617,7 +641,7 @@ export async function MePaymentsPage(root) {
         api.get(`/api/me/payment-requests?studentId=${current.id}`)
       ]);
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
-      const open = invoices.filter((i) => i.status === 'open');
+      const open = invoices.filter((i) => i.status === 'open' && !i.subscription_id);
       const debt = sumMoney(active, 'debt', open, 'amount');
 
       debtBox.innerHTML = `<div class="card">
@@ -770,11 +794,13 @@ export async function MeHomeworkPage(root) {
     <div id="child-slot"></div>
     <div id="hw-body"><div class="empty">Загрузка…</div></div>`;
 
-  const mark = async (id, done, btn) => {
+  const mark = async (id, done, btn, savedText) => {
+    const ta = root.querySelector(`[data-hw-comment="${id}"]`);
+    const comment = ta ? String(ta.value || '').trim() : '';
     btn.disabled = true;
     try {
-      await api.post(`/api/me/homework/${id}/done`, { studentId: current.id, done });
-      toast(done ? 'Отмечено: сделано' : 'Отметка снята', 'good');
+      await api.post(`/api/me/homework/${id}/done`, { studentId: current.id, done, comment });
+      toast(savedText || (done ? 'Отмечено: сделано' : 'Отметка снята'), 'good');
       await load();
     } catch (e) { toast(e.message, 'bad'); btn.disabled = false; }
   };
@@ -798,9 +824,11 @@ export async function MeHomeworkPage(root) {
                 : h.due_on ? `<span class="badge warn">до ${esc(fmtDate(h.due_on))}</span>` : ''}</div>
           </div>
           ${h.description ? `<div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(h.description)}</div>` : ''}
+          <textarea class="textarea" rows="2" data-hw-comment="${h.id}" maxlength="500" placeholder="Комментарий к выполнению (необязательно)" style="margin-top:10px">${esc(h.comment || '')}</textarea>
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             ${done
-              ? `<button class="btn btn-sm" data-undone="${h.id}" type="button">Отменить отметку</button>`
+              ? `<button class="btn btn-sm" data-undone="${h.id}" type="button">Отменить отметку</button>
+                 <button class="btn btn-sm" data-save-comment="${h.id}" type="button">Сохранить комментарий</button>`
               : `<button class="btn btn-primary btn-sm" data-done="${h.id}" type="button">Сделано</button>`}
             ${done && h.marked_by_name ? `<span class="small muted">Отметил(а): ${esc(h.marked_by_name)}${h.marked_at ? ' · ' + esc(fmtDate(h.marked_at)) : ''}</span>` : ''}
           </div>
@@ -808,6 +836,7 @@ export async function MeHomeworkPage(root) {
       }).join('');
       box.querySelectorAll('[data-done]').forEach((b) => { b.onclick = () => mark(b.dataset.done, true, b); });
       box.querySelectorAll('[data-undone]').forEach((b) => { b.onclick = () => mark(b.dataset.undone, false, b); });
+      box.querySelectorAll('[data-save-comment]').forEach((b) => { b.onclick = () => mark(b.dataset.saveComment, true, b, 'Комментарий сохранён'); });
     } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 

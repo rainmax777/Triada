@@ -58,6 +58,7 @@ public static class RestoreStore
         {
             safetyFile = BackupStore.CreateSnapshot(db.FilePath, BackupStore.DirectoryFor(db),
                 "triada-pre-restore", logger);
+            SaveSafetyMedia(db, safetyFile, BackupStore.DirectoryFor(db), logger);
         }
         catch (Exception ex)
         {
@@ -111,6 +112,8 @@ public static class RestoreStore
             if (File.Exists(dbPath))
             {
                 safetyFile = BackupStore.CreateSnapshot(dbPath, backupDir, "triada-pre-restore-startup", logger);
+                BackupStore.CreateMediaArchive(BackupStore.MediaDirectoryFor(dbPath),
+                    BackupStore.MediaZipPathFor(Path.Combine(backupDir, safetyFile)), out _);
                 Checkpoint(dbPath);
                 TryDelete(dbPath + "-wal");
                 TryDelete(dbPath + "-shm");
@@ -122,12 +125,30 @@ public static class RestoreStore
 
             File.Move(tempPath, dbPath, true);
 
+            // фото и видео восстанавливаем из парного архива рядом с копией базы
+            var mediaWarning = "";
+            var mediaArchive = BackupStore.MediaZipPathFor(sourcePath);
+            if (File.Exists(mediaArchive))
+            {
+                if (!BackupStore.RestoreMediaArchive(mediaArchive, BackupStore.MediaDirectoryFor(dbPath), out var mediaError))
+                {
+                    mediaWarning = "Фото и видео не восстановлены: " + mediaError;
+                    logger.LogWarning("Media restore failed: {Error}", mediaError);
+                }
+            }
+            else
+            {
+                mediaWarning = "В копии нет архива фото и видео — файлы в папке media не менялись";
+                logger.LogWarning("Backup {File} has no media archive", request.Name);
+            }
+
             var status = new RestoreStatus
             {
                 CompletedAt = Db.Now(),
                 RestoredFrom = request.Name,
                 SafetyFile = safetyFile,
-                Ok = true
+                Ok = true,
+                Error = mediaWarning
             };
             WriteStatus(dataDir, status);
             TryDelete(requestPath);
@@ -150,6 +171,18 @@ public static class RestoreStore
             logger.LogError(ex, "Database restore failed; current database was kept");
             return status;
         }
+    }
+
+    /// <summary>Защитная копия текущих фото и видео перед восстановлением: best-effort.</summary>
+    private static void SaveSafetyMedia(Db db, string safetyFile, string backupDir, ILogger logger)
+    {
+        try
+        {
+            var archive = BackupStore.MediaZipPathFor(Path.Combine(backupDir, safetyFile));
+            if (!BackupStore.CreateMediaArchive(BackupStore.MediaDirectoryFor(db.FilePath), archive, out var error))
+                logger.LogWarning("Safety media archive failed: {Error}", error);
+        }
+        catch (Exception ex) { logger.LogWarning(ex, "Safety media archive failed"); }
     }
 
     private static void Checkpoint(string dbPath)

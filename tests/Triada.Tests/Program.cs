@@ -82,6 +82,13 @@ var tests = new (string Name, Action Body)[]
     ("Сервер обновлений: настройки, адрес фида и список изменений", ReleaseSettingsAndChangelog),
     ("Сервер обновлений: сетевая ошибка возвращается текстом, а не исключением", ReleaseNetworkErrors),
     ("Сервер обновлений: таймаут скачивания возвращается текстом, а не исключением", ReleaseDownloadNetworkErrors),
+    ("Заморозка: заявка, отмена учеником, отказ с причиной и подтверждение", FreezeRequestFlow),
+    ("Домашние задания: комментарий ученика и напоминания о сроке", HomeworkCommentsAndReminders),
+    ("Медиа: лимиты на ученика и право удаления файла", MediaLimitsAndRights),
+    ("Копия базы: фото и видео сохраняются и восстанавливаются вместе с базой", BackupMediaArchiveRestore),
+    ("Отчёт владельца: доход, долги, заморозки и заполняемость групп", OwnerMonthlyReport),
+    ("Абонемент: проверка активного абонемента и доступной группы", SubscriptionGroupAndActiveChecks),
+    ("Абонементы: серверный поиск по ученику и сортировка", SubscriptionSearchAndSort),
 };
 
 var passed = 0;
@@ -204,12 +211,19 @@ static void SubscriptionPaymentAndInvoice()
     Check.Same(2000d, invoice!["amount"], "остаток по счёту");
     Check.Same("open", invoice["status"], "счёт открыт");
 
+    var debtRow = DashboardApi.Debtors(c).Find((d) => Convert.ToInt64(d["id"]) == student);
+    Check.True(debtRow is not null, "должник по абонементу есть");
+    Check.Same(2000d, debtRow!["total_debt"], "счёт на остаток не удваивает долг абонемента");
+    Check.Same(0d, debtRow["invoice_debt"], "долг по счетам не включает счёт абонемента");
+
     var second = FinanceApi.CreatePayment(c, owner, student, 2000, "card", "2026-01-11", id,
         Convert.ToInt64(invoice["id"]), "Доплата", "");
     Check.True(second > 0, "доплата проведена");
     Check.Same(5000d, Row(c, id)["amount_paid"], "абонемент оплачен полностью");
     Check.Same("paid", c.Row("SELECT status FROM invoices WHERE id=@id", ("@id", invoice["id"]))!["status"],
         "счёт закрыт после доплаты");
+    Check.True(DashboardApi.Debtors(c).TrueForAll((d) => Convert.ToInt64(d["id"]) != student),
+        "после доплаты долга нет");
 }
 
 static void PaymentsRecalculation()
@@ -2559,6 +2573,370 @@ static void MachineStatsSnapshot()
 }
 
 // ======================= сервер обновлений =======================
+
+static void SubscriptionGroupAndActiveChecks()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Проверка Абонемента");
+    var direction = c.Insert("directions", new Dictionary<string, object?>
+    {
+        ["name"] = "Breaking проверка", ["color"] = "#FF4B2B", ["active"] = 1
+    });
+    var group = c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = "Группа Своя", ["direction_id"] = direction, ["capacity"] = 15, ["active"] = 1
+    });
+    var otherGroup = c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = "Группа Чужая", ["direction_id"] = direction, ["capacity"] = 15, ["active"] = 1
+    });
+    var closedGroup = c.Insert("groups", new Dictionary<string, object?>
+    {
+        ["name"] = "Группа Закрыта", ["direction_id"] = direction, ["capacity"] = 15, ["active"] = 0
+    });
+    var tariff = AddTariff(c, "8 занятий · проверка", 4400, 8, 30);
+    c.Exec("INSERT INTO group_tariffs(group_id,tariff_id) VALUES(@g,@t)", ("@g", group), ("@t", tariff));
+    Enroll(c, student, group);
+    Enroll(c, student, closedGroup);
+    var today = DateTime.Today;
+    var starts = today.ToString("yyyy-MM-dd");
+    var ends = today.AddDays(30).ToString("yyyy-MM-dd");
+
+    var id = FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{group}}, "starts_on": "{{starts}}", "ends_on": "{{ends}}" }
+        """));
+    Check.True(id > 0, "абонемент по своей группе создан");
+
+    var overlap = Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{group}}, "starts_on": "{{starts}}", "ends_on": "{{ends}}" }
+        """)), "второй активный на ту же группу и даты не создаётся");
+    Check.True(overlap.Message.Contains("уже есть действующий абонемент"),
+        "понятное сообщение про активный абонемент: " + overlap.Message);
+
+    var noGroup = Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "starts_on": "{{starts}}", "ends_on": "{{ends}}" }
+        """)), "без группы активный абонемент тоже проверяется");
+    Check.True(noGroup.Message.Contains("уже есть действующий абонемент"),
+        "сообщение про активный абонемент без группы");
+
+    var nextStart = today.AddDays(31).ToString("yyyy-MM-dd");
+    var nextEnd = today.AddDays(60).ToString("yyyy-MM-dd");
+    var renewal = FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{group}}, "starts_on": "{{nextStart}}", "ends_on": "{{nextEnd}}" }
+        """));
+    Check.True(renewal > 0, "следующий абонемент после окончания создаётся");
+
+    var foreign = Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{otherGroup}}, "starts_on": "{{starts}}", "ends_on": "{{ends}}" }
+        """)), "нельзя оформить на группу, где ученик не записан");
+    Check.True(foreign.Message.Contains("не записан"), "сообщение про запись в группу: " + foreign.Message);
+
+    var inactive = Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{closedGroup}}, "starts_on": "{{starts}}", "ends_on": "{{ends}}" }
+        """)), "нельзя оформить на закрытую группу");
+    Check.True(inactive.Message.Contains("не активна"), "сообщение про закрытую группу: " + inactive.Message);
+
+    var badDates = Check.Throws<ApiException>(() => FinanceApi.CreateSubscription(c, owner, student, Body($$"""
+        { "tariff_id": {{tariff}}, "group_id": {{group}}, "starts_on": "{{ends}}", "ends_on": "{{starts}}" }
+        """)), "дата окончания раньше начала отклоняется");
+    Check.True(badDates.Message.Contains("раньше"), "сообщение про даты: " + badDates.Message);
+}
+
+static void SubscriptionSearchAndSort()
+{
+    List<Dictionary<string, object?>> Rows() => new()
+    {
+        new() { ["id"] = 1L, ["student_name"] = "Яблоков Иван", ["student_phone"] = "+79990001122", ["status"] = "active", ["ends_on"] = "2026-03-01", ["debt"] = 0d, ["price"] = 5000d },
+        new() { ["id"] = 2L, ["student_name"] = "ёлкин Пётр", ["student_phone"] = "+79990003344", ["status"] = "frozen", ["ends_on"] = "2026-01-15", ["debt"] = 1500d, ["price"] = 3000d },
+        new() { ["id"] = 3L, ["student_name"] = "Егоров Олег", ["student_phone"] = "+79995556677", ["status"] = "finished", ["ends_on"] = "2026-02-01", ["debt"] = 500d, ["price"] = 4000d },
+        new() { ["id"] = 4L, ["student_name"] = "жуков Анна", ["student_phone"] = "+79998889900", ["status"] = "active", ["ends_on"] = "2026-04-01", ["debt"] = 0d, ["price"] = 6000d }
+    };
+
+    var byName = FinanceApi.FilterAndSortSubscriptions(Rows(), "яблОК", "");
+    Check.Same(1, byName.Count, "поиск по фамилии без учёта регистра");
+    Check.Same("Яблоков Иван", byName[0]["student_name"], "найден нужный ученик");
+
+    var byPhone = FinanceApi.FilterAndSortSubscriptions(Rows(), "0033", "");
+    Check.Same(1, byPhone.Count, "поиск по телефону");
+    Check.Same("ёлкин Пётр", byPhone[0]["student_name"], "найден ученик по телефону");
+
+    var asc = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "student_asc")
+        .Select(r => (string)r["student_name"]!).ToList();
+    Check.Same("Егоров Олег", asc[0], "русский порядок: Егоров первый");
+    Check.Same("ёлкин Пётр", asc[1], "русский порядок: ё после е");
+    Check.Same("жуков Анна", asc[2], "русский порядок: ж после ё");
+    Check.Same("Яблоков Иван", asc[3], "русский порядок: Яблоков последний");
+
+    var desc = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "student_desc")
+        .Select(r => (string)r["student_name"]!).ToList();
+    Check.Same("Яблоков Иван", desc[0], "обратный русский порядок");
+    Check.Same("Егоров Олег", desc[3], "обратный русский порядок: конец списка");
+
+    var byDebt = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "debt_desc");
+    Check.Same(2L, Convert.ToInt64(byDebt[0]["id"]), "сортировка по долгу: больше первый");
+    var byPrice = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "price_desc");
+    Check.Same(4L, Convert.ToInt64(byPrice[0]["id"]), "сортировка по цене: больше первый");
+    var byEnds = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "ends_asc");
+    Check.Same(2L, Convert.ToInt64(byEnds[0]["id"]), "сортировка по окончанию: раньше первый");
+    var byStatus = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "status");
+    Check.Same("active", byStatus[0]["status"], "сортировка по статусу");
+    var same = FinanceApi.FilterAndSortSubscriptions(Rows(), "", "");
+    Check.Same(1L, Convert.ToInt64(same[0]["id"]), "без сортировки порядок сохраняется");
+}
+
+static void FreezeRequestFlow()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var admin = AddUser(c, "admin", "Администратор Заявок");
+    var student = AddStudent(c, "Ученик Заявка");
+    var other = AddStudent(c, "Ученик Чужой");
+    var tariff = AddTariff(c, "8 занятий · заявка", 4400, 8, 30);
+    c.Exec("UPDATE tariffs SET freeze_days=14 WHERE id=@id", ("@id", tariff));
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today.AddDays(-10), today.AddDays(20), 4400, 4400, "active");
+    var subId = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+
+    var first = Freezes.CreateRequest(c, subId, student, student, 5, "Болезнь");
+    Check.Throws<ApiException>(() => Freezes.CreateRequest(c, subId, student, student, 3, "Ещё"),
+        "вторая заявка не создаётся");
+    Check.Same(subId, Freezes.CancelRequest(c, first, student, student), "заявка отменяется учеником");
+    Check.Throws<ApiException>(() => Freezes.CancelRequest(c, first, other, other), "чужая заявка не отменяется");
+    Check.Same(0L, c.Long("SELECT COUNT(*) FROM freeze_requests WHERE subscription_id=@id AND status='new'",
+        ("@id", subId)), "после отмены ожидающих заявок нет");
+
+    var second = Freezes.CreateRequest(c, subId, student, student, 5, "Поездка");
+    var row = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", second))!;
+    Check.Same(student, Freezes.RejectRequest(c, row, admin, "Нет оснований"),
+        "отказ возвращает ученика для уведомления");
+    var rejected = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", second))!;
+    Check.Same("rejected", rejected["status"], "статус отклонена");
+    Check.Same("Нет оснований", rejected["comment"], "причина отказа сохранена");
+    Check.Same(admin, Convert.ToInt64(rejected["processed_by"]), "кто отклонил");
+    Check.True(Convert.ToString(rejected["processed_at"])!.Length > 0, "когда отклонил");
+
+    var third = Freezes.CreateRequest(c, subId, student, student, 4, "Отпуск");
+    var thirdRow = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", third))!;
+    var freezeId = Freezes.ApproveRequest(c, thirdRow, owner);
+    var approved = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", third))!;
+    Check.Same("confirmed", approved["status"], "заявка подтверждена");
+    Check.Same(owner, Convert.ToInt64(approved["processed_by"]), "кто подтвердил");
+    Check.Same("frozen", Row(c, subId)["status"], "абонемент на паузе");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM subscription_freezes WHERE id=@id AND planned_days=4",
+        ("@id", freezeId)), "пауза создана по заявке");
+}
+
+static void HomeworkCommentsAndReminders()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Задание");
+    var parent = AddUser(c, "parent", "Родитель Задание");
+    c.Insert("parent_links", new Dictionary<string, object?>
+    {
+        ["parent_id"] = parent, ["student_id"] = student, ["relation"] = "мама"
+    });
+    var group = AddGroup(c, "Группа Задание");
+    Enroll(c, student, group);
+    var tomorrow = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
+    var future = c.Insert("homework", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["title"] = "Выучить связку", ["description"] = "", ["due_on"] = tomorrow,
+        ["created_by"] = owner, ["created_at"] = Db.Now()
+    });
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Срок задания завтра'",
+        ("@u", student)), "ученик получает напоминание о сроке завтра");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Срок задания завтра'",
+        ("@u", parent)), "родитель получает напоминание о сроке завтра");
+
+    HomeworkApi.SaveDone(c, future, student, true, "Сделал, но не понял шаг", student);
+    var saved = c.Row("SELECT * FROM homework_done WHERE homework_id=@h AND student_id=@s",
+        ("@h", future), ("@s", student))!;
+    Check.Same("Сделал, но не понял шаг", saved["comment"], "комментарий ученика сохранён");
+    Check.Same(1L, saved["done"], "отметка сделано");
+    HomeworkApi.SaveDone(c, future, student, true, null, parent);
+    Check.Same("Сделал, но не понял шаг",
+        c.Scalar("SELECT comment FROM homework_done WHERE homework_id=@h AND student_id=@s",
+            ("@h", future), ("@s", student)),
+        "без нового комментария прежний сохраняется");
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Срок задания завтра'",
+        ("@u", student)), "выполненное задание не напоминает повторно");
+
+    c.Insert("homework", new Dictionary<string, object?>
+    {
+        ["group_id"] = group, ["title"] = "Просроченное", ["description"] = "",
+        ["due_on"] = DateTime.Today.AddDays(-2).ToString("yyyy-MM-dd"),
+        ["created_by"] = owner, ["created_at"] = Db.Now()
+    });
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance).Run();
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Задание просрочено' AND body LIKE '%Просроченное%'",
+        ("@u", student)), "просроченное задание напоминает ученику один раз");
+    Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE user_id=@u AND title='Задание просрочено' AND body LIKE '%Просроченное%'",
+        ("@u", parent)), "просроченное задание напоминает родителю один раз");
+}
+
+static void MediaLimitsAndRights()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var ownerId = Owner(c);
+    if (ownerId == 0) ownerId = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Медиа");
+    var uploader = AddUser(c, "trainer", "Тренер Загрузчик");
+    var otherTrainer = AddUser(c, "trainer", "Тренер Другой");
+    var admin = AddUser(c, "admin", "Администратор Медиа");
+    c.Exec("INSERT INTO settings(key,value) VALUES('media_max_files','2') ON CONFLICT(key) DO UPDATE SET value='2'");
+    c.Exec("INSERT INTO settings(key,value) VALUES('media_max_mb','1') ON CONFLICT(key) DO UPDATE SET value='1'");
+
+    Check.Same("", StudentMediaApi.LimitError(c, student, 1024), "первый файл в пределах лимита");
+    c.Insert("student_media", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["kind"] = "photo", ["title"] = "1", ["file_name"] = "a.jpg",
+        ["size"] = 600 * 1024, ["uploaded_by"] = uploader, ["created_at"] = Db.Now()
+    });
+    Check.Same("", StudentMediaApi.LimitError(c, student, 300 * 1024), "второй файл в пределах лимита");
+    Check.True(StudentMediaApi.LimitError(c, student, 500 * 1024).Contains("1 МБ"), "превышение объёма отклоняется");
+    c.Insert("student_media", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["kind"] = "photo", ["title"] = "2", ["file_name"] = "b.jpg",
+        ["size"] = 100 * 1024, ["uploaded_by"] = uploader, ["created_at"] = Db.Now()
+    });
+    Check.True(StudentMediaApi.LimitError(c, student, 1024).Contains("Лимит: 2"), "лимит числа файлов отклоняется");
+    c.Exec("UPDATE settings SET value='0' WHERE key='media_max_files'");
+    Check.Same("", StudentMediaApi.LimitError(c, student, 1024), "0 снимает лимит числа файлов");
+    c.Exec("UPDATE settings SET value='0' WHERE key='media_max_mb'");
+    Check.Same("", StudentMediaApi.LimitError(c, student, 100L * 1024 * 1024), "0 снимает лимит объёма");
+
+    var owner = new CurrentUser(ownerId, "owner", "Владелец", "owner", "", "");
+    var adminUser = new CurrentUser(admin, "admin", "Администратор", "admin", "", "");
+    var author = new CurrentUser(uploader, "trainer", "Тренер", "trainer", "", "");
+    var stranger = new CurrentUser(otherTrainer, "trainer", "Другой", "trainer", "", "");
+    Check.True(StudentMediaApi.CanDelete(author, uploader), "автор загрузки может удалить файл");
+    Check.True(!StudentMediaApi.CanDelete(stranger, uploader), "другой преподаватель не может удалить чужой файл");
+    Check.True(StudentMediaApi.CanDelete(owner, uploader), "владелец может удалить любой файл");
+    Check.True(StudentMediaApi.CanDelete(adminUser, uploader), "администратор может удалить файл");
+    Check.True(!StudentMediaApi.CanDelete(author, null), "без автора загрузки преподаватель не удаляет");
+}
+
+static void BackupMediaArchiveRestore()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Фото Копии");
+    var mediaDir = BackupStore.MediaDirectoryFor(t.Db.FilePath);
+    Directory.CreateDirectory(mediaDir);
+    var photo = Path.Combine(mediaDir, "photo1.jpg");
+    var bytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4 };
+    File.WriteAllBytes(photo, bytes);
+    c.Insert("student_media", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["kind"] = "photo", ["title"] = "Копия", ["file_name"] = "photo1.jpg",
+        ["original_name"] = "photo1.jpg", ["mime"] = "image/jpeg", ["size"] = bytes.Length,
+        ["uploaded_by"] = owner, ["created_at"] = Db.Now()
+    });
+
+    Check.True(BackupStore.Create(t.Db, NullLogger.Instance), "копия с фото создана");
+    var status = BackupStore.ReadStatus(t.Db);
+    var backupPath = Path.Combine(BackupStore.DirectoryFor(t.Db), status.LastFileName);
+    var archive = BackupStore.MediaZipPathFor(backupPath);
+    Check.True(File.Exists(archive), "архив фото и видео создан рядом с копией");
+
+    File.Delete(photo);
+    c.Exec("DELETE FROM student_media WHERE student_id=@s", ("@s", student));
+    c.Dispose();
+    SqliteConnection.ClearAllPools();
+
+    var request = RestoreStore.Request(t.Db, status.LastFileName, "owner", NullLogger.Instance);
+    Check.True(request.error.Length == 0, "заявка на восстановление создана: " + request.error);
+    var applied = RestoreStore.ApplyPending(t.Dir, NullLogger.Instance);
+    Check.True(applied is { Ok: true }, "копия применена");
+    Check.True(File.Exists(photo), "фото восстановлено из архива копии");
+    Check.True(File.ReadAllBytes(photo).SequenceEqual(bytes), "содержимое фото совпадает");
+    using (var c2 = t.Db.Open())
+        Check.Same(1L, c2.Long("SELECT COUNT(*) FROM student_media WHERE student_id=@s", ("@s", student)),
+            "запись о фото восстановлена");
+    Check.True(File.Exists(BackupStore.MediaZipPathFor(Path.Combine(BackupStore.DirectoryFor(t.Db), request.safetyFile))),
+        "создана защитная копия текущего архива");
+}
+
+static void OwnerMonthlyReport()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    if (owner == 0) owner = AddUser(c, "owner", "Владелец");
+    var student = AddStudent(c, "Ученик Отчёт");
+    var other = AddStudent(c, "Ученик Должник Отчёт");
+    var today = DateTime.Today;
+    var monthStart = new DateTime(today.Year, today.Month, 1);
+    var day = today.ToString("yyyy-MM-dd");
+    c.Insert("payments", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["amount"] = 3000d, ["method"] = "cash", ["paid_on"] = day,
+        ["purpose"] = "Абонемент", ["comment"] = "", ["received_by"] = owner, ["created_at"] = Db.Now()
+    });
+    c.Insert("expenses", new Dictionary<string, object?>
+    {
+        ["spent_on"] = day, ["category"] = "rent", ["title"] = "Аренда", ["amount"] = 1000d,
+        ["comment"] = "", ["created_at"] = Db.Now()
+    });
+    var tariff = AddTariff(c, "8 занятий · отчёт", 4400, 8, 30);
+    AddSubscription(c, other, tariff, null, today, today.AddDays(30), 4400, 0, "active");
+    c.Exec("UPDATE tariffs SET freeze_days=14 WHERE id=@id", ("@id", tariff));
+    var subId = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", other));
+    c.Insert("subscription_freezes", new Dictionary<string, object?>
+    {
+        ["subscription_id"] = subId, ["starts_on"] = monthStart.ToString("yyyy-MM-dd"),
+        ["ends_on"] = monthStart.AddDays(1).ToString("yyyy-MM-dd"), ["days"] = 4, ["planned_days"] = 5,
+        ["reason"] = "Отпуск", ["created_by"] = owner, ["created_at"] = Db.Now()
+    });
+    c.Insert("payments", new Dictionary<string, object?>
+    {
+        ["student_id"] = other, ["subscription_id"] = subId, ["amount"] = 1500d, ["method"] = "cash",
+        ["paid_on"] = day, ["purpose"] = "Абонемент", ["comment"] = "", ["received_by"] = owner,
+        ["created_at"] = Db.Now()
+    });
+    var group = AddGroup(c, "Группа Отчёт");
+    c.Exec("UPDATE groups SET capacity=4 WHERE id=@g", ("@g", group));
+    Enroll(c, student, group);
+    Enroll(c, other, group);
+
+    var report = DashboardApi.OwnerReport(c, monthStart);
+    Check.Near(4500, Convert.ToDouble(report["income"]), "доход за месяц");
+    Check.Near(1000, Convert.ToDouble(report["expenses"]), "расходы за месяц");
+    Check.Near(3500, Convert.ToDouble(report["profit"]), "прибыль за месяц");
+    Check.Near(4400, Convert.ToDouble(report["debt_total"]), "долг по абонементам");
+    Check.Same(1, Convert.ToInt32(report["debtors_count"]), "один должник");
+    Check.Same(4, Convert.ToInt32(report["freeze_days"]), "дни заморозки за месяц");
+    Check.Same(1, Convert.ToInt32(report["freeze_count"]), "одна заморозка");
+    Check.Same(1L, Convert.ToInt64(report["active_subscriptions"]), "один активный абонемент");
+    Check.Same(0L, Convert.ToInt64(report["frozen_subscriptions"]), "замороженных нет");
+    Check.Same(1L, Convert.ToInt64(report["sold_subscriptions"]), "за месяц продан один абонемент");
+    var tariffRevenue = (List<Dictionary<string, object?>>)report["revenue_by_tariff"]!;
+    var tariffRow = tariffRevenue.FirstOrDefault(r => Convert.ToString(r["tariff_name"]) == "8 занятий · отчёт");
+    Check.True(tariffRow is not null, "выручка по тарифу есть");
+    Check.Near(1500, Convert.ToDouble(tariffRow!["revenue"]), "выручка по тарифу за месяц");
+    var groups = (List<Dictionary<string, object?>>)report["groups"]!;
+    var row = groups.First(g => Convert.ToInt64(g["id"]) == group);
+    Check.Same(2L, Convert.ToInt64(row["students"]), "учеников в группе");
+    Check.Same(50, Convert.ToInt32(row["fill_percent"]), "заполняемость 50%");
+    Check.Same(2L, Convert.ToInt64(row["free_seats"]), "свободных мест 2");
+    var next = DashboardApi.OwnerReport(c, monthStart.AddMonths(1));
+    Check.Near(0, Convert.ToDouble(next["income"]), "в другом месяце доход нулевой");
+    Check.Same(0, Convert.ToInt32(next["freeze_days"]), "в другом месяце заморозок нет");
+}
 
 static void ReleaseVersionOrdering()
 {

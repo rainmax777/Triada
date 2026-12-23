@@ -168,6 +168,79 @@ public static class Freezes
         return (days, Iso(endsOn));
     }
 
+    /// <summary>Создаёт заявку на заморозку из кабинета. Вторую заявку по абонементу не принимает.</summary>
+    public static long CreateRequest(SqliteConnection c, long subscriptionId, long studentId, long actorId,
+        int days, string reason)
+    {
+        Check(c, subscriptionId, days);
+        if (c.Long("SELECT COUNT(*) FROM freeze_requests WHERE subscription_id=@id AND status='new'",
+                ("@id", subscriptionId)) > 0)
+            throw new ApiException("Заявка на заморозку уже отправлена и ждёт подтверждения администратора");
+        return c.Insert("freeze_requests", new Dictionary<string, object?>
+        {
+            ["subscription_id"] = subscriptionId,
+            ["student_id"] = studentId,
+            ["created_by"] = actorId,
+            ["days"] = days,
+            ["reason"] = reason,
+            ["status"] = "new",
+            ["created_at"] = Db.Now()
+        });
+    }
+
+    /// <summary>Ученик или родитель отменяет свою заявку, пока она ждёт решения.</summary>
+    public static long CancelRequest(SqliteConnection c, long requestId, long studentId, long actorId)
+    {
+        var req = c.Row("SELECT * FROM freeze_requests WHERE id=@id", ("@id", requestId))
+                  ?? throw new ApiException("Заявка не найдена", 404);
+        if (Convert.ToInt64(req["student_id"]) != studentId)
+            throw new ApiException("Нет доступа к этой заявке", 403);
+        if ((string?)req["status"] != "new")
+            throw new ApiException("Заявка уже обработана");
+        c.Exec("""
+            UPDATE freeze_requests
+            SET status='cancelled', processed_by=@u, processed_at=@at, comment=@c
+            WHERE id=@id
+            """, ("@u", actorId), ("@at", Db.Now()), ("@c", "Отменена учеником"), ("@id", requestId));
+        var subscriptionId = Convert.ToInt64(req["subscription_id"]);
+        Audit.Write(c, actorId, "subscription_freeze_cancel", "subscription", subscriptionId,
+            $"заявка #{requestId} отменена");
+        return subscriptionId;
+    }
+
+    /// <summary>Администратор подтверждает заявку: пауза начинается в той же транзакции.</summary>
+    public static long ApproveRequest(SqliteConnection c, Dictionary<string, object?> req, long actorId)
+    {
+        var id = Convert.ToInt64(req["id"]);
+        if ((string?)req["status"] != "new") throw new ApiException("Заявка уже обработана");
+        long freezeId;
+        using (var tx = c.BeginTransaction())
+        {
+            freezeId = Start(c, Convert.ToInt64(req["subscription_id"]), Convert.ToInt32(req["days"]),
+                (string?)req["reason"] ?? "", actorId);
+            c.Exec("""
+                UPDATE freeze_requests
+                SET status='confirmed', processed_by=@u, processed_at=@at
+                WHERE id=@id
+                """, ("@u", actorId), ("@at", Db.Now()), ("@id", id));
+            tx.Commit();
+        }
+        return freezeId;
+    }
+
+    /// <summary>Администратор отклоняет заявку; причина отказа сохраняется для ученика и истории.</summary>
+    public static long RejectRequest(SqliteConnection c, Dictionary<string, object?> req, long actorId, string comment)
+    {
+        var id = Convert.ToInt64(req["id"]);
+        if ((string?)req["status"] != "new") throw new ApiException("Заявка уже обработана");
+        c.Exec("""
+            UPDATE freeze_requests
+            SET status='rejected', comment=@c, processed_by=@u, processed_at=@at
+            WHERE id=@id
+            """, ("@c", comment), ("@u", actorId), ("@at", Db.Now()), ("@id", id));
+        return Convert.ToInt64(req["student_id"]);
+    }
+
     /// <summary>История заморозок абонемента: новые сверху.</summary>
     public static List<Dictionary<string, object?>> History(SqliteConnection c, long subscriptionId)
         => c.Rows("""

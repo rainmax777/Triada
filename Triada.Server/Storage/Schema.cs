@@ -671,6 +671,13 @@ CREATE INDEX IF NOT EXISTS ix_student_media_student ON student_media(student_id)
                    WHERE e.student_id=subscriptions.student_id AND e.active=1) = 1
             """);
 
+        // счёт, созданный вместе с абонементом, повторял долг абонемента: закрываем старые неоплаченные счета
+        c.Exec("""
+            UPDATE invoices SET status='cancelled'
+            WHERE status='open' AND subscription_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id=invoices.id)
+            """);
+
         // подтверждения посещений храним за последний месяц и на будущее
         c.Exec("""
             DELETE FROM lesson_rsvp

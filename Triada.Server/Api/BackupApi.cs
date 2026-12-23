@@ -39,11 +39,17 @@ public static class BackupApi
                     ok = restore.Ok,
                     error = restore.Error
                 } : null,
-                items = BackupStore.List(db).Select(f => new
+                items = BackupStore.List(db).Select(f =>
                 {
-                    name = f.FileName,
-                    size_bytes = f.SizeBytes,
-                    created_at = f.CreatedAt
+                    var mediaPath = BackupStore.MediaZipPathFor(Path.Combine(BackupStore.DirectoryFor(db), f.FileName));
+                    return new
+                    {
+                        name = f.FileName,
+                        size_bytes = f.SizeBytes,
+                        created_at = f.CreatedAt,
+                        has_media = File.Exists(mediaPath),
+                        media_size_bytes = File.Exists(mediaPath) ? new FileInfo(mediaPath).Length : 0
+                    };
                 })
             });
         });
@@ -106,6 +112,18 @@ public static class BackupApi
             var path = BackupStore.Find(db, name);
             if (path is null) return Api.Fail("Копия не найдена", 404);
             return Results.File(path, "application/octet-stream", name);
+        });
+
+        // Скачивание фото и видео, сохранённых вместе с этой копией базы.
+        app.MapGet("/api/admin/backups/download-media", (HttpContext ctx, Db db) =>
+        {
+            ctx.RequireExport("owner");
+            var name = ctx.Request.Query["name"].ToString();
+            var path = BackupStore.Find(db, name);
+            if (path is null) return Api.Fail("Копия не найдена", 404);
+            var media = BackupStore.MediaZipPathFor(path);
+            if (!File.Exists(media)) return Api.Fail("В этой копии нет фото и видео", 404);
+            return Results.File(media, "application/zip", Path.GetFileName(media));
         });
 
         app.MapPost("/api/admin/backups/upload", async (HttpContext ctx, Db db,

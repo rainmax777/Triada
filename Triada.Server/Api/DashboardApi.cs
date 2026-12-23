@@ -1,3 +1,4 @@
+using System.Globalization;
 using Triada.Data;
 
 namespace Triada.Api;
@@ -6,6 +7,21 @@ public static class DashboardApi
 {
     public static void Map(WebApplication app)
     {
+        // Простой отчёт владельца за месяц: доход, долги, заморозки, заполняемость групп.
+        app.MapGet("/api/admin/report", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner");
+            var raw = ctx.Request.Query["month"].ToString();
+            var month = DateTime.TryParseExact(raw, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+                ? new DateTime(parsed.Year, parsed.Month, 1)
+                : new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+            using var c = db.Open();
+            var report = OwnerReport(c, month);
+            foreach (var key in new[] { "income", "expenses", "profit", "debt_total" })
+                report[key] = Api.Money(user, Convert.ToDouble(report[key]));
+            return Api.Ok(report);
+        });
+
         app.MapGet("/api/announcements", (HttpContext ctx, Db db) =>
         {
             var user = ctx.Require();
@@ -225,6 +241,104 @@ public static class DashboardApi
         });
     }
 
+    /// <summary>Простой отчёт владельца за месяц: деньги, долги, заморозки, заполняемость групп.</summary>
+    public static Dictionary<string, object?> OwnerReport(Microsoft.Data.Sqlite.SqliteConnection c, DateTime monthStart)
+    {
+        var from = monthStart.ToString("yyyy-MM-dd");
+        var to = monthStart.AddMonths(1).AddDays(-1).ToString("yyyy-MM-dd");
+        var monthKey = monthStart.ToString("yyyy-MM");
+        var income = c.Num("SELECT COALESCE(SUM(amount),0) FROM payments WHERE paid_on BETWEEN @f AND @t",
+            ("@f", from), ("@t", to));
+        var expenses = c.Num("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE spent_on BETWEEN @f AND @t",
+            ("@f", from), ("@t", to));
+        var debtors = Debtors(c);
+        var debtTotal = debtors.Sum(d => Convert.ToDouble(d["total_debt"]));
+
+        // дни заморозок, начатых в месяце: завершённые — зачтённые дни, текущая — уже прошедшие в пределах плана
+        var freezeDays = 0;
+        var freezeCount = 0;
+        var today = DateTime.Today;
+        foreach (var f in c.Rows("""
+            SELECT starts_on, ends_on, days, planned_days FROM subscription_freezes
+            WHERE substr(starts_on,1,7)=@m
+            """, ("@m", monthKey)))
+        {
+            freezeCount++;
+            var starts = Freezes.ParseDate((string?)f["starts_on"]);
+            var planned = Convert.ToInt32(f["planned_days"]);
+            int days;
+            if (string.IsNullOrEmpty((string?)f["ends_on"]))
+            {
+                var elapsed = Math.Max(0, (today.Date - starts.Date).Days);
+                days = planned > 0 ? Math.Min(elapsed, planned) : elapsed;
+            }
+            else days = Convert.ToInt32(f["days"]);
+            freezeDays += Math.Max(0, days);
+        }
+
+        var activeSubscriptions = c.Long("SELECT COUNT(*) FROM subscriptions WHERE status='active'");
+        var frozenSubscriptions = c.Long("SELECT COUNT(*) FROM subscriptions WHERE status='frozen'");
+        var soldSubscriptions = c.Long("""
+            SELECT COUNT(*) FROM subscriptions
+            WHERE status<>'cancelled'
+              AND ((purchased_on BETWEEN @f AND @t) OR (purchased_on='' AND starts_on BETWEEN @f AND @t))
+            """, ("@f", from), ("@t", to));
+        var revenueByTariff = c.Rows("""
+            SELECT COALESCE(t.name, 'Без тарифа') AS tariff_name,
+                   COALESCE(SUM(p.amount),0) AS revenue
+            FROM payments p
+            LEFT JOIN subscriptions s ON s.id = COALESCE(p.subscription_id,
+                (SELECT i.subscription_id FROM invoices i WHERE i.id=p.invoice_id))
+            LEFT JOIN tariffs t ON t.id=s.tariff_id
+            WHERE p.paid_on BETWEEN @f AND @t AND s.id IS NOT NULL
+            GROUP BY COALESCE(t.id, 0), COALESCE(t.name, 'Без тарифа')
+            ORDER BY revenue DESC, tariff_name COLLATE ru
+            """, ("@f", from), ("@t", to));
+        foreach (var r in revenueByTariff)
+            r["revenue"] = Math.Round(Convert.ToDouble(r["revenue"]), 2);
+
+        var groups = c.Rows("""
+            SELECT g.id, g.name, g.capacity,
+                   d.name AS direction_name, l.name AS location_name,
+                   (SELECT COUNT(*) FROM enrollments e WHERE e.group_id=g.id AND e.active=1) AS students
+            FROM groups g
+            LEFT JOIN directions d ON d.id=g.direction_id
+            LEFT JOIN locations l ON l.id=g.location_id
+            WHERE g.active=1
+            ORDER BY g.name COLLATE ru
+            """);
+        var totalStudents = 0L;
+        var totalCapacity = 0L;
+        foreach (var g in groups)
+        {
+            var students = Convert.ToInt64(g["students"]);
+            var capacity = Convert.ToInt64(g["capacity"]);
+            totalStudents += students;
+            totalCapacity += capacity;
+            g["fill_percent"] = capacity > 0 ? (int)Math.Round(students * 100d / capacity) : 0;
+            g["free_seats"] = Math.Max(0, capacity - students);
+        }
+        return new Dictionary<string, object?>
+        {
+            ["month"] = monthKey,
+            ["income"] = Math.Round(income, 2),
+            ["expenses"] = Math.Round(expenses, 2),
+            ["profit"] = Math.Round(income - expenses, 2),
+            ["debt_total"] = Math.Round(debtTotal, 2),
+            ["debtors_count"] = debtors.Count,
+            ["freeze_days"] = freezeDays,
+            ["freeze_count"] = freezeCount,
+            ["active_subscriptions"] = activeSubscriptions,
+            ["frozen_subscriptions"] = frozenSubscriptions,
+            ["sold_subscriptions"] = soldSubscriptions,
+            ["revenue_by_tariff"] = revenueByTariff,
+            ["groups"] = groups,
+            ["students_total"] = totalStudents,
+            ["capacity_total"] = totalCapacity,
+            ["fill_percent"] = totalCapacity > 0 ? (int)Math.Round(totalStudents * 100d / totalCapacity) : 0
+        };
+    }
+
     public static Dictionary<string, object?> StudentSummary(Microsoft.Data.Sqlite.SqliteConnection c, long studentId)
     {
         var u = c.Row("SELECT id, full_name, phone, email FROM users WHERE id=@id", ("@id", studentId));
@@ -250,7 +364,7 @@ public static class DashboardApi
             """, ("@s", studentId));
 
         var subDebt = c.Num("SELECT COALESCE(SUM(MAX(price-amount_paid,0)),0) FROM subscriptions WHERE student_id=@s AND status IN ('active','frozen','finished')", ("@s", studentId));
-        var invDebt = c.Num("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE student_id=@s AND status='open'", ("@s", studentId));
+        var invDebt = c.Num("SELECT COALESCE(SUM(amount),0) FROM invoices WHERE student_id=@s AND status='open' AND subscription_id IS NULL", ("@s", studentId));
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).ToString("yyyy-MM-dd");
         var attended = c.Long("""
             SELECT COUNT(*) FROM attendance a JOIN lessons l ON l.id=a.lesson_id
@@ -314,7 +428,7 @@ public static class DashboardApi
             SELECT u.id, u.full_name, u.phone,
               (SELECT COALESCE(SUM(MAX(s.price - s.amount_paid, 0)),0) FROM subscriptions s
                  WHERE s.student_id=u.id AND s.status IN ('active','frozen','finished')) AS sub_debt,
-              (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.student_id=u.id AND i.status='open') AS inv_debt,
+              (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.student_id=u.id AND i.status='open' AND i.subscription_id IS NULL) AS inv_debt,
               (SELECT COUNT(*) FROM attendance a JOIN lessons l ON l.id=a.lesson_id
                  WHERE a.student_id=u.id AND a.subscription_id IS NULL
                    AND a.status IN ('present','late') AND l.status<>'cancelled') AS unpaid_lessons,

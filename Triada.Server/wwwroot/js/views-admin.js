@@ -997,6 +997,12 @@ export function openPaymentForm({ studentId = null, amount = null, subscriptionI
 /* ================= абонементы ================= */
 export async function SubscriptionsPage(root) {
   let statusFilter = '';
+  let search = '';
+  let sort = 'default';
+  let allRows = [];
+  let page = 1;
+  let total = 0;
+  const pageSize = 100;
   root.innerHTML = head('Абонементы', 'Проданные абонементы, остатки занятий и долги',
     `${exportLink('students')}${btn('+ Оформить абонемент', 'add', 'btn-primary')}`)
     + `<div class="chips" id="sub-filters" style="margin-bottom:14px">
@@ -1005,13 +1011,26 @@ export async function SubscriptionsPage(root) {
         <button class="chip" data-status="frozen" type="button">Замороженные</button>
         <button class="chip" data-status="finished" type="button">Завершённые</button>
       </div>
-      <div id="sub-box"><div class="empty">Загрузка…</div></div>`;
+      <div class="row-actions" style="margin-bottom:14px;align-items:center;gap:10px;flex-wrap:wrap">
+        <input class="input" id="sub-search" type="search" autocomplete="off" placeholder="Поиск по ученику: имя или телефон" style="max-width:320px">
+        <select class="input" id="sub-sort" style="max-width:270px">
+          <option value="default">Сортировка: как в списке</option>
+          <option value="student_asc">Ученик: А–Я</option>
+          <option value="student_desc">Ученик: Я–А</option>
+          <option value="ends_asc">Окончание: раньше</option>
+          <option value="ends_desc">Окончание: позже</option>
+          <option value="debt_desc">Долг: больше</option>
+          <option value="price_desc">Цена: больше</option>
+          <option value="status">Статус</option>
+        </select>
+      </div>
+      <div id="sub-box"><div class="empty">Загрузка…</div></div>
+      <div id="sub-pager" class="row-actions" style="margin-top:12px;align-items:center;justify-content:space-between"></div>`;
 
-  const load = async () => {
+  const render = () => {
     const box = root.querySelector('#sub-box');
-    try {
-      const rows = await api.get(`/api/admin/subscriptions${statusFilter ? '?status=' + statusFilter : ''}`);
-      box.innerHTML = table([
+    const rows = allRows;
+    box.innerHTML = table([
         { label: 'Ученик' }, { label: 'Абонемент' }, { label: 'Период' }, { label: 'Занятий', num: true }, { label: 'Цена', num: true }, { label: 'Оплачено', num: true }, { label: 'Долг', num: true }, { label: 'Статус' }, { label: '', num: true }
       ], rows, (s) => {
         const left = Number(s.lessons_total) === 0 ? '∞' : `${s.lessons_left}/${s.lessons_total}`;
@@ -1037,9 +1056,47 @@ export async function SubscriptionsPage(root) {
             <button class="btn btn-sm btn-danger" data-del="${s.id}" type="button">Удалить</button>
           </div></td>
         </tr>`;
-      }, 'Абонементов нет');
-      bindRows(rows, box);
-    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+      }, search.trim() ? 'Ученик не найден' : 'Абонементов нет');
+    bindRows(rows, box);
+    renderPager();
+  };
+
+  function renderPager() {
+    const pager = root.querySelector('#sub-pager');
+    if (!pager) return;
+    if (total <= pageSize) { pager.innerHTML = total > 0 ? `<div class="small muted">Всего: ${total}</div>` : ''; return; }
+    const from = (page - 1) * pageSize + 1;
+    const to = Math.min(page * pageSize, total);
+    pager.innerHTML = `<div class="small muted">Показаны ${from}–${to} из ${total}</div>
+      <div class="row-actions">
+        <button class="btn btn-sm" data-page="prev" type="button" ${page <= 1 ? 'disabled' : ''}>Назад</button>
+        <button class="btn btn-sm" data-page="next" type="button" ${page * pageSize >= total ? 'disabled' : ''}>Вперёд</button>
+      </div>`;
+    pager.querySelector('[data-page="prev"]').onclick = () => { if (page > 1) { page -= 1; load(); } };
+    pager.querySelector('[data-page="next"]').onclick = () => { if (page * pageSize < total) { page += 1; load(); } };
+  }
+
+  let loadSeq = 0;
+  let searchTimer = null;
+  const load = async () => {
+    const box = root.querySelector('#sub-box');
+    const seq = ++loadSeq;
+    box.innerHTML = '<div class="empty">Загрузка…</div>';
+    const params = new URLSearchParams();
+    if (statusFilter) params.set('status', statusFilter);
+    if (search.trim()) params.set('q', search.trim());
+    if (sort && sort !== 'default') params.set('sort', sort);
+    params.set('page', page);
+    params.set('pageSize', pageSize);
+    const query = params.toString();
+    try {
+      const data = await api.get(`/api/admin/subscriptions?${query}`);
+      if (seq !== loadSeq) return;
+      allRows = data.items || [];
+      total = Number(data.total) || 0;
+      page = Number(data.page) || 1;
+      render();
+    } catch (e) { if (seq === loadSeq) box.innerHTML = `${errorNotice(e)}`; }
   };
 
   function bindRows(rows, box) {
@@ -1049,12 +1106,12 @@ export async function SubscriptionsPage(root) {
       tr.tabIndex = 0;
       bindActivate(tr, () => {
         const row = rows.find((x) => Number(x.id) === Number(tr.dataset.id));
-        if (row) openSubscriptionForm(row, null, load);
+        if (row) openSubscriptionForm(row, load);
       });
     });
     box.querySelectorAll('[data-edit]').forEach((b) => {
       const row = rows.find((x) => Number(x.id) === Number(b.dataset.edit));
-      b.onclick = () => openSubscriptionForm(row, null, load);
+      b.onclick = () => openSubscriptionForm(row, load);
     });
     box.querySelectorAll('[data-pay]').forEach((b) => {
       b.onclick = () => openPaymentForm({
@@ -1089,14 +1146,24 @@ export async function SubscriptionsPage(root) {
       root.querySelectorAll('[data-status]').forEach((c) => c.classList.remove('active'));
       chip.classList.add('active');
       statusFilter = chip.dataset.status;
+      page = 1;
       load();
     };
   });
-  root.querySelector('[data-act="add"]').onclick = () => openSubscriptionForm(null, null, load);
+  const searchInput = root.querySelector('#sub-search');
+  if (searchInput) searchInput.oninput = () => {
+    search = searchInput.value || '';
+    page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(load, 250);
+  };
+  const sortSelect = root.querySelector('#sub-sort');
+  if (sortSelect) sortSelect.onchange = () => { sort = sortSelect.value; page = 1; load(); };
+  root.querySelector('[data-act="add"]').onclick = () => openSubscriptionForm(null, load);
   await load();
 }
 
-function openSubscriptionForm(row, _unused, onSaved) {
+function openSubscriptionForm(row, onSaved) {
   const isNew = !row;
   const currentDiscount = Number(row?.discount_percent) || 0;
   const selectedDiscount = row?.discount_type === 'individual' ? currentDiscount : 0;
@@ -1107,9 +1174,10 @@ function openSubscriptionForm(row, _unused, onSaved) {
     wide: true,
     content: `
       ${isNew ? field({ name: 'student_id', label: 'Ученик', type: 'select', required: true, options: [{ value: '', label: '— выберите —' }, ...studentOptions()] }) : ''}
+      ${isNew ? '<div id="sub-student-info"></div>' : ''}
       <div class="form-row">
         ${field({ name: 'tariff_id', label: 'Тариф', type: 'select', options: [{ value: '', label: 'Без тарифа' }, ...tariffOptions()], value: row?.tariff_id || '' })}
-        ${field({ name: 'group_id', label: 'Группа', type: 'select', options: [{ value: '', label: 'Без привязки' }, ...groupOptions()], value: row?.group_id || '' })}
+        ${field({ name: 'group_id', label: 'Группа', type: 'select', options: isNew ? [{ value: '', label: 'Без привязки' }] : [{ value: '', label: 'Без привязки' }, ...groupOptions()], value: row?.group_id || '' })}
       </div>
       <div class="form-row">
         ${field({ name: 'starts_on', label: 'Начало', type: 'date', value: row?.starts_on || todayISO() })}
@@ -1133,7 +1201,7 @@ function openSubscriptionForm(row, _unused, onSaved) {
               { value: 'active', label: 'Активен' }, { value: 'finished', label: 'Завершён' }, { value: 'cancelled', label: 'Отменён' }
             ] })}
       </div>
-      ${isNew ? '<label class="check"><input type="checkbox" name="create_invoice" checked> Создать счёт на неоплаченную сумму</label>' : ''}
+      ${isNew ? '<label class="check"><input type="checkbox" name="create_invoice"> Создать счёт на неоплаченную сумму</label>' : ''}
       ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2, value: row?.comment || '' })}
       ${!isNew ? '<div class="section-title" style="margin-top:16px">История заморозок</div><div id="freeze-history"><div class="small muted">Загрузка…</div></div>' : ''}`,
     footer: `${btn('Отмена', 'close')}${btn('Сохранить', 'save', 'btn-primary')}`
@@ -1162,11 +1230,21 @@ function openSubscriptionForm(row, _unused, onSaved) {
 
   const groupSel = r.querySelector('select[name="group_id"]');
   const tariffSel = r.querySelector('select[name="tariff_id"]');
-  const allTariffs = (state.meta?.tariffs || []).filter((t) => Number(t.active) === 1);
+  const studentSel = r.querySelector('select[name="student_id"]');
+  const infoBox = r.querySelector('#sub-student-info');
+  const metaTariffs = state.meta?.tariffs || [];
+  let allTariffs = metaTariffs.filter((t) => Number(t.active) === 1);
+  let studentGroups = isNew ? [] : (state.meta?.groups || []);
+
+  function rebuildGroupOptions() {
+    if (!isNew) return;
+    groupSel.innerHTML = '<option value="">Без привязки</option>' + studentGroups.map((g) =>
+      `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  }
 
   function groupTariffs(groupId) {
     if (!groupId) return allTariffs;
-    const group = (state.meta?.groups || []).find((g) => Number(g.id) === Number(groupId));
+    const group = studentGroups.find((g) => Number(g.id) === Number(groupId));
     const ids = String(group?.available_tariff_ids || '').split(',').filter(Boolean).map(Number);
     return ids.length ? allTariffs.filter((t) => ids.includes(Number(t.id))) : allTariffs;
   }
@@ -1175,21 +1253,49 @@ function openSubscriptionForm(row, _unused, onSaved) {
     const list = [...groupTariffs(groupSel.value)];
     const current = keep ?? tariffSel.value;
     if (current && !list.some((t) => String(t.id) === String(current))) {
-      const extra = (state.meta?.tariffs || []).find((t) => String(t.id) === String(current));
+      const extra = metaTariffs.find((t) => String(t.id) === String(current));
       if (extra) list.push(extra);
     }
     tariffSel.innerHTML = `<option value="">Без тарифа</option>` + list.map((t) =>
       `<option value="${t.id}"${String(t.id) === String(current) ? ' selected' : ''}>${esc(t.name)} · ${money(t.price)}</option>`).join('');
   }
-  refreshTariffOptions('');
+  refreshTariffOptions(row?.tariff_id || '');
   groupSel.onchange = () => refreshTariffOptions('');
 
+  async function loadStudentGroups() {
+    if (!isNew || !studentSel) return;
+    const studentId = studentSel.value;
+    studentGroups = [];
+    allTariffs = metaTariffs.filter((t) => Number(t.active) === 1);
+    let info = '';
+    if (studentId) {
+      try {
+        const data = await api.get(`/api/admin/subscriptions/form-data?studentId=${studentId}`);
+        if (studentSel.value !== studentId) return;
+        studentGroups = data.groups || [];
+        allTariffs = data.tariffs || [];
+        const subs = data.subscriptions || [];
+        if (!studentGroups.length) info += '<div class="notice bad" style="margin-bottom:12px">У ученика нет активных групп. Запишите его в группу или выберите «Без привязки».</div>';
+        if (subs.length) {
+          info += `<div class="notice" style="margin-bottom:12px">У ученика уже есть действующий абонемент: ${subs.map((s) => `${esc(s.tariff_name || 'Абонемент')}${s.group_name ? ' · ' + esc(s.group_name) : ''} · ${s.status === 'frozen' ? 'заморожен' : 'активен'} до ${esc(fmtDate(s.ends_on))}`).join('; ')}. На ту же группу и на те же даты второй абонемент не создаётся — укажите дату начала после окончания или выберите другое направление.</div>`;
+        }
+      } catch (e) {
+        if (studentSel.value !== studentId) return;
+        info += `<div class="notice bad" style="margin-bottom:12px">Не удалось загрузить данные ученика: ${esc(e.message)}</div>`;
+      }
+    }
+    if (infoBox) infoBox.innerHTML = info;
+    rebuildGroupOptions();
+    refreshTariffOptions('');
+  }
+  if (isNew && studentSel) studentSel.onchange = loadStudentGroups;
+
   tariffSel.onchange = () => {
-    const t = (state.meta.tariffs || []).find((x) => Number(x.id) === Number(tariffSel.value));
+    const t = metaTariffs.find((x) => Number(x.id) === Number(tariffSel.value));
     if (!t) return;
     baseInput.value = t.price;
     updatePreview();
-    if (!row) {
+    if (isNew) {
       r.querySelector('input[name="lessons_total"]').value = t.lessons_count;
       r.querySelector('input[name="lessons_left"]').value = t.lessons_count;
       const start = r.querySelector('input[name="starts_on"]').value || todayISO();
@@ -1338,7 +1444,9 @@ export async function RequestsPage(root) {
     </div>
     <div id="req-box"><div class="empty">Загрузка…</div></div>
     <div class="section-title" style="margin-top:24px">Заявки на заморозку</div>
-    <div id="freeze-box"><div class="empty">Загрузка…</div></div>`;
+    <div id="freeze-box"><div class="empty">Загрузка…</div></div>
+    <div class="section-title" style="margin-top:24px">История заявок на заморозку</div>
+    <div id="freeze-history"><div class="empty">Загрузка…</div></div>`;
 
   const load = async () => {
     const box = root.querySelector('#req-box');
@@ -1405,21 +1513,54 @@ export async function RequestsPage(root) {
             await api.post(`/api/admin/freeze-requests/${b.dataset.freezeOk}/confirm`);
             toast('Заморозка подтверждена', 'good');
             await loadFreezes();
+            await loadFreezeHistory();
           } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
         };
       });
       box.querySelectorAll('[data-freeze-no]').forEach((b) => {
-        b.onclick = async () => {
-          if (!(await confirmBox('Отклонить заявку на заморозку? Ученик увидит отказ.'))) return;
-          b.disabled = true;
-          try {
-            await api.post(`/api/admin/freeze-requests/${b.dataset.freezeNo}/reject`, { comment: 'Заморозка не согласована' });
-            toast('Заявка отклонена');
-            await loadFreezes();
-          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        b.onclick = () => {
+          const m = openModal({
+            title: 'Отклонить заявку на заморозку',
+            content: `${field({ name: 'comment', label: 'Причина отказа', type: 'textarea', rows: 3, value: 'Заморозка не согласована', required: true })}`,
+            footer: `${btn('Отмена', 'close')}${btn('Отклонить', 'save', 'btn-danger')}`
+          });
+          m.root.querySelector('[data-act="close"]').onclick = () => m.close();
+          m.root.querySelector('[data-act="save"]').onclick = async () => {
+            const comment = String(formValues(m.root).comment || '').trim();
+            if (comment.length < 3) return toast('Укажите причину отказа', 'bad');
+            const saveBtn = m.root.querySelector('[data-act="save"]');
+            saveBtn.disabled = true;
+            try {
+              await api.post(`/api/admin/freeze-requests/${b.dataset.freezeNo}/reject`, { comment });
+              toast('Заявка отклонена');
+              m.close();
+              await loadFreezes();
+              await loadFreezeHistory();
+            } catch (e) { toast(e.message, 'bad'); saveBtn.disabled = false; }
+          };
         };
       });
     } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+  };
+
+  const loadFreezeHistory = async () => {
+    const box = root.querySelector('#freeze-history');
+    if (!box) return;
+    try {
+      const rows = (await api.get('/api/admin/freeze-requests')).filter((r) => r.status !== 'new');
+      box.innerHTML = rows.length === 0 ? emptyState('История заявок на заморозку пуста') : `<div class="table-wrap"><table>
+        <thead><tr><th>Ученик</th><th>Срок</th><th>Статус</th><th>Кто решил</th><th>Причина и ответ</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr>
+          <td><b>${esc(r.student_name)}</b><div class="small muted">${esc(fmtDateTime(r.created_at))}</div></td>
+          <td class="nowrap">${Number(r.days)} дн.</td>
+          <td>${r.status === 'confirmed' ? '<span class="badge good">Подтверждена</span>'
+            : r.status === 'cancelled' ? '<span class="badge">Отменена учеником</span>'
+            : '<span class="badge bad">Отклонена</span>'}</td>
+          <td class="small">${esc(r.processed_by_name || '—')}${r.processed_at ? `<div class="small muted">${esc(fmtDateTime(r.processed_at))}</div>` : ''}</td>
+          <td class="small">${r.reason ? `Причина: ${esc(r.reason)}` : ''}${r.comment ? `<div class="muted">${esc(r.comment)}</div>` : ''}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+    } catch (e) { box.innerHTML = errorNotice(e); }
   };
 
   root.querySelectorAll('[data-f]').forEach((c) => {
@@ -1430,7 +1571,7 @@ export async function RequestsPage(root) {
       load();
     };
   });
-  await Promise.all([load(), loadFreezes()]);
+  await Promise.all([load(), loadFreezes(), loadFreezeHistory()]);
 }
 
 function openConfirmRequest(req, onSaved) {
@@ -1639,7 +1780,7 @@ export async function ExpensesPage(root) {
 /* ================= счета ================= */
 export async function InvoicesPage(root) {
   const load = async () => {
-    const rows = await api.get('/api/admin/res/invoices');
+    const rows = (await api.get('/api/admin/res/invoices')).filter((r) => !r.subscription_id);
     const open = rows.filter((r) => r.status === 'open');
     const openSum = sumOf(open, 'amount');
 
@@ -1920,6 +2061,11 @@ export async function SettingsPage(root) {
           <div class="form-hint" style="margin:-4px 0 12px">Проверка идёт каждые 10 минут; повторные уведомления за день не дублируются. Состояние всегда видно в разделе «Мониторинг».</div>
           <div class="section-title">Приватность (152-ФЗ)</div>
           ${field({ name: 'privacy_screenshot_days', label: 'Хранить скриншоты обращений, дней', type: 'number', min: 1, max: 3650, value: s.privacy_screenshot_days || 180, hint: 'Старые скриншоты удаляются автоматически; текст обращений и ответы остаются' })}
+          <div class="section-title">Фото и видео учеников</div>
+          <div class="form-row">
+            ${field({ name: 'media_max_files', label: 'Файлов на ученика', type: 'number', min: 0, value: s.media_max_files ?? 50, hint: '0 — без ограничения' })}
+            ${field({ name: 'media_max_mb', label: 'Объём на ученика, МБ', type: 'number', min: 0, value: s.media_max_mb ?? 500, hint: '0 — без ограничения' })}
+          </div>
           <span class="small muted">Выгрузка персональных данных и обезличивание — в карточке пользователя.</span>
           <label class="check"><input type="checkbox" name="absent_deducts_lesson" ${s.absent_deducts_lesson === '1' ? 'checked' : ''}> Списывать занятие за прогул без предупреждения</label>
           <div class="section-title">Подтверждение посещений</div>
@@ -1958,7 +2104,7 @@ export async function SettingsPage(root) {
             ${exportLink('attendance', {}, 'Экспорт посещений в CSV')}
           </div>
           <div class="section-title">Автоматические копии</div>
-          <p class="small muted">Ежедневные проверенные копии. Скачайте нужную версию или восстановите базу — текущая база перед этим сохранится автоматически.</p>
+          <p class="small muted">Ежедневные проверенные копии базы вместе с фото и видео. Скачайте нужную версию или восстановите базу — текущая база перед этим сохранится автоматически. При восстановлении фото и видео из копии заменят текущие файлы; если в копии архива нет, файлы не меняются.</p>
           <div id="backup-status"></div>
           <div style="margin:8px 0 12px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-sm" data-act="backup-now" type="button">Создать копию сейчас</button>
@@ -2076,12 +2222,69 @@ export async function SettingsPage(root) {
         alert_memory_percent: String(v.alert_memory_percent || 90),
         alert_cpu_percent: String(v.alert_cpu_percent || 90),
         backup_alert_hours: String(v.backup_alert_hours || 36),
-        privacy_screenshot_days: String(v.privacy_screenshot_days || 180)
+        privacy_screenshot_days: String(v.privacy_screenshot_days || 180),
+        media_max_files: String(v.media_max_files === '' || v.media_max_files == null ? 50 : v.media_max_files),
+        media_max_mb: String(v.media_max_mb === '' || v.media_max_mb == null ? 500 : v.media_max_mb)
       });
       toast('Настройки сохранены', 'good');
       await loadMeta();
     } catch (e) { toast(e.message, 'bad'); }
   };
+}
+
+/* ================= отчёт владельца ================= */
+export async function ReportPage(root) {
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  root.innerHTML = head('Отчёт за месяц', 'Доход, долги, заморозки, абонементы и заполняемость групп')
+    + `<div class="card tight" style="margin-bottom:14px;max-width:260px">
+         ${field({ name: 'month', label: 'Месяц', type: 'month', value: month })}
+       </div>
+       <div id="report-box"><div class="empty">Загрузка…</div></div>`;
+  const input = root.querySelector('input[name="month"]');
+  const load = async () => {
+    const box = root.querySelector('#report-box');
+    try {
+      const d = await api.get(`/api/admin/report?month=${encodeURIComponent(input.value || month)}`);
+      box.innerHTML = `
+        <div class="grid grid-4" style="margin-bottom:16px">
+          <div class="stat"><div class="label">Доход за месяц</div><div class="value">${money(d.income)}</div><div class="hint">Расходы: ${money(d.expenses)}</div></div>
+          <div class="stat ${Number(d.profit) >= 0 ? 'good' : 'bad'}"><div class="label">Прибыль</div><div class="value">${money(d.profit)}</div></div>
+          <div class="stat bad"><div class="label">Долги</div><div class="value">${money(d.debt_total)}</div><div class="hint">${Number(d.debtors_count)} ${plural(Number(d.debtors_count), ['должник', 'должника', 'должников'])}</div></div>
+          <div class="stat"><div class="label">Дни заморозок</div><div class="value">${Number(d.freeze_days) || 0}</div><div class="hint">${Number(d.freeze_count) || 0} ${plural(Number(d.freeze_count) || 0, ['заморозка', 'заморозки', 'заморозок'])} начато в месяце</div></div>
+        </div>
+        <div class="grid grid-3" style="margin-bottom:16px">
+          <div class="stat"><div class="label">Активные абонементы</div><div class="value">${Number(d.active_subscriptions) || 0}</div></div>
+          <div class="stat"><div class="label">Замороженные</div><div class="value">${Number(d.frozen_subscriptions) || 0}</div></div>
+          <div class="stat"><div class="label">Продано за месяц</div><div class="value">${Number(d.sold_subscriptions) || 0}</div></div>
+        </div>
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head"><h3>Выручка по тарифам</h3></div>
+          ${(d.revenue_by_tariff || []).length === 0 ? emptyState('За месяц оплат по абонементам нет') : `<div class="table-wrap"><table>
+            <thead><tr><th>Тариф</th><th class="num">Выручка</th></tr></thead>
+            <tbody>${d.revenue_by_tariff.map((r) => `<tr>
+              <td><b>${esc(r.tariff_name)}</b></td>
+              <td class="num strong">${money(r.revenue)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>`}
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Заполняемость групп</h3><span class="badge">${Number(d.students_total) || 0} из ${Number(d.capacity_total) || 0} мест · ${Number(d.fill_percent) || 0}%</span></div>
+          ${(d.groups || []).length === 0 ? emptyState('Активных групп нет') : `<div class="table-wrap"><table>
+            <thead><tr><th>Группа</th><th class="num">Ученики</th><th class="num">Мест</th><th class="num">Свободно</th><th>Заполнено</th></tr></thead>
+            <tbody>${d.groups.map((g) => `<tr>
+              <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.direction_name || '')}${g.location_name ? ' · ' + esc(g.location_name) : ''}</div></td>
+              <td class="num">${Number(g.students) || 0}</td>
+              <td class="num">${Number(g.capacity) || 0}</td>
+              <td class="num">${Number(g.free_seats) || 0}</td>
+              <td style="min-width:140px"><div class="progress"><i style="width:${Math.min(100, Math.max(0, Number(g.fill_percent) || 0))}%"></i></div><div class="small muted">${Number(g.fill_percent) || 0}%</div></td>
+            </tr>`).join('')}</tbody>
+          </table></div>`}
+        </div>`;
+    } catch (e) { box.innerHTML = errorNotice(e); }
+  };
+  input.addEventListener('change', load);
+  await load();
 }
 
 async function loadBackupList(root) {
@@ -2112,10 +2315,11 @@ async function loadBackupList(root) {
       <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
         <div style="min-width:0">
           <div class="mono small" style="overflow-wrap:anywhere">${esc(i.name)}</div>
-          <div class="small muted">${esc(fmtDateTime(i.created_at))} · ${formatSize(Number(i.size_bytes) || 0)}</div>
+          <div class="small muted">${esc(fmtDateTime(i.created_at))} · ${formatSize(Number(i.size_bytes) || 0)}${i.has_media ? ' · фото и видео ' + formatSize(Number(i.media_size_bytes) || 0) : ' · без фото и видео'}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
           <a class="btn btn-sm" href="/api/admin/backups/download?name=${encodeURIComponent(i.name)}" download>Скачать</a>
+          ${i.has_media ? `<a class="btn btn-sm" href="/api/admin/backups/download-media?name=${encodeURIComponent(i.name)}" download>Фото и видео</a>` : ''}
           <button class="btn btn-sm" data-backup="${esc(i.name)}" type="button">Восстановить</button>
         </div>
       </div>`).join('');
@@ -2123,8 +2327,10 @@ async function loadBackupList(root) {
     box.querySelectorAll('[data-backup]').forEach((b) => {
       b.onclick = async () => {
         const name = b.dataset.backup;
+        const item = items.find((x) => x.name === name);
+        const hasMedia = !!(item && item.has_media);
         if (!(await confirmBox(
-          `Восстановить базу из копии ${name}? Все данные, внесённые после неё, будут заменены. Текущая база сохранится автоматически, сервер перезапустится.`,
+          `Восстановить базу из копии ${name}? Все данные, внесённые после неё, будут заменены.${hasMedia ? ' Фото и видео из копии заменят текущие.' : ''} Текущая база сохранится автоматически, сервер перезапустится.`,
           { title: 'Восстановление базы', okText: 'Восстановить и перезапустить' }))) return;
         b.disabled = true;
         try {

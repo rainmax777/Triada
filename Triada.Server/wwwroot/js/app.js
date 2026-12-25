@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { state, loadMeta, isOwner, isAdmin, canManage, isDeveloper, can } from './store.js';
 import { esc, toast, openModal, field, formValues, avatar, roleLabel, fmtDateFull, todayISO, errorNotice, confirmBox } from './ui.js';
-import { UI_ICONS, UI_THEMES, normalizePrefs, applyUiPrefs, iconMarkup, brandLogo } from './ui-theme.js';
+import { UI_ICONS, UI_THEMES, UI_EXTRA_COLORS, normalizePrefs, applyUiPrefs, iconMarkup, brandLogo } from './ui-theme.js';
 
 // Короткая дата для шапки на телефоне: «сб, 12.12». День недели помогает не смотреть год.
 const DOW_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
@@ -918,6 +918,8 @@ function mountUiPrefs(box) {
           <input type="color" data-ui-color="accent" value="${prefs.accent}"></label>
         <label class="ui-color-field"><span>Цвет фона</span>
           <input type="color" data-ui-color="bg" value="${prefs.bg}"></label>
+        ${UI_EXTRA_COLORS.map((c) => `<label class="ui-color-field"><span>${esc(c.label)}</span>
+          <input type="color" data-ui-color="${c.id}" value="${prefs[c.id]}"></label>`).join('')}
       </div>
       <div class="form-hint" style="margin:4px 0 0">Вид сохраняется в вашем профиле и виден только вам.</div>`;
 
@@ -934,16 +936,21 @@ function mountUiPrefs(box) {
         const t = UI_THEMES.find((x) => x.id === btn.dataset.theme);
         if (!t) return;
         // в «свои цвета» переходим с цветами текущей темы
-        prefs = t.bg ? { ...prefs, theme: t.id, accent: t.accent, bg: t.bg } : { ...prefs, theme: 'custom' };
+        prefs = t.bg
+          ? { ...prefs, theme: t.id, accent: t.accent, bg: t.bg }
+          : { ...prefs, theme: 'custom' };
         render();
         commit();
         toast('Тема изменена', 'good');
       };
     });
     const applyCustom = () => {
-      const a = box.querySelector('[data-ui-color="accent"]')?.value;
-      const b = box.querySelector('[data-ui-color="bg"]')?.value;
-      prefs = { ...prefs, accent: a || prefs.accent, bg: b || prefs.bg };
+      const next = { ...prefs };
+      box.querySelectorAll('[data-ui-color]').forEach((inp) => {
+        const key = inp.dataset.uiColor;
+        if (key && inp.value) next[key] = inp.value;
+      });
+      prefs = next;
       commit(350);
     };
     box.querySelectorAll('[data-ui-color]').forEach((inp) => {

@@ -23,9 +23,21 @@ export const UI_THEMES = [
   { id: 'custom', label: 'Свои цвета' }
 ];
 
+/* Дополнительные цвета: статусы, значки и подсветки. */
+export const UI_EXTRA_COLORS = [
+  { id: 'gold', label: 'Золотой', value: '#ffc44b' },
+  { id: 'violet', label: 'Фиолетовый', value: '#c86bff' },
+  { id: 'sky', label: 'Голубой', value: '#4bd7ff' },
+  { id: 'good', label: 'Успех', value: '#46d18b' },
+  { id: 'bad', label: 'Ошибка', value: '#ff5d5d' },
+  { id: 'warn', label: 'Предупреждение', value: '#ffb020' }
+];
+export const UI_EXTRA_DEFAULTS = Object.fromEntries(UI_EXTRA_COLORS.map((c) => [c.id, c.value]));
+
 const ICON_IDS = UI_ICONS.map((x) => x.id);
 const THEME_IDS = UI_THEMES.map((x) => x.id);
 const HEX = /^#[0-9a-f]{6}$/i;
+const hexOr = (value, fallback) => (HEX.test(String(value || '')) ? String(value).toLowerCase() : fallback);
 const DEFAULT_ICON = 'emblem';
 const DEFAULT_THEME = 'mono';
 const defaultPreset = UI_THEMES.find((t) => t.id === DEFAULT_THEME);
@@ -40,15 +52,17 @@ export function normalizePrefs(raw) {
   if (!p || typeof p !== 'object') p = {};
   const icon = ICON_IDS.includes(p.icon) ? p.icon : DEFAULT_ICON;
   const theme = THEME_IDS.includes(p.theme) ? p.theme : DEFAULT_THEME;
-  const accent = HEX.test(String(p.accent || '')) ? String(p.accent).toLowerCase() : DEFAULT_ACCENT;
-  const bg = HEX.test(String(p.bg || '')) ? String(p.bg).toLowerCase() : DEFAULT_BG;
   const preset = UI_THEMES.find((t) => t.id === theme);
   const own = theme === 'custom' || !preset?.bg;
+  const extra = own
+    ? Object.fromEntries(UI_EXTRA_COLORS.map((c) => [c.id, hexOr(p[c.id], c.value)]))
+    : UI_EXTRA_DEFAULTS;
   return {
     icon,
     theme,
-    accent: own ? accent : preset.accent,
-    bg: own ? bg : preset.bg
+    accent: own ? hexOr(p.accent, DEFAULT_ACCENT) : preset.accent,
+    bg: own ? hexOr(p.bg, DEFAULT_BG) : preset.bg,
+    ...extra
   };
 }
 
@@ -63,16 +77,43 @@ const rgba = (rgb, a) => `rgba(${rgb.map((x) => Math.round(x)).join(', ')}, ${a}
 const lum = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 const isGray = (hex) => { const [r, g, b] = hexToRgb(hex); return r === g && g === b; };
 
-/* Все цвета интерфейса собираются из двух: фона и акцента. */
-export function buildPalette(bgHex, accentHex) {
+/* Все цвета интерфейса собираются из фона, акцента и дополнительных цветов. */
+export function buildPalette(bgHex, accentHex, extra = null) {
   const bg = hexToRgb(bgHex);
   const accent = hexToRgb(accentHex);
   const white = [255, 255, 255];
   const black = [0, 0, 0];
   const dark = lum(bg) < 0.5;
   const accentLum = lum(accent);
-  // чёрно-белая тема: все статусы и значки тоже без цвета
-  const mono = isGray(bgHex) && isGray(accentHex);
+  const lightText = (c, t) => toHex(dark ? mix(c, white, t) : mix(c, black, t));
+  // Цвет каждой группы: основной цвет и его оттенки (подложки, рамки, текст).
+  const extraVars = {};
+  const addExtra = (name, softs, texts) => {
+    const v = String(extra?.[name] || '');
+    const rgb = hexToRgb(HEX.test(v) ? v : UI_EXTRA_DEFAULTS[name]);
+    extraVars[`--${name}`] = toHex(rgb);
+    for (const [key, alpha] of Object.entries(softs)) extraVars[`--${key}`] = rgba(rgb, alpha);
+    for (const [key, t] of Object.entries(texts)) extraVars[`--${key}`] = lightText(rgb, t);
+  };
+  addExtra('gold', { 'gold-line': 0.07 }, {});
+  addExtra('violet', { 'violet-soft': 0.14, 'violet-soft-2': 0.16 }, { 'violet-text': 0.35 });
+  addExtra('sky', { 'info-soft': 0.12, 'info-soft-2': 0.18 }, { 'info-text': 0.38, 'info-text-2': 0.5 });
+  addExtra('good',
+    { 'good-soft': 0.12, 'good-soft-2': 0.22, 'good-border': 0.38, 'good-border-2': 0.35, 'good-bg': 0.07 },
+    { 'good-text': 0.38, 'good-text-2': 0.5 });
+  addExtra('bad',
+    { 'bad-soft': 0.12, 'bad-soft-2': 0.22, 'bad-border': 0.4, 'bad-border-2': 0.35, 'bad-bg': 0.07, 'bad-strong': 0.6 },
+    { 'bad-text': 0.38, 'bad-text-2': 0.48, 'bad-text-3': 0.58 });
+  addExtra('warn',
+    { 'warn-soft': 0.14, 'warn-soft-2': 0.22, 'warn-border': 0.3, 'warn-bg': 0.07, 'warn-bg-2': 0.08 },
+    { 'warn-text': 0.4, 'warn-text-2': 0.55, 'warn-text-3': 0.45 });
+  // чёрно-белая тема: все статусы и значки тоже без цвета.
+  // Свои цвета статусов, выбранные пользователем, не трогаем.
+  const ownExtra = UI_EXTRA_COLORS.some((c) => {
+    const v = String(extra?.[c.id] || '');
+    return HEX.test(v) && v.toLowerCase() !== c.value;
+  });
+  const mono = isGray(bgHex) && isGray(accentHex) && !ownExtra;
   const tint = dark ? white : black;
   const monoSoft = (a) => rgba(tint, a);
   const monoText = (level) => toHex(dark ? mix(bg, white, level) : mix(bg, black, level));
@@ -166,17 +207,7 @@ export function buildPalette(bgHex, accentHex) {
     '--accent-deep': toHex(mix(accent, black, 0.45)),
     '--accent-badge': toHex(dark ? mix(accent, white, 0.35) : mix(accent, black, 0.15)),
     '--on-accent': accentLum > 0.62 ? '#111115' : '#ffffff',
-    '--good-text': dark ? '#7ee7b0' : '#15803d',
-    '--good-text-2': dark ? '#a5edc7' : '#166534',
-    '--bad-text': dark ? '#ff8a8a' : '#b91c1c',
-    '--bad-text-2': dark ? '#ff9c9c' : '#b91c1c',
-    '--bad-text-3': dark ? '#ffb3b3' : '#991b1b',
-    '--warn-text': dark ? '#ffcb70' : '#b45309',
-    '--warn-text-2': dark ? '#ffdfa3' : '#92400e',
-    '--warn-text-3': dark ? '#ffd08a' : '#92400e',
-    '--info-text': dark ? '#9fe7fb' : '#0369a1',
-    '--info-text-2': dark ? '#a8ecff' : '#075985',
-    '--violet-text': dark ? '#ddb0ff' : '#7e22ce',
+    ...extraVars,
     ...monoVars
   };
 }
@@ -223,7 +254,7 @@ let current = normalizePrefs(null);
 export function applyUiPrefs(raw) {
   const prefs = normalizePrefs(raw);
   current = prefs;
-  const pal = buildPalette(prefs.bg, prefs.accent);
+  const pal = buildPalette(prefs.bg, prefs.accent, prefs);
   const root = document.documentElement.style;
   for (const [key, value] of Object.entries(pal)) root.setProperty(key, value);
 

@@ -81,7 +81,7 @@ public static class MeApi
         {
             var user = ctx.Require();
             var body = await Api.Body(ctx);
-            var prefs = UiPrefs.Normalize(body.Str("icon"), body.Str("theme"), body.Str("accent"), body.Str("bg"));
+            var prefs = UiPrefs.Normalize(body);
             using var c = db.Open();
             var id = user.RealId;
             c.Exec("UPDATE users SET ui_prefs=@p WHERE id=@id", ("@p", prefs), ("@id", id));

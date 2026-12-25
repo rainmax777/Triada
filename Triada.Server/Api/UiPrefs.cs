@@ -15,6 +15,15 @@ public static class UiPrefs
 
     public static readonly string[] Icons = { "triada", "star", "note", "flame", "bolt", "moon", "emblem" };
     private static readonly string[] Themes = { "mono", "triada", "ocean", "forest", "sunset", "gold", "light", "custom" };
+    private static readonly (string Key, string Default)[] Extras =
+    {
+        ("gold", "#ffc44b"),
+        ("violet", "#c86bff"),
+        ("sky", "#4bd7ff"),
+        ("good", "#46d18b"),
+        ("bad", "#ff5d5d"),
+        ("warn", "#ffb020")
+    };
 
     public static bool IsIcon(string? value)
         => Array.IndexOf(Icons, (value ?? "").Trim().ToLowerInvariant()) >= 0;
@@ -35,19 +44,22 @@ public static class UiPrefs
         catch { return (null, DefaultBg); }
     }
 
-    public static string Normalize(string? icon, string? theme, string? accent, string? bg)
+    /// <summary>Проверить и собрать строку ui_prefs из тела запроса PUT /api/me/ui.</summary>
+    public static string Normalize(Dictionary<string, JsonElement> body)
     {
-        icon = (icon ?? "").Trim().ToLowerInvariant();
+        var icon = body.Str("icon").Trim().ToLowerInvariant();
         if (Array.IndexOf(Icons, icon) < 0) icon = DefaultIcon;
-        theme = (theme ?? "").Trim().ToLowerInvariant();
+        var theme = body.Str("theme").Trim().ToLowerInvariant();
         if (Array.IndexOf(Themes, theme) < 0) theme = Themes[0];
-        return JsonSerializer.Serialize(new
+        var doc = new Dictionary<string, object?>
         {
-            icon,
-            theme,
-            accent = Color(accent, DefaultAccent),
-            bg = Color(bg, DefaultBg)
-        });
+            ["icon"] = icon,
+            ["theme"] = theme,
+            ["accent"] = Color(body.Str("accent"), DefaultAccent),
+            ["bg"] = Color(body.Str("bg"), DefaultBg)
+        };
+        foreach (var (key, fallback) in Extras) doc[key] = Color(body.Str(key), fallback);
+        return JsonSerializer.Serialize(doc);
     }
 
     private static string Color(string? value, string fallback)

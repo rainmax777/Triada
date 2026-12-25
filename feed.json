@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-23T17:37:08Z",
-    "latest":  "1.1.71",
+    "generatedAt":  "2026-12-25T07:06:43Z",
+    "latest":  "1.1.72",
     "releases":  [
+                     {
+                         "version":  "1.1.72",
+                         "releasedAt":  "2026-12-25",
+                         "notes":  "",
+                         "file":  "Triada-1.1.72.zip",
+                         "sizeBytes":  92246477,
+                         "sha256":  "F50F79ECCF43945684C072CA52A941AFBBD4D3B32AC787E6E25E813BD8980D3C",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.72/Triada-1.1.72.zip"
+                     },
                      {
                          "version":  "1.1.71",
                          "releasedAt":  "2026-12-23",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92224262,
                          "sha256":  "3881A39D6AB92CD2BBD708BEB3A6DA886B36CFBB581C3FEDFC05A223A05D55CF",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.68/Triada-1.1.68.zip"
-                     },
-                     {
-                         "version":  "1.1.67",
-                         "releasedAt":  "2026-12-23",
-                         "notes":  "Заявки на заморозку абонемента из кабинета, домашние задания и фото с видео в карточке ученика.",
-                         "file":  "Triada-1.1.67.zip",
-                         "sizeBytes":  92223591,
-                         "sha256":  "69A98BC376BFC652A53033AA31D55D39E296ACF933EBD59E97F8977A07C873C8",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.67/Triada-1.1.67.zip"
                      }
                  ]
 }

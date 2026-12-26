@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Triada.Auth;
 using Triada.Data;
 
 namespace Triada.Api;
@@ -163,6 +164,8 @@ public static class OnlinePaymentsApi
                     ("@e", error), ("@at", Db.Now()), ("@id", onlineId));
                 OnlinePayments.RejectRequest(c, requestId, "Платёжный сервис не принял платёж");
                 Audit.Write(c, user.Id, "online_payment_failed", "online_payment", onlineId, error);
+                OnlinePayments.NotifyStaff(c, onlineId, studentId, "warning", "Онлайн-оплата не создана",
+                    $"{amount:0.##} ₽ · {error}", "failed");
                 ReleaseIdem(c, useKey, idemKey, user.Id);
                 return Api.Fail("Не удалось создать платёж: " + error, 502);
             }
@@ -245,20 +248,28 @@ public static class OnlinePaymentsApi
             var row = providerId.Length > 0
                 ? c.Row("SELECT * FROM online_payments WHERE provider_payment_id=@p", ("@p", providerId))
                 : null;
+            // уведомление о возврате приходит с номером возврата, а не платежа
+            Dictionary<string, object?>? refund = null;
+            if (row is null && providerId.Length > 0)
+                refund = c.Row("SELECT * FROM online_refunds WHERE provider_refund_id=@p", ("@p", providerId));
             // чужие и неизвестные уведомления не пишем в журнал: иначе любой прохожий
             // может наполнить базу. Ответ всегда 200, чтобы не раскрывать список платежей.
-            if (row is null) return Api.Ok(new { ok = true });
+            if (row is null && refund is null) return Api.Ok(new { ok = true });
 
             var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "";
             c.Exec("""
-                INSERT INTO online_payment_events(online_payment_id, provider, provider_payment_id, event, status, payload, ip, created_at)
-                VALUES(@op,@pr,@pp,@e,@st,@pl,@ip,@at)
+                INSERT INTO online_payment_events(online_payment_id, online_refund_id, provider, provider_payment_id, event, status, payload, ip, created_at)
+                VALUES(@op,@or,@pr,@pp,@e,@st,@pl,@ip,@at)
                 """,
-                ("@op", row["id"]), ("@pr", "yookassa"), ("@pp", providerId), ("@e", eventName),
-                ("@st", Convert.ToString(row["status"]) ?? ""),
+                ("@op", row is not null ? row["id"] : refund!["online_payment_id"]),
+                ("@or", refund is not null ? refund["id"] : null),
+                ("@pr", "yookassa"), ("@pp", providerId), ("@e", eventName),
+                ("@st", row is not null ? Convert.ToString(row["status"]) ?? "" : Convert.ToString(refund!["status"]) ?? ""),
                 ("@pl", raw.Length > 2000 ? raw[..2000] : raw), ("@ip", ip), ("@at", Db.Now()));
 
-            var (_, error, retry) = await OnlinePayments.SyncAsync(c, Convert.ToInt64(row["id"]), 0);
+            var (_, error, retry) = refund is not null
+                ? await OnlinePayments.SyncRefundAsync(c, Convert.ToInt64(refund["id"]), 0)
+                : await OnlinePayments.SyncAsync(c, Convert.ToInt64(row!["id"]), 0);
             // при ошибке связи просим ЮKassa повторить уведомление позже;
             // ошибка сверки не исправится повтором — она остаётся в карточке платежа
             if (error is not null && retry) return Api.Fail(error, 500);
@@ -273,7 +284,10 @@ public static class OnlinePaymentsApi
             var args = new List<(string, object?)>();
             var sql = """
                 SELECT op.*, u.full_name AS student_name, u.phone AS student_phone,
-                       cu.full_name AS created_by_name, pu.full_name AS processed_by_name
+                       cu.full_name AS created_by_name, pu.full_name AS processed_by_name,
+                       COALESCE((SELECT SUM(r.amount) FROM online_refunds r
+                                  WHERE r.online_payment_id=op.id
+                                    AND r.status IN ('pending','processing','succeeded')), 0) AS refunded_amount
                 FROM online_payments op
                 JOIN users u ON u.id=op.student_id
                 LEFT JOIN users cu ON cu.id=op.created_by
@@ -296,7 +310,51 @@ public static class OnlinePaymentsApi
                     Text(row, "student_name").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
                     Text(row, "student_phone").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             }
-            return Api.Ok(Api.MaskFor(user, rows.Take(200).ToList()));
+            var list = rows.Take(200).ToList();
+            foreach (var item in list)
+            {
+                var refunds = c.Rows("""
+                    SELECT r.*, cu.full_name AS created_by_name, pu.full_name AS processed_by_name
+                    FROM online_refunds r
+                    LEFT JOIN users cu ON cu.id=r.created_by
+                    LEFT JOIN users pu ON pu.id=r.processed_by
+                    WHERE r.online_payment_id=@id ORDER BY r.id
+                    """, ("@id", item["id"]));
+                item["refunds"] = Api.MaskFor(user, refunds);
+            }
+            return Api.Ok(Api.MaskFor(user, list));
+        });
+
+        // Администратор и владелец: сверка с ЮKassa за период.
+        app.MapGet("/api/admin/online-payments/reconcile", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            if (!DateTime.TryParseExact(ctx.Request.Query["from"].ToString().Trim(), "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var from) ||
+                !DateTime.TryParseExact(ctx.Request.Query["to"].ToString().Trim(), "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var to))
+                return Api.Fail("Укажите период: дату начала и дату конца");
+            if (to < from) return Api.Fail("Дата конца раньше даты начала");
+            if ((to - from).TotalDays > 366) return Api.Fail("Период сверки — не больше года");
+            using var c = db.Open();
+            if (!OnlinePayments.Ready(c))
+                return Api.Fail("Онлайн-оплата не подключена. Обратитесь к администратору школы.");
+            var (report, error) = await OnlinePayments.ReconcileAsync(c, user, from, to);
+            if (error is not null) return Api.Fail(error);
+            return Api.Ok(Api.MaskFor(user, report!));
+        });
+
+        // Администратор и владелец: подтянуть найденную оплату из ЮKassa.
+        app.MapPost("/api/admin/online-payments/reconcile/pull", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var body = await Api.Body(ctx);
+            var pid = body.Str("provider_payment_id").Trim();
+            if (pid.Length == 0) return Api.Fail("Не указан номер платежа ЮKassa");
+            using var c = db.Open();
+            var (row, error) = await OnlinePayments.PullAsync(c, user, pid);
+            if (error is not null) return Api.Fail(error);
+            return Api.Ok(Api.MaskFor(user, row!));
         });
 
         app.MapPost("/api/admin/online-payments/{id:long}/sync", async (HttpContext ctx, Db db, long id) =>
@@ -310,6 +368,90 @@ public static class OnlinePaymentsApi
             var (updated, error, _) = await OnlinePayments.SyncAsync(c, id, user.Id);
             if (error is not null) return Api.Fail(error);
             return Api.Ok(Api.MaskFor(user, updated!));
+        });
+
+        // Администратор и владелец: вернуть деньги через ЮKassa — полностью или частично.
+        app.MapPost("/api/admin/online-payments/{id:long}/refund", async (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var body = await Api.Body(ctx);
+            var amount = Math.Round(body.Dbl("amount"), 2);
+            var reason = body.Str("reason").Trim();
+            if (reason.Length > 500) return Api.Fail("Причина слишком длинная (до 500 символов)");
+            using var c = db.Open();
+            var row = c.Row("SELECT * FROM online_payments WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Платёж не найден", 404);
+            if (!AdminScope.CanAccessStudent(user, c, Convert.ToInt64(row["student_id"])))
+                return Api.Fail("Платёж недоступен администратору", 403);
+            if (amount <= 0) return Api.Fail("Укажите сумму возврата");
+            if (Convert.ToString(row["status"]) != "succeeded")
+                return Api.Fail("Возврат возможен только по оплаченному платежу");
+            if ((Convert.ToString(row["provider_payment_id"]) ?? "").Length == 0)
+                return Api.Fail("Платёж ещё не создан в ЮKassa");
+
+            long refundId = 0;
+            // Блокировка на запись: два одновременных возврата не превысят сумму платежа.
+            using (var tx = c.BeginTransaction(IsolationLevel.Serializable, deferred: false))
+            {
+                var fresh = c.Row("SELECT * FROM online_payments WHERE id=@id", ("@id", id));
+                if (fresh is null || Convert.ToString(fresh["status"]) != "succeeded")
+                {
+                    tx.Rollback();
+                    return Api.Fail("Возврат возможен только по оплаченному платежу");
+                }
+                // в сумму уже возвращённого входят и возвраты в обработке: второй возврат не создаст лишний
+                var reserved = c.Num("""
+                    SELECT COALESCE(SUM(amount),0) FROM online_refunds
+                    WHERE online_payment_id=@id AND status IN ('pending','processing','succeeded')
+                    """, ("@id", id));
+                var left = Math.Round(Convert.ToDouble(fresh["amount"]) - reserved, 2);
+                if (left <= 0.005)
+                {
+                    tx.Rollback();
+                    return Api.Fail("По этому платежу всё уже возвращено");
+                }
+                if (amount > left + 0.005)
+                {
+                    tx.Rollback();
+                    return Api.Fail($"Можно вернуть не больше {left:0.##} ₽");
+                }
+                refundId = c.Insert("online_refunds", new Dictionary<string, object?>
+                {
+                    ["online_payment_id"] = id,
+                    ["provider"] = "yookassa",
+                    ["amount"] = amount,
+                    ["currency"] = Convert.ToString(fresh["currency"]) ?? "RUB",
+                    ["status"] = "pending",
+                    ["reason"] = reason,
+                    ["created_by"] = user.Id,
+                    ["created_at"] = Db.Now(),
+                    ["updated_at"] = Db.Now()
+                });
+                tx.Commit();
+            }
+            Audit.Write(c, user.Id, "online_refund_create", "online_refund", refundId, $"{amount}");
+
+            // создаём возврат в ЮKassa; при обрыве связи строка остаётся pending,
+            // повторная проверка отправит тот же запрос с тем же ключом повтора
+            var (refundRow, _, _) = await OnlinePayments.SyncRefundAsync(c, refundId, user.Id);
+            return Api.Ok(Api.MaskFor(user, refundRow!));
+        });
+
+        // Администратор и владелец: проверить статус возврата в ЮKassa.
+        app.MapPost("/api/admin/online-payments/refunds/{id:long}/sync", async (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            using var c = db.Open();
+            var refund = c.Row("SELECT * FROM online_refunds WHERE id=@id", ("@id", id));
+            if (refund is null) return Api.Fail("Возврат не найден", 404);
+            var payment = c.Row("SELECT student_id FROM online_payments WHERE id=@id",
+                ("@id", Convert.ToInt64(refund["online_payment_id"])));
+            if (payment is null) return Api.Fail("Платёж не найден", 404);
+            if (!AdminScope.CanAccessStudent(user, c, Convert.ToInt64(payment["student_id"])))
+                return Api.Fail("Платёж недоступен администратору", 403);
+            var (row, error, _) = await OnlinePayments.SyncRefundAsync(c, id, user.Id);
+            if (error is not null) return Api.Fail(error);
+            return Api.Ok(Api.MaskFor(user, row!));
         });
     }
 
@@ -405,10 +547,10 @@ public static class OnlinePayments
     }
 
     /// <summary>
-    /// Перепроверяет платёж в ЮKassa и зачисляет его один раз. Повторные уведомления
-    /// и проверки не создают второй платёж.
+    /// Перепроверяет платёж в ЮKassa и зачисляет его один раз; повторные уведомления
+    /// и проверки не создают второй платёж. Retry=true — ошибку связи можно повторить позже
+    /// (вебхук просит ЮKassa прислать уведомление снова).
     /// </summary>
-    /// <summary>Retry=true — ошибку связи можно повторить позже (вебхук просит ЮKassa прислать уведомление снова).</summary>
     public static async Task<(Dictionary<string, object?>? Row, string? Error, bool Retry)> SyncAsync(
         SqliteConnection c, long id, long processedBy)
     {
@@ -422,25 +564,27 @@ public static class OnlinePayments
         var (shopId, secret) = Credentials(c);
         if (shopId.Length == 0 || secret.Length == 0) return (row, "ЮKassa не настроена", false);
 
-        var check = await YooKassa.GetPaymentAsync(shopId, secret, providerId);
-        if (!check.Ok)
+        var check = await YooKassa.GetPaymentInfoAsync(shopId, secret, providerId);
+        if (!check.Ok || check.Payment is null)
         {
             var message = check.Error ?? "Платёжный сервис недоступен";
             c.Exec("UPDATE online_payments SET error=@e, updated_at=@at WHERE id=@id",
                 ("@e", message), ("@at", Db.Now()), ("@id", id));
             return (Reload(c, id), message, check.Retry);
         }
-
-        var providerStatus = check.Status ?? "";
+        var pay = check.Payment;
+        var providerStatus = pay.Status;
         if (providerStatus == "canceled")
         {
             c.Exec("UPDATE online_payments SET status='canceled', error=@e, updated_at=@at WHERE id=@id AND status<>'succeeded'",
                 ("@e", "Платёж отменён в ЮKassa"), ("@at", Db.Now()), ("@id", id));
             RejectRequest(c, RequestId(row), "Онлайн-оплата не завершена");
+            NotifyStaff(c, id, Convert.ToInt64(row["student_id"]), "info", "Онлайн-оплата не завершена",
+                $"{Convert.ToDouble(row["amount"]):0.##} ₽ · платёж отменён в ЮKassa", "canceled");
             return (Reload(c, id), null, false);
         }
 
-        if (providerStatus != "succeeded" || !check.Paid)
+        if (providerStatus != "succeeded" || !pay.Paid)
         {
             c.Exec("UPDATE online_payments SET error='', updated_at=@at WHERE id=@id AND status IN ('pending','waiting','processing')",
                 ("@at", Db.Now()), ("@id", id));
@@ -450,12 +594,14 @@ public static class OnlinePayments
         // сумма и валюта должны совпасть с созданным заказом
         var amount = Convert.ToDouble(row["amount"]);
         var currency = Convert.ToString(row["currency"]) ?? "RUB";
-        if (check.Amount is null || Math.Abs(check.Amount.Value - amount) > 0.01 ||
-            !string.Equals(check.Currency ?? "", currency, StringComparison.OrdinalIgnoreCase))
+        if (pay.Amount is null || Math.Abs(pay.Amount.Value - amount) > 0.01 ||
+            !string.Equals(pay.Currency ?? "", currency, StringComparison.OrdinalIgnoreCase))
         {
             const string message = "Сумма платежа в ЮKassa не совпадает с заказом";
             c.Exec("UPDATE online_payments SET error=@e, updated_at=@at WHERE id=@id",
                 ("@e", message), ("@at", Db.Now()), ("@id", id));
+            NotifyStaff(c, id, Convert.ToInt64(row["student_id"]), "warning", "Онлайн-оплата: нужна проверка",
+                $"{message}: {amount:0.##} ₽", "error");
             return (Reload(c, id), message, false);
         }
 
@@ -492,12 +638,356 @@ public static class OnlinePayments
 
         c.Exec("UPDATE online_payments SET status='succeeded', payment_id=@p, paid_at=@at, error='', updated_at=@at WHERE id=@id",
             ("@p", paymentId), ("@at", Db.Now()), ("@id", id));
+        // подтверждение семье плательщика и уведомление владельцу с администраторами
+        var description = (Convert.ToString(row["description"]) ?? "").Trim();
+        var what = description.Length > 0 ? $" ({description})" : "";
         Notify.StudentFamily(c, studentId, "payments", "info", "Оплата получена",
-            $"Онлайн-платёж на {amount:0.##} ₽ зачтён. Спасибо!", $"online-payment:{id}");
+            $"Онлайн-платёж на {amount:0.##} ₽{what} зачтён. Спасибо!", $"online-payment:{id}", "#/me-payments");
+        NotifyStaff(c, id, studentId, "info", "Онлайн-оплата получена",
+            $"Онлайн-платёж на {amount:0.##} ₽ зачтён", "paid");
         Audit.Write(c, processedBy, "online_payment_paid", "online_payment", id, $"{amount}");
         tx.Commit();
         return (Reload(c, id), null, false);
     }
+
+    /// <summary>
+    /// Перепроверяет возврат в ЮKassa и учитывает его один раз. Если возврат ещё не создан
+    /// в ЮKassa (обрыв связи при создании), отправляет запрос снова с тем же ключом повтора:
+    /// ЮKassa вернёт тот же возврат и не сделает второй.
+    /// </summary>
+    public static async Task<(Dictionary<string, object?>? Row, string? Error, bool Retry)> SyncRefundAsync(
+        SqliteConnection c, long refundId, long processedBy)
+    {
+        var refund = c.Row("SELECT * FROM online_refunds WHERE id=@id", ("@id", refundId));
+        if (refund is null) return (null, "Возврат не найден", false);
+        var status = Convert.ToString(refund["status"]) ?? "";
+        if (status is "succeeded" or "canceled" or "failed") return (refund, null, false);
+
+        var payment = c.Row("SELECT * FROM online_payments WHERE id=@id",
+            ("@id", Convert.ToInt64(refund["online_payment_id"])));
+        if (payment is null) return (refund, "Платёж не найден", false);
+        var providerPaymentId = Convert.ToString(payment["provider_payment_id"]) ?? "";
+        if (providerPaymentId.Length == 0) return (refund, "Платёж ещё не создан в ЮKassa", false);
+        var (shopId, secret) = Credentials(c);
+        if (shopId.Length == 0 || secret.Length == 0) return (refund, "ЮKassa не настроена", false);
+
+        var amount = Convert.ToDouble(refund["amount"]);
+        var providerRefundId = Convert.ToString(refund["provider_refund_id"]) ?? "";
+        if (providerRefundId.Length == 0)
+        {
+            // чек на возврат нужен, если чек был при оплате
+            var receiptContact = ReceiptsEnabled(c) ? (Convert.ToString(payment["receipt_contact"]) ?? "") : "";
+            var created = await YooKassa.CreateRefundAsync(shopId, secret, providerPaymentId, amount,
+                "Возврат оплаты обучения", $"online-refund-{refundId}", receiptContact, VatCode(c));
+            if (!created.Ok)
+            {
+                var createdError = created.Error ?? "Платёжный сервис недоступен";
+                if (!created.Retry)
+                {
+                    // ЮKassa точно отказала: сумма снова доступна для нового возврата
+                    c.Exec("UPDATE online_refunds SET status='failed', error=@e, updated_at=@at WHERE id=@id AND status IN ('pending','processing')",
+                        ("@e", createdError), ("@at", Db.Now()), ("@id", refundId));
+                    Audit.Write(c, processedBy, "online_refund_failed", "online_refund", refundId, createdError);
+                    return (ReloadRefund(c, refundId), createdError, false);
+                }
+                c.Exec("UPDATE online_refunds SET error=@e, updated_at=@at WHERE id=@id",
+                    ("@e", createdError), ("@at", Db.Now()), ("@id", refundId));
+                return (ReloadRefund(c, refundId), createdError, true);
+            }
+            providerRefundId = created.Id ?? "";
+            c.Exec("""
+                UPDATE online_refunds SET provider_refund_id=@p, status='processing', error='', updated_at=@at
+                WHERE id=@id AND status IN ('pending','processing')
+                """, ("@p", providerRefundId), ("@at", Db.Now()), ("@id", refundId));
+        }
+        if (providerRefundId.Length == 0) return (ReloadRefund(c, refundId), "ЮKassa не вернула номер возврата", false);
+
+        var check = await YooKassa.GetRefundAsync(shopId, secret, providerRefundId);
+        if (!check.Ok)
+        {
+            var message = check.Error ?? "Платёжный сервис недоступен";
+            c.Exec("UPDATE online_refunds SET error=@e, updated_at=@at WHERE id=@id",
+                ("@e", message), ("@at", Db.Now()), ("@id", refundId));
+            return (ReloadRefund(c, refundId), message, check.Retry);
+        }
+        if (check.Status == "canceled")
+        {
+            c.Exec("UPDATE online_refunds SET status='canceled', error=@e, updated_at=@at WHERE id=@id AND status IN ('pending','processing')",
+                ("@e", "Возврат отменён в ЮKassa"), ("@at", Db.Now()), ("@id", refundId));
+            return (ReloadRefund(c, refundId), null, false);
+        }
+        if (check.Status != "succeeded")
+        {
+            c.Exec("UPDATE online_refunds SET status='processing', error='', updated_at=@at WHERE id=@id AND status IN ('pending','processing')",
+                ("@at", Db.Now()), ("@id", refundId));
+            return (ReloadRefund(c, refundId), null, false);
+        }
+        if (check.Amount is not null && Math.Abs(check.Amount.Value - amount) > 0.01)
+        {
+            const string message = "Сумма возврата в ЮKassa не совпадает с заявленной";
+            c.Exec("UPDATE online_refunds SET error=@e, updated_at=@at WHERE id=@id",
+                ("@e", message), ("@at", Db.Now()), ("@id", refundId));
+            return (ReloadRefund(c, refundId), message, false);
+        }
+
+        // учёт возврата атомарный: повторный вебхук или проверка не спишут сумму дважды
+        using var tx = c.BeginTransaction();
+        var claimed = c.Exec("""
+            UPDATE online_refunds SET status='processing', processed_by=@u, updated_at=@at
+            WHERE id=@id AND status IN ('pending','processing')
+            """, ("@u", processedBy), ("@at", Db.Now()), ("@id", refundId));
+        if (claimed == 0) return (ReloadRefund(c, refundId), null, false);
+
+        var reason = (Convert.ToString(refund["reason"]) ?? "").Trim();
+        var refundPaymentId = FinanceApi.RefundPayment(c, processedBy, Convert.ToInt64(payment["student_id"]),
+            NullableId(payment, "payment_id"), amount, Db.Today(),
+            reason.Length > 0 ? reason : "Возврат через администратора");
+        c.Exec("UPDATE online_refunds SET status='succeeded', payment_id=@p, error='', updated_at=@at WHERE id=@id",
+            ("@p", refundPaymentId), ("@at", Db.Now()), ("@id", refundId));
+        Audit.Write(c, processedBy, "online_refund", "online_refund", refundId, $"{amount}");
+        tx.Commit();
+        return (ReloadRefund(c, refundId), null, false);
+    }
+
+    /// <summary>
+    /// Сверка с ЮKassa за период. Возвращает расхождения: платежи ЮKassa, которых нет в Триаде
+    /// или которые не зачтены, и платежи Триады, которые ЮKassa не подтверждает.
+    /// </summary>
+    public static async Task<(Dictionary<string, object?>? Report, string? Error)> ReconcileAsync(
+        SqliteConnection c, CurrentUser user, DateTime from, DateTime to)
+    {
+        var (shopId, secret) = Credentials(c);
+        if (shopId.Length == 0 || secret.Length == 0) return (null, "ЮKassa не настроена");
+        var fromUtc = DateTime.SpecifyKind(from.Date, DateTimeKind.Local).ToUniversalTime();
+        var toUtc = DateTime.SpecifyKind(to.Date.AddDays(1), DateTimeKind.Local).ToUniversalTime();
+        var list = await YooKassa.ListPaymentsAsync(shopId, secret, fromUtc, toUtc);
+        if (!list.Ok) return (null, list.Error ?? "ЮKassa недоступна");
+        var yoo = list.Items ?? new List<YooKassa.PaymentInfo>();
+        var yooById = yoo.ToDictionary(p => p.Id, StringComparer.Ordinal);
+
+        const string localSelect = """
+            SELECT op.*, u.full_name AS student_name FROM online_payments op
+            JOIN users u ON u.id=op.student_id
+            """;
+        static string Text(Dictionary<string, object?> r, string key) =>
+            r.TryGetValue(key, out var v) && v is not null ? Convert.ToString(v) ?? "" : "";
+        static double Num(Dictionary<string, object?> r, string key) => Convert.ToDouble(r[key] ?? 0d);
+        string Name(long studentId) =>
+            (Convert.ToString(c.Scalar("SELECT full_name FROM users WHERE id=@id", ("@id", studentId))) ?? "").Trim();
+        bool Visible(long studentId) => studentId > 0 && AdminScope.CanAccessStudent(user, c, studentId);
+
+        // локальные платежи за период (с учётом ограничения администратора по площадкам)
+        var args = new List<(string, object?)>
+        {
+            ("@from", from.ToString("yyyy-MM-dd") + " 00:00:00"),
+            ("@to", to.Date.AddDays(1).ToString("yyyy-MM-dd") + " 00:00:00")
+        };
+        var sql = localSelect + " WHERE op.created_at>=@from AND op.created_at<@to";
+        sql += AdminScope.StudentFilter(user, c, "op.student_id", "online", args);
+        var locals = c.Rows(sql + " ORDER BY op.id", args.ToArray());
+        var periodProviders = locals.Select(r => Text(r, "provider_payment_id"))
+            .Where(p => p.Length > 0).ToHashSet(StringComparer.Ordinal);
+
+        // запись Триады могла быть создана чуть раньше или позже периода
+        Dictionary<string, object?>? LocalOutside(string where, object value)
+        {
+            var row = c.Row(localSelect + " WHERE " + where, ("@v", value));
+            return row is not null && Visible(Convert.ToInt64(row["student_id"])) ? row : null;
+        }
+
+        var items = new List<Dictionary<string, object?>>();
+        var ok = 0;
+
+        bool SameAmount(Dictionary<string, object?> local, YooKassa.PaymentInfo yp)
+        {
+            var localCurrency = Text(local, "currency");
+            if (localCurrency.Length == 0) localCurrency = "RUB";
+            return yp.Amount is not null && Math.Abs(yp.Amount.Value - Num(local, "amount")) <= 0.01 &&
+                   string.Equals(yp.Currency ?? "", localCurrency, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Dictionary<string, object?> Item(string problem, Dictionary<string, object?>? local,
+            YooKassa.PaymentInfo? yp, string pid, bool canPull, string note)
+        {
+            var studentId = local is not null ? Convert.ToInt64(local["student_id"])
+                : long.TryParse(yp?.StudentId, out var sid) && sid > 0 ? sid : 0L;
+            var amount = yp?.Amount ?? (local is not null ? Num(local, "amount") : 0d);
+            var created = yp is not null && yp.CreatedAt.Length > 0 ? yp.CreatedAt
+                : local is not null ? Text(local, "created_at") : "";
+            return new Dictionary<string, object?>
+            {
+                ["problem"] = problem,
+                ["provider_payment_id"] = pid,
+                ["provider_status"] = yp?.Status ?? "",
+                ["online_payment_id"] = local?["id"],
+                ["student_name"] = local is not null ? Text(local, "student_name")
+                    : Visible(studentId) ? Name(studentId) : "",
+                ["amount"] = Math.Round(amount, 2),
+                ["description"] = yp is not null && yp.Description.Length > 0 ? yp.Description
+                    : local is not null ? Text(local, "description") : "",
+                ["created_at"] = created,
+                ["local_status"] = local is not null ? Text(local, "status") : "",
+                ["can_pull"] = canPull,
+                ["note"] = note
+            };
+        }
+
+        void AddNotCredited(Dictionary<string, object?> local, YooKassa.PaymentInfo yp, string pid)
+        {
+            var same = SameAmount(local, yp);
+            items.Add(Item("not_credited", local, yp, pid, same, same
+                ? "Оплата прошла в ЮKassa, но не зачтена в Триаде"
+                : $"Сумма в ЮKassa {yp.Amount:0.##} не совпадает с заказом {Num(local, "amount"):0.##}"));
+        }
+
+        foreach (var row in locals)
+        {
+            var pid = Text(row, "provider_payment_id");
+            if (pid.Length == 0) continue;
+            yooById.TryGetValue(pid, out var yp);
+            if (Text(row, "status") == "succeeded")
+            {
+                if (yp is null)
+                    items.Add(Item("not_confirmed", row, null, pid, false,
+                        "Платежа с этим номером нет в ЮKassa за выбранный период"));
+                else if (yp.Status != "succeeded" || !yp.Paid)
+                    items.Add(Item("not_confirmed", row, yp, pid, false,
+                        $"В ЮKassa платёж не оплачен (статус {yp.Status})"));
+                else if (!SameAmount(row, yp))
+                    items.Add(Item("amount_mismatch", row, yp, pid, false,
+                        $"Сумма в ЮKassa {yp.Amount:0.##}, в Триаде {Num(row, "amount"):0.##}"));
+                else ok++;
+            }
+            else if (yp is not null && yp.Status == "succeeded" && yp.Paid)
+            {
+                AddNotCredited(row, yp, pid);
+            }
+        }
+
+        foreach (var yp in yoo)
+        {
+            if (yp.Status != "succeeded" || !yp.Paid || periodProviders.Contains(yp.Id)) continue;
+            // запись вне периода ищем по номеру платежа ЮKassa
+            var local = LocalOutside("op.provider_payment_id=@v", yp.Id);
+            if (local is not null)
+            {
+                if (Text(local, "status") != "succeeded") AddNotCredited(local, yp, yp.Id);
+                continue;
+            }
+            // в Триаде платежа нет: зачесть можно, если в метаданных есть ученик
+            var studentId = long.TryParse(yp.StudentId, out var sid) && sid > 0 ? sid : 0L;
+            var canPull = Visible(studentId) && yp.Amount is > 0 &&
+                string.Equals(yp.Currency ?? "", "RUB", StringComparison.OrdinalIgnoreCase) &&
+                c.Row("SELECT id FROM users WHERE id=@id AND role='student' AND active=1", ("@id", studentId)) is not null;
+            items.Add(Item("not_in_triada", null, yp, yp.Id, canPull,
+                canPull ? "Оплата прошла в ЮKassa, но её нет в Триаде — можно подтянуть"
+                        : "В платеже ЮKassa нет данных ученика — зачислите оплату вручную"));
+        }
+
+        return (new Dictionary<string, object?>
+        {
+            ["from"] = from.ToString("yyyy-MM-dd"),
+            ["to"] = to.ToString("yyyy-MM-dd"),
+            ["generated_at"] = Db.Now(),
+            ["yookassa_count"] = yoo.Count,
+            ["local_count"] = locals.Count,
+            ["ok_count"] = ok,
+            ["problem_count"] = items.Count,
+            ["truncated"] = list.Truncated,
+            ["items"] = items
+        }, null);
+    }
+
+    /// <summary>
+    /// Подтягивает оплаченный платёж ЮKassa в Триаду: зачисляет уже известный платёж
+    /// или создаёт запись по ученику из метаданных платежа. Сумма и статус
+    /// всегда перепроверяются в ЮKassa.
+    /// </summary>
+    public static async Task<(Dictionary<string, object?>? Row, string? Error)> PullAsync(
+        SqliteConnection c, CurrentUser user, string providerPaymentId)
+    {
+        var pid = providerPaymentId.Trim();
+        if (pid.Length == 0) return (null, "Не указан номер платежа ЮKassa");
+        var (shopId, secret) = Credentials(c);
+        if (shopId.Length == 0 || secret.Length == 0) return (null, "ЮKassa не настроена");
+        var check = await YooKassa.GetPaymentInfoAsync(shopId, secret, pid);
+        if (!check.Ok || check.Payment is null) return (null, check.Error ?? "Платёж не найден в ЮKassa");
+        var yp = check.Payment;
+        if (yp.Status != "succeeded" || !yp.Paid) return (null, "Платёж в ЮKassa ещё не оплачен");
+        if (yp.Amount is null || yp.Amount <= 0 ||
+            !string.Equals(yp.Currency ?? "", "RUB", StringComparison.OrdinalIgnoreCase))
+            return (null, "Не удалось определить сумму платежа в ЮKassa");
+
+        // 1. Запись с этим номером ЮKassa уже есть
+        var row = c.Row("SELECT * FROM online_payments WHERE provider_payment_id=@p", ("@p", pid));
+        if (row is not null)
+        {
+            if (!AdminScope.CanAccessStudent(user, c, Convert.ToInt64(row["student_id"])))
+                return (null, "Платёж недоступен администратору");
+            if (Math.Abs(Convert.ToDouble(row["amount"]) - yp.Amount.Value) > 0.01)
+                return (null, "Сумма платежа в ЮKassa не совпадает с заказом");
+            if ((Convert.ToString(row["status"]) ?? "") == "succeeded") return (row, null);
+            var (updated, error, _) = await SyncAsync(c, Convert.ToInt64(row["id"]), user.Id);
+            return (updated, error);
+        }
+
+        // 2. Записи нет — создаём по ученику из метаданных платежа
+        if (!long.TryParse(yp.StudentId, out var studentId) || studentId <= 0)
+            return (null, "В платеже ЮKassa нет данных ученика. Зачислите оплату вручную.");
+        var student = c.Row("SELECT id FROM users WHERE id=@id AND role='student' AND active=1", ("@id", studentId));
+        if (student is null) return (null, "Ученик из платежа ЮKassa не найден");
+        if (!AdminScope.CanAccessStudent(user, c, studentId))
+            return (null, "Платёж недоступен администратору");
+        var description = yp.Description.Trim();
+        if (description.Length == 0) description = "Оплата обучения";
+        if (description.Length > 256) description = description[..256];
+        long onlineId;
+        try
+        {
+            onlineId = c.Insert("online_payments", new Dictionary<string, object?>
+            {
+                ["student_id"] = studentId,
+                ["created_by"] = user.Id,
+                ["amount"] = Math.Round(yp.Amount.Value, 2),
+                ["currency"] = "RUB",
+                ["provider"] = "yookassa",
+                ["provider_payment_id"] = pid,
+                ["receipt_contact"] = yp.ReceiptContact,
+                ["status"] = "pending",
+                ["description"] = description,
+                ["error"] = "",
+                ["created_at"] = Db.Now(),
+                ["updated_at"] = Db.Now()
+            });
+        }
+        catch (SqliteException)
+        {
+            return (null, "Платёж уже подтягивается. Обновите отчёт.");
+        }
+        Audit.Write(c, user.Id, "online_payment_import", "online_payment", onlineId, $"{yp.Amount.Value}");
+
+        var (pulled, pullError, _) = await SyncAsync(c, onlineId, user.Id);
+        if (pullError is not null) return (pulled, pullError);
+        if (pulled is null || Convert.ToString(pulled["status"]) != "succeeded")
+            return (pulled, "Не удалось зачесть платёж");
+        return (pulled, null);
+    }
+
+    /// <summary>
+    /// Уведомление владельцу и администраторам об онлайн-платеже: в приложении и push.
+    /// Ключ повтора не даёт одному событию прийти дважды (повторный вебхук или проверка).
+    /// </summary>
+    public static void NotifyStaff(SqliteConnection c, long onlinePaymentId, long studentId, string kind,
+        string title, string body, string eventKey)
+    {
+        var name = (Convert.ToString(c.Scalar("SELECT full_name FROM users WHERE id=@id", ("@id", studentId))) ?? "").Trim();
+        var text = name.Length > 0 ? $"{name}: {body}" : body;
+        Notify.Send(c, "online_payments", new[] { "owner", "admin" }, kind, title, text, "#/requests",
+            $"online-payment-staff:{onlinePaymentId}:{eventKey}");
+    }
+
+    private static Dictionary<string, object?>? ReloadRefund(SqliteConnection c, long id) =>
+        c.Row("SELECT * FROM online_refunds WHERE id=@id", ("@id", id));
 
     private static Dictionary<string, object?>? Reload(SqliteConnection c, long id) =>
         c.Row("SELECT * FROM online_payments WHERE id=@id", ("@id", id));
@@ -531,128 +1021,213 @@ public static class YooKassa
 
     public sealed record CreateResult(bool Ok, string? PaymentId, string? ConfirmationUrl, string? Error);
 
-    public sealed record StatusResult(bool Ok, string? Status, bool Paid, double? Amount, string? Currency, string? Error, bool Retry = false);
+    public sealed record RefundResult(bool Ok, string? Id, string? Status, double? Amount, string? Currency, string? Error, bool Retry = false);
+
+    public sealed record PaymentInfo(string Id, string Status, bool Paid, double? Amount, string? Currency,
+        string Description, string CreatedAt, string StudentId, string ReceiptContact);
+
+    public sealed record PaymentInfoResult(bool Ok, PaymentInfo? Payment, string? Error, bool Retry = false);
+
+    public sealed record PaymentListResult(bool Ok, List<PaymentInfo>? Items, bool Truncated, string? Error, bool Retry = false);
+
+    /// <summary>Ответ платёжного сервиса: документ JSON или текст ошибки. Retry — ошибку связи можно повторить.</summary>
+    private sealed record Reply(JsonDocument? Doc, string? Error, bool Retry)
+    {
+        public bool Ok => Doc is not null;
+    }
+
+    private static async Task<Reply> SendAsync(HttpMethod method, string path, string shopId, string secret,
+        object? payload = null, string idempotenceKey = "")
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(method, BaseUrl + path);
+            request.Headers.Authorization = Basic(shopId, secret);
+            if (idempotenceKey.Length > 0) request.Headers.TryAddWithoutValidation("Idempotence-Key", idempotenceKey);
+            if (payload is not null)
+                request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var response = await Http.SendAsync(request);
+            var text = await response.Content.ReadAsStringAsync();
+            var doc = JsonDocument.Parse(text);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = (int)response.StatusCode;
+                var error = ErrorText(doc.RootElement, code);
+                doc.Dispose();
+                return new Reply(null, error, code is 429 or >= 500);
+            }
+            return new Reply(doc, null, false);
+        }
+        catch (HttpRequestException) { return new Reply(null, "Нет связи с ЮKassa", true); }
+        catch (TaskCanceledException) { return new Reply(null, "ЮKassa не ответила вовремя", true); }
+        catch (JsonException) { return new Reply(null, "Некорректный ответ ЮKassa", true); }
+    }
+
+    /// <summary>Чек 54-ФЗ: одна услуга «Оплата обучения», полный расчёт, ставка НДС из настроек.</summary>
+    private static Dictionary<string, object?> Receipt(string description, string value, string receiptContact, int vatCode) => new()
+    {
+        ["customer"] = receiptContact.Contains('@')
+            ? new Dictionary<string, object?> { ["email"] = receiptContact }
+            : new Dictionary<string, object?> { ["phone"] = receiptContact },
+        ["items"] = new[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["description"] = description,
+                ["quantity"] = "1.00",
+                ["amount"] = Money(value),
+                ["vat_code"] = vatCode,
+                ["payment_subject"] = "service",
+                ["payment_mode"] = "full_payment"
+            }
+        }
+    };
+
+    private static Dictionary<string, object?> Money(string value) =>
+        new() { ["value"] = value, ["currency"] = "RUB" };
+
+    private static string Short(string description) => description.Length > 128 ? description[..128] : description;
 
     public static async Task<CreateResult> CreatePaymentAsync(string shopId, string secret, double amount,
         string returnUrl, string description, Dictionary<string, string> metadata, string idempotenceKey,
         string receiptContact = "", int vatCode = 1)
     {
-        var shortDescription = description.Length > 128 ? description[..128] : description;
+        var shortDescription = Short(description);
         var value = amount.ToString("0.00", CultureInfo.InvariantCulture);
         var payload = new Dictionary<string, object?>
         {
-            ["amount"] = new Dictionary<string, object?>
-            {
-                ["value"] = value,
-                ["currency"] = "RUB"
-            },
+            ["amount"] = Money(value),
             ["capture"] = true,
-            ["confirmation"] = new Dictionary<string, object?>
-            {
-                ["type"] = "redirect",
-                ["return_url"] = returnUrl
-            },
+            ["confirmation"] = new Dictionary<string, object?> { ["type"] = "redirect", ["return_url"] = returnUrl },
             ["description"] = shortDescription,
             ["metadata"] = metadata
         };
-        if (receiptContact.Length > 0)
-        {
-            // чек 54-ФЗ: одна услуга «Оплата обучения», полный расчёт, ставка НДС из настроек
-            payload["receipt"] = new Dictionary<string, object?>
-            {
-                ["customer"] = receiptContact.Contains('@')
-                    ? new Dictionary<string, object?> { ["email"] = receiptContact }
-                    : new Dictionary<string, object?> { ["phone"] = receiptContact },
-                ["items"] = new[]
-                {
-                    new Dictionary<string, object?>
-                    {
-                        ["description"] = shortDescription,
-                        ["quantity"] = "1.00",
-                        ["amount"] = new Dictionary<string, object?>
-                        {
-                            ["value"] = value,
-                            ["currency"] = "RUB"
-                        },
-                        ["vat_code"] = vatCode,
-                        ["payment_subject"] = "service",
-                        ["payment_mode"] = "full_payment"
-                    }
-                }
-            };
-        }
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/payments");
-            request.Headers.Authorization = Basic(shopId, secret);
-            request.Headers.TryAddWithoutValidation("Idempotence-Key", idempotenceKey);
-            request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var response = await Http.SendAsync(request);
-            var text = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(text);
-            var root = doc.RootElement;
-            if (!response.IsSuccessStatusCode)
-                return new CreateResult(false, null, null, ErrorText(root, (int)response.StatusCode));
-            var id = Str(root, "id");
-            var url = "";
-            if (root.TryGetProperty("confirmation", out var conf) && conf.ValueKind == JsonValueKind.Object)
-                url = Str(conf, "confirmation_url");
-            if (id.Length == 0 || url.Length == 0)
-                return new CreateResult(false, null, null, "ЮKassa не вернула ссылку на оплату");
-            return new CreateResult(true, id, url, null);
-        }
-        catch (HttpRequestException)
-        {
-            return new CreateResult(false, null, null, "Нет связи с ЮKassa");
-        }
-        catch (TaskCanceledException)
-        {
-            return new CreateResult(false, null, null, "ЮKassa не ответила вовремя");
-        }
-        catch (JsonException)
-        {
-            return new CreateResult(false, null, null, "Некорректный ответ ЮKassa");
-        }
+        if (receiptContact.Length > 0) payload["receipt"] = Receipt(shortDescription, value, receiptContact, vatCode);
+        var reply = await SendAsync(HttpMethod.Post, "/payments", shopId, secret, payload, idempotenceKey);
+        if (!reply.Ok) return new CreateResult(false, null, null, reply.Error);
+        using var doc = reply.Doc!;
+        var root = doc.RootElement;
+        var id = Str(root, "id");
+        var url = "";
+        if (root.TryGetProperty("confirmation", out var conf) && conf.ValueKind == JsonValueKind.Object)
+            url = Str(conf, "confirmation_url");
+        if (id.Length == 0 || url.Length == 0)
+            return new CreateResult(false, null, null, "ЮKassa не вернула ссылку на оплату");
+        return new CreateResult(true, id, url, null);
     }
 
-    public static async Task<StatusResult> GetPaymentAsync(string shopId, string secret, string paymentId)
+    /// <summary>Платёж ЮKassa целиком: статус, сумма, описание, метаданные и контакт чека.</summary>
+    public static async Task<PaymentInfoResult> GetPaymentInfoAsync(string shopId, string secret, string paymentId)
     {
-        try
+        var reply = await SendAsync(HttpMethod.Get, "/payments/" + Uri.EscapeDataString(paymentId), shopId, secret);
+        if (!reply.Ok) return new PaymentInfoResult(false, null, reply.Error, reply.Retry);
+        using var doc = reply.Doc!;
+        var info = ParsePayment(doc.RootElement);
+        return info is null
+            ? new PaymentInfoResult(false, null, "Некорректный ответ ЮKassa")
+            : new PaymentInfoResult(true, info, null);
+    }
+
+    /// <summary>Список платежей ЮKassa за период (границы — UTC). Постранично, до maxPages страниц.</summary>
+    public static async Task<PaymentListResult> ListPaymentsAsync(string shopId, string secret,
+        DateTime fromUtc, DateTime toUtc, int maxPages = 10)
+    {
+        var items = new List<PaymentInfo>();
+        var cursor = "";
+        var query = "/payments?created_at.gte=" +
+            Uri.EscapeDataString(fromUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)) +
+            "&created_at.lt=" +
+            Uri.EscapeDataString(toUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)) +
+            "&limit=100";
+        for (var page = 0; page < maxPages; page++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                BaseUrl + "/payments/" + Uri.EscapeDataString(paymentId));
-            request.Headers.Authorization = Basic(shopId, secret);
-            using var response = await Http.SendAsync(request);
-            var text = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(text);
+            var reply = await SendAsync(HttpMethod.Get,
+                query + (cursor.Length > 0 ? "&cursor=" + Uri.EscapeDataString(cursor) : ""), shopId, secret);
+            if (!reply.Ok) return new PaymentListResult(false, null, false, reply.Error, reply.Retry);
+            using var doc = reply.Doc!;
             var root = doc.RootElement;
-            if (!response.IsSuccessStatusCode)
-                return new StatusResult(false, null, false, null, null, ErrorText(root, (int)response.StatusCode),
-                    Retry: (int)response.StatusCode is 429 or >= 500);
-            var status = Str(root, "status");
-            var paid = root.TryGetProperty("paid", out var paidEl) && paidEl.ValueKind == JsonValueKind.True;
-            double? value = null;
-            var currency = "";
-            if (root.TryGetProperty("amount", out var amountEl) && amountEl.ValueKind == JsonValueKind.Object)
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("items", out var arr) &&
+                arr.ValueKind == JsonValueKind.Array)
             {
-                var raw = Str(amountEl, "value");
-                if (double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed)) value = parsed;
-                currency = Str(amountEl, "currency");
+                foreach (var el in arr.EnumerateArray())
+                {
+                    var info = ParsePayment(el);
+                    if (info is not null) items.Add(info);
+                }
             }
-            return new StatusResult(true, status, paid, value, currency, null);
+            cursor = Str(root, "next_cursor");
+            if (cursor.Length == 0) return new PaymentListResult(true, items, false, null);
         }
-        catch (HttpRequestException)
+        return new PaymentListResult(true, items, true, null);
+    }
+
+    /// <summary>Создаёт возврат платежа в ЮKassa. Сумма — рубли, можно вернуть часть платежа.</summary>
+    public static async Task<RefundResult> CreateRefundAsync(string shopId, string secret, string paymentId,
+        double amount, string description, string idempotenceKey, string receiptContact = "", int vatCode = 1)
+    {
+        var shortDescription = Short(description);
+        var value = amount.ToString("0.00", CultureInfo.InvariantCulture);
+        var payload = new Dictionary<string, object?>
         {
-            return new StatusResult(false, null, false, null, null, "Нет связи с ЮKassa", Retry: true);
-        }
-        catch (TaskCanceledException)
+            ["payment_id"] = paymentId,
+            ["amount"] = Money(value),
+            ["description"] = shortDescription
+        };
+        if (receiptContact.Length > 0) payload["receipt"] = Receipt(shortDescription, value, receiptContact, vatCode);
+        var reply = await SendAsync(HttpMethod.Post, "/refunds", shopId, secret, payload, idempotenceKey);
+        if (!reply.Ok) return new RefundResult(false, null, null, null, null, reply.Error, reply.Retry);
+        using var doc = reply.Doc!;
+        var id = Str(doc.RootElement, "id");
+        if (id.Length == 0)
+            return new RefundResult(false, null, null, null, null, "ЮKassa не вернула номер возврата");
+        return new RefundResult(true, id, Str(doc.RootElement, "status"), null, null, null);
+    }
+
+    /// <summary>Статус возврата в ЮKassa: pending, succeeded или canceled.</summary>
+    public static async Task<RefundResult> GetRefundAsync(string shopId, string secret, string refundId)
+    {
+        var reply = await SendAsync(HttpMethod.Get, "/refunds/" + Uri.EscapeDataString(refundId), shopId, secret);
+        if (!reply.Ok) return new RefundResult(false, null, null, null, null, reply.Error, reply.Retry);
+        using var doc = reply.Doc!;
+        var root = doc.RootElement;
+        var (value, currency) = ParseAmount(root);
+        return new RefundResult(true, Str(root, "id"), Str(root, "status"), value, currency, null);
+    }
+
+    private static PaymentInfo? ParsePayment(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var id = Str(root, "id");
+        if (id.Length == 0) return null;
+        var paid = root.TryGetProperty("paid", out var paidEl) && paidEl.ValueKind == JsonValueKind.True;
+        var (value, currency) = ParseAmount(root);
+        var studentId = "";
+        if (root.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+            meta.TryGetProperty("student_id", out var sid))
+            studentId = sid.ValueKind switch
+            {
+                JsonValueKind.String => sid.GetString() ?? "",
+                JsonValueKind.Number => sid.GetRawText(),
+                _ => ""
+            };
+        var contact = "";
+        if (root.TryGetProperty("receipt", out var receipt) && receipt.ValueKind == JsonValueKind.Object &&
+            receipt.TryGetProperty("customer", out var customer) && customer.ValueKind == JsonValueKind.Object)
         {
-            return new StatusResult(false, null, false, null, null, "ЮKassa не ответила вовремя", Retry: true);
+            contact = Str(customer, "email");
+            if (contact.Length == 0) contact = Str(customer, "phone");
         }
-        catch (JsonException)
-        {
-            return new StatusResult(false, null, false, null, null, "Некорректный ответ ЮKassa", Retry: true);
-        }
+        return new PaymentInfo(id, Str(root, "status"), paid, value, currency, Str(root, "description"),
+            Str(root, "created_at"), studentId, contact);
+    }
+
+    private static (double? Value, string Currency) ParseAmount(JsonElement root)
+    {
+        if (!root.TryGetProperty("amount", out var amountEl) || amountEl.ValueKind != JsonValueKind.Object)
+            return (null, "");
+        var raw = Str(amountEl, "value");
+        double? value = double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+        return (value, Str(amountEl, "currency"));
     }
 
     private static AuthenticationHeaderValue Basic(string shopId, string secret) =>

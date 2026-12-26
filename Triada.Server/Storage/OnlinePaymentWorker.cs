@@ -82,5 +82,38 @@ public sealed class OnlinePaymentWorker : BackgroundService
                 _logger.LogWarning(ex, "online payment {Id} check failed", id);
             }
         }
+
+        // возвраты в обработке: проверяем так же, чтобы возврат дошёл без ручной кнопки
+        var refundIds = new List<long>();
+        using (var c = _db.Open())
+        {
+            if (!OnlinePayments.Ready(c)) return;
+            var from = DateTime.Now.AddDays(-MaxAgeDays).ToString("yyyy-MM-dd HH:mm:ss");
+            foreach (var row in c.Rows("""
+                SELECT id FROM online_refunds
+                WHERE status IN ('pending','processing')
+                  AND created_at>=@from
+                ORDER BY updated_at, id
+                LIMIT @limit
+                """, ("@from", from), ("@limit", BatchSize)))
+                refundIds.Add(Convert.ToInt64(row["id"]));
+        }
+
+        foreach (var id in refundIds)
+        {
+            if (ct.IsCancellationRequested) return;
+            try
+            {
+                using var c = _db.Open();
+                var (row, error, _) = await OnlinePayments.SyncRefundAsync(c, id, 0);
+                if (error is not null && row is not null &&
+                    Convert.ToString(row["status"]) is not ("succeeded" or "canceled" or "failed"))
+                    _logger.LogWarning("Online refund {Id}: {Error}", id, error);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "online refund {Id} check failed", id);
+            }
+        }
     }
 }

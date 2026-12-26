@@ -755,6 +755,31 @@ public static class FinanceApi
         return first.Value;
     }
 
+    /// <summary>
+    /// Возврат онлайн-платежа: отрицательная запись в payments с теми же абонементом и счётом,
+    /// что у исходного платежа. Пересчёт уменьшает оплату абонемента и открывает счёт снова,
+    /// а доход за месяц уменьшается на сумму возврата.
+    /// </summary>
+    public static long RefundPayment(SqliteConnection c, long ownerId, long studentId, long? originalPaymentId,
+        double amount, string paidOn, string comment)
+    {
+        if (amount <= 0) throw new ApiException("Сумма возврата должна быть больше нуля");
+        long? subscriptionId = null;
+        long? invoiceId = null;
+        if (originalPaymentId is not null)
+        {
+            var original = c.Row("SELECT student_id, subscription_id, invoice_id FROM payments WHERE id=@id",
+                ("@id", originalPaymentId));
+            if (original is not null && Convert.ToInt64(original["student_id"]) == studentId)
+            {
+                if (original["subscription_id"] is not null) subscriptionId = Convert.ToInt64(original["subscription_id"]);
+                if (original["invoice_id"] is not null) invoiceId = Convert.ToInt64(original["invoice_id"]);
+            }
+        }
+        return InsertPayment(c, ownerId, studentId, -Math.Round(amount, 2), "online", paidOn,
+            subscriptionId, invoiceId, "Возврат онлайн-оплаты", comment);
+    }
+
     public static void RecalcSubscription(SqliteConnection c, long? subscriptionId)
     {
         if (subscriptionId is null) return;

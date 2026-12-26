@@ -7,7 +7,7 @@ import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
   isHidden, sumOf, bindActivate, actionButton, bindAction,
-  METHOD_LABELS, ONLINE_PAYMENT_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
+  METHOD_LABELS, ONLINE_PAYMENT_LABELS, ONLINE_REFUND_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
 import {
   openTrialsModal, openWaitlistModal, openReconciliationModal
@@ -1456,6 +1456,7 @@ export async function RequestsPage(root) {
         <button class="chip" data-os="canceled" type="button">Отменён</button>
       </div>
       <input class="input" id="online-search" type="search" autocomplete="off" placeholder="Поиск по ученику: имя или телефон" style="max-width:320px">
+      <button class="btn btn-sm" id="online-reconcile-btn" type="button">Сверка с ЮKassa</button>
     </div>
     <div id="online-box"><div class="empty">Загрузка…</div></div>
     <div class="section-title" style="margin-top:24px">Заявки на заморозку</div>
@@ -1512,6 +1513,10 @@ export async function RequestsPage(root) {
       box.innerHTML = rows.length === 0 ? emptyState(filtered ? 'Платежи не найдены' : 'Онлайн-платежей нет') : rows.map((p) => {
         const [label, tone] = ONLINE_PAYMENT_LABELS[p.status] || [p.status, ''];
         const canSync = ['pending', 'waiting', 'processing'].includes(p.status);
+        const refunded = Number(p.refunded_amount || 0);
+        const left = Math.round((Number(p.amount) - refunded) * 100) / 100;
+        const canRefund = p.status === 'succeeded' && Number.isFinite(left) && left > 0.005;
+        const refunds = Array.isArray(p.refunds) ? p.refunds : [];
         return `<div class="card" style="margin-bottom:12px">
           <div class="card-head">
             <div>
@@ -1522,11 +1527,46 @@ export async function RequestsPage(root) {
           </div>
           ${p.error && p.status !== 'succeeded' ? `<div class="small" style="color:#ff9c9c">${esc(p.error)}</div>` : ''}
           ${p.paid_at ? `<div class="small muted" style="margin-top:6px">Зачтён: ${esc(fmtDateTime(p.paid_at))}</div>` : ''}
-          ${canSync ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>
+          ${Number.isFinite(refunded) && refunded > 0 ? `<div class="small muted" style="margin-top:4px">Возвращено: ${money(refunded)}</div>` : ''}
+          ${refunds.length ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${refunds.map((r) => {
+            const [rLabel, rTone] = ONLINE_REFUND_LABELS[r.status] || [r.status, ''];
+            const rActive = ['pending', 'processing'].includes(r.status);
+            return `<div class="small" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="badge ${rTone}">${esc(rLabel)}</span>
+              <span>Возврат ${money(r.amount)}</span>
+              <span class="muted">${esc(fmtDateTime(r.created_at))}${r.created_by_name ? ' · ' + esc(r.created_by_name) : ''}${r.reason ? ' · ' + esc(r.reason) : ''}</span>
+              ${r.error && rActive ? `<span style="color:#ff9c9c">${esc(r.error)}</span>` : ''}
+              ${rActive ? `<button class="btn btn-sm" data-refund-sync="${r.id}" type="button">Проверить возврат</button>` : ''}
+            </div>`;
+          }).join('')}</div>` : ''}
+          ${(canSync || canRefund) ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            ${canSync ? `<button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>` : ''}
+            ${canRefund ? `<button class="btn btn-danger btn-sm" data-online-refund="${p.id}" type="button">Вернуть деньги</button>` : ''}
           </div>` : ''}
         </div>`;
       }).join('');
+
+      box.querySelectorAll('[data-online-refund]').forEach((b) => {
+        b.onclick = () => openOnlineRefund(rows.find((x) => Number(x.id) === Number(b.dataset.onlineRefund)), async () => {
+          await Promise.all([loadOnline(), load()]);
+        });
+      });
+      box.querySelectorAll('[data-refund-sync]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = 'Проверяем…';
+          try {
+            const res = await api.post(`/api/admin/online-payments/refunds/${b.dataset.refundSync}/sync`);
+            if (res.status === 'succeeded') toast('Возврат оформлен', 'good');
+            else if (['canceled', 'failed'].includes(res.status)) toast(res.error || 'Возврат не оформлен', 'bad');
+            else toast('Возврат ещё в обработке. Попробуйте позже.', '');
+            await loadOnline();
+          } catch (e) {
+            toast(e.message, 'bad');
+            await loadOnline();
+          }
+        };
+      });
 
       box.querySelectorAll('[data-online-sync]').forEach((b) => {
         b.onclick = async () => {
@@ -1649,7 +1689,144 @@ export async function RequestsPage(root) {
     clearTimeout(onlineTimer);
     onlineTimer = setTimeout(loadOnline, 250);
   };
+  const reconcileBtn = root.querySelector('#online-reconcile-btn');
+  if (reconcileBtn) reconcileBtn.onclick = () => openOnlineReconcile(() => {
+    loadOnline();
+    load();
+  });
   await Promise.all([load(), loadOnline(), loadFreezes(), loadFreezeHistory()]);
+}
+
+/* Сверка онлайн-платежей с ЮKassa за период: расхождения и кнопка «Подтянуть оплату». */
+function openOnlineReconcile(onChanged) {
+  const to = todayISO();
+  const fromDate = new Date();
+  fromDate.setDate(fromDate.getDate() - 7);
+  const from = isoDate(fromDate);
+  const REASONS = {
+    not_in_triada: ['Нет в Триаде', 'bad'],
+    not_confirmed: ['Не подтверждён в ЮKassa', 'bad'],
+    not_credited: ['Оплачен в ЮKassa, не зачтён', 'warn'],
+    amount_mismatch: ['Сумма не совпадает', 'bad']
+  };
+  const m = openModal({
+    title: 'Сверка онлайн-платежей с ЮKassa',
+    wide: true,
+    content: `
+      <div class="form-row">
+        ${field({ name: 'from', label: 'С даты', type: 'date', value: from })}
+        ${field({ name: 'to', label: 'По дату', type: 'date', value: to })}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button class="btn btn-primary" data-act="check" type="button">Проверить</button>
+      </div>
+      <div class="small muted" style="margin-bottom:10px">Сверка сравнивает оплаченные платежи ЮKassa с платежами в Триаде за выбранные даты. Реквизиты и суммы повторно проверяются в ЮKassa.</div>
+      <div id="recon-result"><div class="empty">Выберите период и нажмите «Проверить»</div></div>`,
+    footer: `${btn('Закрыть', 'close')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const resultBox = r.querySelector('#recon-result');
+
+  const renderReport = (d) => {
+    const items = Array.isArray(d.items) ? d.items : [];
+    const headText = `В ЮKassa за период: ${Number(d.yookassa_count) || 0} · в Триаде: ${Number(d.local_count) || 0} · сходится: ${Number(d.ok_count) || 0} · расхождений: ${Number(d.problem_count) || items.length}`;
+    const warn = d.truncated ? '<div class="notice bad" style="margin-bottom:10px">ЮKassa вернула не все платежи за период. Уменьшите период сверки.</div>' : '';
+    const cards = items.length === 0 ? emptyState('Расхождений нет — платежи сходятся')
+      : items.map((it) => {
+        const [label, tone] = REASONS[it.problem] || [it.problem, ''];
+        const localLabel = it.local_status ? ((ONLINE_PAYMENT_LABELS[it.local_status] || [it.local_status])[0]) : '';
+        const when = it.created_at ? fmtDateTime(it.created_at) : '';
+        return `<div class="card" style="margin-bottom:10px;padding:12px">
+          <div class="card-head">
+            <div>
+              <h3>${money(it.amount)} · ${esc(it.student_name || 'Ученик не указан')}</h3>
+              <div class="small muted">ЮKassa: ${esc(it.provider_payment_id)}${it.provider_status ? ' · ' + esc(it.provider_status) : ''}${when ? ' · ' + esc(when) : ''}</div>
+            </div>
+            <div class="more"><span class="badge ${tone}">${esc(label)}</span></div>
+          </div>
+          ${it.description ? `<div class="small" style="color:#c9c8d2">${esc(it.description)}</div>` : ''}
+          <div class="small muted">${it.online_payment_id ? `Платёж в Триаде №${esc(it.online_payment_id)}${localLabel ? ' · ' + esc(localLabel) : ''}` : 'В Триаде платежа нет'}</div>
+          ${it.note ? `<div class="small muted">${esc(it.note)}</div>` : ''}
+          ${it.can_pull ? `<div style="margin-top:10px"><button class="btn btn-primary btn-sm" data-recon-pull="${esc(it.provider_payment_id)}" type="button">Подтянуть оплату</button></div>` : ''}
+        </div>`;
+      }).join('');
+    resultBox.innerHTML = `<div class="small" style="margin-bottom:10px">${esc(headText)}</div>${warn}${cards}`;
+    resultBox.querySelectorAll('[data-recon-pull]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        b.textContent = 'Зачисляем…';
+        try {
+          await api.post('/api/admin/online-payments/reconcile/pull', { provider_payment_id: b.dataset.reconPull });
+          toast('Оплата зачтена', 'good');
+          onChanged?.();
+          await run();
+        } catch (e) {
+          toast(e.message, 'bad');
+          b.disabled = false;
+          b.textContent = 'Подтянуть оплату';
+        }
+      };
+    });
+  };
+
+  const run = async () => {
+    const fromVal = r.querySelector('input[name="from"]').value;
+    const toVal = r.querySelector('input[name="to"]').value;
+    if (!fromVal || !toVal) return toast('Укажите даты начала и конца', 'bad');
+    resultBox.innerHTML = '<div class="empty">Проверяем в ЮKassa…</div>';
+    try {
+      const d = await api.get(`/api/admin/online-payments/reconcile?from=${encodeURIComponent(fromVal)}&to=${encodeURIComponent(toVal)}`);
+      renderReport(d);
+    } catch (e) {
+      resultBox.innerHTML = errorNotice(e, 'Не удалось выполнить сверку');
+    }
+  };
+  r.querySelector('[data-act="check"]').onclick = run;
+}
+
+function openOnlineRefund(p, onSaved) {
+  if (!p) return;
+  const refunded = Number(p.refunded_amount || 0);
+  const left = Math.max(0, Math.round((Number(p.amount) - refunded) * 100) / 100);
+  const m = openModal({
+    title: `Возврат денег · ${p.student_name}`,
+    content: `
+      <div class="kv"><span class="k">Ученик</span><span>${esc(p.student_name)}</span></div>
+      <div class="kv"><span class="k">Платёж</span><span>${money(p.amount)} · ${esc(fmtDateTime(p.created_at))}</span></div>
+      ${Number.isFinite(refunded) && refunded > 0 ? `<div class="kv"><span class="k">Уже возвращено</span><span>${money(refunded)}</span></div>` : ''}
+      <div class="kv"><span class="k">Можно вернуть</span><span>${money(left)}</span></div>
+      <div class="form-row">
+        ${field({ name: 'amount', label: 'Сумма возврата, ₽', type: 'number', min: 1, step: 50, value: left })}
+        ${field({ name: 'reason', label: 'Причина (необязательно)' })}
+      </div>
+      <div class="small muted">Деньги вернутся тем же способом, которым платили. Возврат уменьшит оплаты ученика: долг по абонементу или счёту вырастет на сумму возврата.</div>`,
+    footer: `${btn('Отмена', 'close')}${btn('Вернуть деньги', 'save', 'btn-danger')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  r.querySelector('[data-act="save"]').onclick = async () => {
+    const v = formValues(r);
+    const amount = Number(v.amount);
+    if (!(amount > 0)) return toast('Укажите сумму возврата', 'bad');
+    if (amount > left + 0.005) return toast('Сумма больше доступной к возврату', 'bad');
+    const saveBtn = r.querySelector('[data-act="save"]');
+    saveBtn.disabled = true;
+    try {
+      const res = await api.post(`/api/admin/online-payments/${p.id}/refund`, {
+        amount, reason: String(v.reason || '').trim()
+      });
+      if (res.status === 'succeeded') toast('Возврат оформлен', 'good');
+      else if (res.status === 'failed') toast(res.error || 'Не удалось оформить возврат', 'bad');
+      else toast(res.error ? 'Возврат создаётся. ' + res.error : 'Возврат создаётся в ЮKassa', '');
+      m.close();
+      onSaved();
+    } catch (e) {
+      toast(e.message, 'bad');
+      saveBtn.disabled = false;
+      onSaved();
+    }
+  };
 }
 
 function openConfirmRequest(req, onSaved) {

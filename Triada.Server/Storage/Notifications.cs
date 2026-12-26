@@ -25,6 +25,7 @@ public static class Notify
         new("subscriptions", "Абонементы заканчиваются", "Напоминания ученику, родителям и сотрудникам", new[] { "owner", "admin" }),
         new("trials", "Пробные занятия", "Пробные на сегодня", new[] { "owner", "admin" }),
         new("payments", "Оплаты приняты", "Ученику и родителям после внесения оплаты", new[] { "student", "parent" }),
+        new("online_payments", "Онлайн-оплаты", "Оплата в кабинете прошла, не прошла или отменена", new[] { "owner", "admin" }),
         new("lessons", "Отмена занятий", "Форс-мажор и отменённые занятия", new[] { "student", "parent", "trainer" }),
         new("announcements", "Объявления", "Новое объявление школы", new[] { "student", "parent", "trainer" }),
         new("test", "Тестовые сообщения", "Проверка доставки из «Настройки сообщений»", new[] { "owner", "admin", "developer", "trainer", "student", "parent" }),

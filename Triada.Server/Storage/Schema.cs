@@ -628,6 +628,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_payments_provider ON online_payments
 CREATE TABLE IF NOT EXISTS online_payment_events (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   online_payment_id   INTEGER,
+  online_refund_id    INTEGER,
   provider            TEXT NOT NULL DEFAULT 'yookassa',
   provider_payment_id TEXT NOT NULL DEFAULT '',
   event               TEXT NOT NULL DEFAULT '',
@@ -637,6 +638,27 @@ CREATE TABLE IF NOT EXISTS online_payment_events (
   created_at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_online_payment_events_payment ON online_payment_events(online_payment_id);
+
+-- возвраты онлайн-платежей через ЮKassa: полная сумма или часть
+CREATE TABLE IF NOT EXISTS online_refunds (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  online_payment_id  INTEGER NOT NULL REFERENCES online_payments(id) ON DELETE CASCADE,
+  provider           TEXT NOT NULL DEFAULT 'yookassa',
+  provider_refund_id TEXT NOT NULL DEFAULT '',
+  amount             REAL NOT NULL DEFAULT 0,
+  currency           TEXT NOT NULL DEFAULT 'RUB',
+  status             TEXT NOT NULL DEFAULT 'pending', -- pending | processing | succeeded | canceled | failed
+  reason             TEXT NOT NULL DEFAULT '',
+  payment_id         INTEGER, -- отрицательный платёж в payments: возврат уменьшает оплаты ученика
+  created_by         INTEGER,
+  processed_by       INTEGER,
+  error              TEXT NOT NULL DEFAULT '',
+  created_at         TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_online_refunds_payment ON online_refunds(online_payment_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(provider_refund_id)
+  WHERE provider_refund_id <> '';
 """;
 
     public static void Apply(SqliteConnection c)
@@ -688,7 +710,8 @@ CREATE INDEX IF NOT EXISTS ix_online_payment_events_payment ON online_payment_ev
                      "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0",
                      "ALTER TABLE students ADD COLUMN payment_promise_on TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''",
-                     "ALTER TABLE online_payments ADD COLUMN receipt_contact TEXT NOT NULL DEFAULT ''"
+                     "ALTER TABLE online_payments ADD COLUMN receipt_contact TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE online_payment_events ADD COLUMN online_refund_id INTEGER"
                  })
         {
             try { c.Exec(sql); }

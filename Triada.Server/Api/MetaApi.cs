@@ -18,6 +18,9 @@ public static class MetaApi
             using var c = db.Open();
             var settings = c.Rows("SELECT key, value FROM settings")
                 .ToDictionary(r => (string)r["key"]!, r => (string?)r["value"] ?? "");
+            // ключи платёжного сервиса нужны только серверу
+            settings.Remove("yookassa_secret_key");
+            settings.Remove("yookassa_shop_id");
 
             object school = PublicSettings
                 .Where(settings.ContainsKey)
@@ -88,6 +91,9 @@ public static class MetaApi
             {
                 school,
                 settings,
+                // онлайн-оплата доступна в кабинете, только когда включена и настроена
+                online_payments = OnlinePayments.Ready(c),
+                online_receipts = OnlinePayments.ReceiptsEnabled(c),
                 test_stand = TestStand,
                 today = Db.Today(),
                 now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm"),

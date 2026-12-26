@@ -587,6 +587,23 @@ td.num, th.num { text-align: right; white-space: nowrap; }
   .cal-lesson { font-size: 10px; }
   .modal { padding: 18px; }
   .toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+  /* онлайн-платежи на телефоне: строки-карточки, статус и кнопка видны без прокрутки вбок */
+  .online-pay-table { min-width: 0; }
+  .online-pay-table thead { display: none; }
+  .online-pay-table tbody { display: block; }
+  .online-pay-table tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px;
+    padding: 10px 12px; border-bottom: 1px solid var(--line);
+  }
+  .online-pay-table tbody tr:last-child { border-bottom: 0; }
+  .online-pay-table td { border: 0; padding: 0; text-align: left; min-width: 0; }
+  .online-pay-table td:nth-child(1) { grid-column: 1; order: 1; font-size: 12px; color: var(--muted); }
+  .online-pay-table td:nth-child(2) { grid-column: 1 / -1; order: 2; }
+  .online-pay-table td:nth-child(3) { grid-column: 1; order: 3; font-weight: 700; }
+  .online-pay-table td:nth-child(4) { grid-column: 2; order: 3; text-align: right; }
+  .online-pay-table td:nth-child(5) { grid-column: 1 / -1; order: 4; padding-top: 4px; }
+  .online-pay-table td:nth-child(5):empty { display: none; }
+  .online-pay-table td:nth-child(5) .btn { width: 100%; }
 }
 
 /* ---------- режим разработчика ---------- */

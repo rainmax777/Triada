@@ -16,6 +16,21 @@ jobs:
         shell: pwsh
         run: ./tools/tests/run-tests.ps1
 
+  server:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Server tests
+        shell: pwsh
+        run: dotnet run --project tests/Triada.Tests -c Release
+
   feed:
     if: github.ref == 'refs/heads/releases'
     runs-on: windows-latest

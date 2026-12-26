@@ -3,7 +3,7 @@ import { state, setting } from './store.js';
 import {
   esc, money, fmtDate, fmtTime, fmtDateTime, isoDate, todayISO, Calendar, openModal, confirmBox, field, formValues,
   toast, attendanceBadge, lessonStatusBadge, subscriptionBadge, emptyState, plural, methodBadge, METHOD_LABELS,
-  sumMoney, errorNotice, listToolbar, bindListToolbar, scrollToDay, daysTodayFirst, bindActivate
+  ONLINE_PAYMENT_LABELS, sumMoney, errorNotice, listToolbar, bindListToolbar, scrollToDay, daysTodayFirst, bindActivate
 } from './ui.js';
 
 const CHILD_KEY = 'triada.child';
@@ -612,6 +612,8 @@ export async function MePaymentsPage(root) {
   let current = pickChild(children);
   const details = setting('payment_details', '');
   const sbpUrl = sbpPaymentUrl();
+  const onlineReady = !!state.meta?.online_payments;
+  let onlineAutoSynced = false;
 
   root.innerHTML = `<div class="page-head">
       <div><h1>Оплата</h1><div class="desc">Абонементы, счета и история платежей</div></div>
@@ -623,7 +625,9 @@ export async function MePaymentsPage(root) {
         <div class="card-head"><h3>Как оплатить</h3></div>
         <div class="small" style="white-space:pre-line;color:#c9c8d2">${esc(details || 'Реквизиты уточните у администратора школы.')}</div>
         <div class="kv" style="margin-top:14px"><span class="k">Телефон школы</span><span>${esc(setting('phone', ''))}</span></div>
-        ${sbpUrl ? `<a class="btn btn-primary btn-block" href="${esc(sbpUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:14px">Оплатить онлайн по СБП</a>` : ''}
+        ${onlineReady ? `<button class="btn btn-primary btn-block" data-act="online-pay" type="button" style="margin-top:14px">Оплатить онлайн картой или СБП</button>
+        <div class="small muted" style="margin-top:8px">Оплата на защищённой странице ЮKassa. Платёж зачтётся в абонемент автоматически.</div>` : ''}
+        ${sbpUrl ? `<a class="btn ${onlineReady ? '' : 'btn-primary '}btn-block" href="${esc(sbpUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:${onlineReady ? '10px' : '14px'}">Оплатить онлайн по СБП</a>` : ''}
         <div class="small muted" style="margin-top:8px">После оплаты нажмите «Сообщить об оплате», чтобы школа зачла платёж.</div>
         <button class="btn btn-block" data-act="report" type="button" style="margin-top:10px">Сообщить об оплате</button>
       </div>
@@ -634,11 +638,12 @@ export async function MePaymentsPage(root) {
     const debtBox = root.querySelector('#debt-box');
     const dataBox = root.querySelector('#data-box');
     try {
-      const [subs, invoices, payments, requests] = await Promise.all([
+      const [subs, invoices, payments, requests, online] = await Promise.all([
         api.get(`/api/me/subscriptions?studentId=${current.id}`),
         api.get(`/api/me/invoices?studentId=${current.id}`),
         api.get(`/api/me/payments?studentId=${current.id}`),
-        api.get(`/api/me/payment-requests?studentId=${current.id}`)
+        api.get(`/api/me/payment-requests?studentId=${current.id}`),
+        api.get(`/api/me/online-payments?studentId=${current.id}`)
       ]);
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
       const open = invoices.filter((i) => i.status === 'open' && !i.subscription_id);
@@ -681,36 +686,75 @@ export async function MePaymentsPage(root) {
               : '<span class="badge warn">Ждёт подтверждения</span>'}</td>
             <td class="small muted">${esc(r.comment || '')}</td>
           </tr>`).join('')}</tbody>
+        </table></div>`}
+
+        <div class="section-title">Онлайн-платежи</div>
+        ${online.length === 0 ? emptyState('Онлайн-платежей нет') : `
+        <div class="table-wrap"><table class="online-pay-table">
+          <thead><tr><th>Дата</th><th>Назначение</th><th class="num">Сумма</th><th>Статус</th><th></th></tr></thead>
+          <tbody>${online.map((p) => {
+            const [label, tone] = ONLINE_PAYMENT_LABELS[p.status] || [p.status, ''];
+            const canSync = ['pending', 'waiting', 'processing'].includes(p.status);
+            return `<tr>
+              <td class="nowrap">${esc(fmtDate(p.created_at))}</td>
+              <td>${esc(p.description || 'Онлайн-оплата')}${p.error && p.status !== 'succeeded' ? `<div class="small muted">${esc(p.error)}</div>` : ''}</td>
+              <td class="num strong">${money(p.amount)}</td>
+              <td><span class="badge ${tone}">${esc(label)}</span></td>
+              <td class="num">${canSync ? `<button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>` : ''}</td>
+            </tr>`;
+          }).join('')}</tbody>
         </table></div>`}`;
+
+      dataBox.querySelectorAll('[data-online-sync]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          try {
+            const res = await api.post(`/api/me/online-payments/${b.dataset.onlineSync}/sync`, { studentId: current.id });
+            if (res.status === 'succeeded') toast('Оплата получена. Платёж зачтён.', 'good');
+            else if (res.status === 'canceled') toast('Оплата не завершена.', 'bad');
+            else toast('Оплата пока не поступила. Попробуйте позже.', '');
+            await load();
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
+      });
+
+      // после возврата с ЮKassa один раз проверяем ожидающие платежи
+      const waiting = online.filter((p) => ['pending', 'waiting', 'processing'].includes(p.status));
+      if (waiting.length > 0 && !onlineAutoSynced) {
+        onlineAutoSynced = true;
+        try {
+          const results = await Promise.all(waiting.slice(0, 3).map((p) =>
+            api.post(`/api/me/online-payments/${p.id}/sync`, { studentId: current.id }).catch(() => null)));
+          if (results.some((r) => r && (r.status === 'succeeded' || r.status === 'canceled'))) await load();
+        } catch { /* проверим кнопкой */ }
+      }
     } catch (e) {
       debtBox.innerHTML = `${errorNotice(e)}`;
     }
   }
 
-  async function openReport() {
+  // Общая форма выбора группы и абонемента: заявка на оплату и онлайн-оплата.
+  async function openPlanPicker({ title, intro, extra = '', submitLabel, busyLabel = 'Отправляем…', submit }) {
     const [groups, tariffs] = await Promise.all([
       api.get(`/api/me/groups?studentId=${current.id}`),
       api.get(`/api/me/tariffs?studentId=${current.id}`)
     ]);
     const canPay = (state.meta?.tariffs || []).some((t) => t.active && (t.kind === 'lessons' || t.kind === 'monthly'));
+    const hasPlans = canPay && groups.length > 0;
     const m = openModal({
-      title: 'Выбрать абонемент и сообщить об оплате',
+      title,
       content: `
-        <p class="small muted">Выберите абонемент и группу. Если по группе уже действует абонемент, новый начнётся после его окончания.</p>
-        ${!canPay || groups.length === 0
+        <p class="small muted">${intro}</p>
+        ${!hasPlans
           ? '<div class="notice bad">Нет доступных тарифов или групп. Обратитесь к администратору школы.</div>'
           : `${field({ name: 'group_id', label: 'Группа', type: 'select', required: true,
               options: [{ value: '', label: '— выберите группу —' }, ...groups.map((g) => ({ value: g.id, label: g.name }))] })}
             ${field({ name: 'tariff_id', label: 'Абонемент', type: 'select', required: true,
               options: [{ value: '', label: '— сначала выберите группу —' }] })}
             <div id="offer-box" class="notice" style="margin-bottom:14px">Выберите группу и абонемент, чтобы увидеть цену.</div>
-            ${field({ name: 'method', label: 'Способ оплаты', type: 'select', options: [
-              { value: 'transfer', label: 'Перевод (СБП / карта)' }, { value: 'cash', label: 'Наличные в зале' }
-            ] })}
-            ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2, placeholder: 'Например: перевёл 4800, плательщик Агеева О.' })}
-            <div class="notice" style="margin-top:6px">Реквизиты: ${esc(setting('payment_details', 'уточните у администратора'))}</div>`}`,
+            ${extra}`}`,
       footer: `<button class="btn" data-act="close" type="button">Отмена</button>
-        ${groups.length ? '<button class="btn btn-primary" data-act="send" type="button">Отправить заявку</button>' : ''}`
+        ${hasPlans ? `<button class="btn btn-primary" data-act="submit" type="button">${esc(submitLabel)}</button>` : ''}`
     });
     const r = m.root;
     r.querySelector('[data-act="close"]').onclick = () => m.close();
@@ -750,23 +794,68 @@ export async function MePaymentsPage(root) {
       planSel.onchange = loadOffer;
     }
 
-    const send = r.querySelector('[data-act="send"]');
-    if (send) send.onclick = async () => {
-      const v = formValues(r);
-      if (!v.tariff_id || !v.group_id) return toast('Выберите абонемент и группу', 'bad');
+    const btn = r.querySelector('[data-act="submit"]');
+    if (btn) btn.onclick = async () => {
+      if (!planSel || !groupSel || !planSel.value || !groupSel.value)
+        return toast('Выберите абонемент и группу', 'bad');
+      btn.disabled = true;
+      btn.textContent = busyLabel;
       try {
+        await submit({ groupId: Number(groupSel.value), tariffId: Number(planSel.value), root: r, close: m.close });
+      } catch (e) {
+        toast(e.message, 'bad');
+        btn.disabled = false;
+        btn.textContent = submitLabel;
+      }
+    };
+  }
+
+  async function openReport() {
+    await openPlanPicker({
+      title: 'Выбрать абонемент и сообщить об оплате',
+      intro: 'Выберите абонемент и группу. Если по группе уже действует абонемент, новый начнётся после его окончания.',
+      submitLabel: 'Отправить заявку',
+      extra: `${field({ name: 'method', label: 'Способ оплаты', type: 'select', options: [
+          { value: 'transfer', label: 'Перевод (СБП / карта)' }, { value: 'cash', label: 'Наличные в зале' }
+        ] })}
+        ${field({ name: 'comment', label: 'Комментарий', type: 'textarea', rows: 2, placeholder: 'Например: перевёл 4800, плательщик Агеева О.' })}
+        <div class="notice" style="margin-top:6px">Реквизиты: ${esc(setting('payment_details', 'уточните у администратора'))}</div>`,
+      submit: async ({ groupId, tariffId, root, close }) => {
+        const v = formValues(root);
         await api.post('/api/me/payment-requests', {
-          studentId: current.id,
-          tariffId: Number(v.tariff_id),
-          groupId: Number(v.group_id),
-          method: v.method,
-          comment: v.comment || ''
+          studentId: current.id, tariffId, groupId, method: v.method, comment: v.comment || ''
         });
         toast('Заявка отправлена. Администратор подтвердит оплату.', 'good');
-        m.close();
+        close();
         load();
-      } catch (e) { toast(e.message, 'bad'); }
-    };
+      }
+    });
+  }
+
+  async function openOnlinePay() {
+    const receipts = !!state.meta?.online_receipts;
+    // один ключ на открытую форму: повторная отправка не создаст второй платёж
+    const requestKey = `online-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    await openPlanPicker({
+      title: 'Оплатить онлайн',
+      intro: 'Выберите абонемент и группу. Оплата пройдёт на защищённой странице ЮKassa: банковская карта, СБП или другой способ. После оплаты платёж зачтётся автоматически.',
+      extra: receipts
+        ? field({ name: 'contact', label: 'Email или телефон для чека', required: true,
+            value: state.user?.email || state.user?.phone || '',
+            placeholder: 'например, ivan@mail.ru или +7 900 000-00-00' })
+        : '',
+      submitLabel: 'Перейти к оплате',
+      busyLabel: 'Готовим оплату…',
+      submit: async ({ groupId, tariffId, root }) => {
+        const contact = receipts ? String(formValues(root).contact || '').trim() : '';
+        if (receipts && !contact) throw new Error('Укажите email или телефон для чека');
+        const res = await api.postOnce('/api/me/online-payments', {
+          studentId: current.id, tariffId, groupId, contact
+        }, requestKey);
+        if (!res.confirmation_url) throw new Error('Не удалось получить ссылку на оплату');
+        window.location.href = res.confirmation_url;
+      }
+    });
   }
 
   function mountChild() {
@@ -774,6 +863,8 @@ export async function MePaymentsPage(root) {
     bindChildSelector(root, children, current.id, (c) => { current = c; mountChild(); load(); });
   }
 
+  const onlineBtn = root.querySelector('[data-act="online-pay"]');
+  if (onlineBtn) onlineBtn.onclick = openOnlinePay;
   root.querySelector('[data-act="report"]').onclick = openReport;
   mountChild();
   await load();

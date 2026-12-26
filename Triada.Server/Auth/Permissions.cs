@@ -77,6 +77,7 @@ public static class Permissions
         if (Is(p, "/api/admin/lessons")) return "references";
         if (Is(p, "/api/admin/payments") || Is(p, "/api/admin/subscriptions") ||
             Is(p, "/api/admin/requests") || Is(p, "/api/admin/freeze-requests") ||
+            Is(p, "/api/admin/online-payments") ||
             Is(p, "/api/admin/finance")) return "finance";
         if (Is(p, "/api/students/")) return "students";
         if (Is(p, "/api/admin/export")) return "exports";

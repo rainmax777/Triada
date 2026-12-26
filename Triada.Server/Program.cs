@@ -224,6 +224,8 @@ builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddHostedService<BackupWorker>();
 builder.Services.AddHostedService<ReminderWorker>();
+// фоновая проверка ожидающих онлайн-платежей: оплата зачисляется и без уведомления от ЮKassa
+builder.Services.AddHostedService<OnlinePaymentWorker>();
 builder.Services.AddHostedService<SessionCleanupWorker>();
 builder.Services.AddHostedService<UpdatePackageCleanupWorker>();
 builder.Services.AddHostedService<ReleaseWorker>();
@@ -390,6 +392,7 @@ AuthApi.Map(app);
 MetaApi.Map(app);
 DashboardApi.Map(app);
 MeApi.Map(app);
+OnlinePaymentsApi.Map(app);
 CalendarApi.Map(app);
 AbsenceApi.Map(app);
     TrainerApi.Map(app);

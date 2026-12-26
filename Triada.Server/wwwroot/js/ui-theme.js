@@ -75,6 +75,11 @@ const toHex = (rgb) => '#' + rgb.map((x) => Math.max(0, Math.min(255, Math.round
 const mix = (a, b, t) => a.map((x, i) => x * (1 - t) + b[i] * t);
 const rgba = (rgb, a) => `rgba(${rgb.map((x) => Math.round(x)).join(', ')}, ${a})`;
 const lum = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+/* Относительная яркость по WCAG: по ней выбираем цвет текста на акценте. */
+const relLum = ([r, g, b]) => {
+  const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
 const isGray = (hex) => { const [r, g, b] = hexToRgb(hex); return r === g && g === b; };
 
 /* Все цвета интерфейса собираются из фона, акцента и дополнительных цветов. */
@@ -84,7 +89,8 @@ export function buildPalette(bgHex, accentHex, extra = null) {
   const white = [255, 255, 255];
   const black = [0, 0, 0];
   const dark = lum(bg) < 0.5;
-  const accentLum = lum(accent);
+  // Белый текст на акценте оставляем, только если контраст не ниже 3:1; иначе тёмный.
+  const whiteContrast = (relLum(white) + 0.05) / (relLum(accent) + 0.05);
   const lightText = (c, t) => toHex(dark ? mix(c, white, t) : mix(c, black, t));
   // Цвет каждой группы: основной цвет и его оттенки (подложки, рамки, текст).
   const extraVars = {};
@@ -97,7 +103,7 @@ export function buildPalette(bgHex, accentHex, extra = null) {
   };
   addExtra('gold', { 'gold-line': 0.07 }, {});
   addExtra('violet', { 'violet-soft': 0.14, 'violet-soft-2': 0.16 }, { 'violet-text': 0.35 });
-  addExtra('sky', { 'info-soft': 0.12, 'info-soft-2': 0.18 }, { 'info-text': 0.38, 'info-text-2': 0.5 });
+  addExtra('sky', { 'info-soft': 0.12, 'info-soft-2': 0.18 }, { 'info-text': 0.42, 'info-text-2': 0.52 });
   addExtra('good',
     { 'good-soft': 0.12, 'good-soft-2': 0.22, 'good-border': 0.38, 'good-border-2': 0.35, 'good-bg': 0.07 },
     { 'good-text': 0.38, 'good-text-2': 0.5 });
@@ -206,7 +212,7 @@ export function buildPalette(bgHex, accentHex, extra = null) {
     '--accent-hover': toHex(dark ? mix(accent, white, 0.18) : mix(accent, black, 0.12)),
     '--accent-deep': toHex(mix(accent, black, 0.45)),
     '--accent-badge': toHex(dark ? mix(accent, white, 0.35) : mix(accent, black, 0.15)),
-    '--on-accent': accentLum > 0.62 ? '#111115' : '#ffffff',
+    '--on-accent': whiteContrast >= 3 ? '#ffffff' : '#111115',
     ...extraVars,
     ...monoVars
   };

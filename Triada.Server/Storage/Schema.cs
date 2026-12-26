@@ -594,6 +594,49 @@ CREATE TABLE IF NOT EXISTS student_media (
   created_at    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_student_media_student ON student_media(student_id);
+
+-- онлайн-оплата через платёжный сервис (ЮKassa): от создания до зачисления
+CREATE TABLE IF NOT EXISTS online_payments (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by          INTEGER,
+  processed_by        INTEGER,
+  payment_request_id  INTEGER,
+  tariff_id           INTEGER,
+  group_id            INTEGER,
+  subscription_id     INTEGER,
+  invoice_id          INTEGER,
+  amount              REAL NOT NULL DEFAULT 0,
+  currency            TEXT NOT NULL DEFAULT 'RUB',
+  provider            TEXT NOT NULL DEFAULT 'yookassa',
+  provider_payment_id TEXT NOT NULL DEFAULT '',
+  confirmation_url    TEXT NOT NULL DEFAULT '',
+  receipt_contact     TEXT NOT NULL DEFAULT '', -- email или телефон покупателя для чека 54-ФЗ
+  status              TEXT NOT NULL DEFAULT 'pending', -- pending | waiting | processing | succeeded | canceled | failed
+  description         TEXT NOT NULL DEFAULT '',
+  payment_id          INTEGER,
+  paid_at             TEXT NOT NULL DEFAULT '',
+  error               TEXT NOT NULL DEFAULT '',
+  created_at          TEXT NOT NULL DEFAULT '',
+  updated_at          TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_online_payments_student ON online_payments(student_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_online_payments_provider ON online_payments(provider_payment_id)
+  WHERE provider_payment_id <> '';
+
+-- журнал уведомлений (вебхуков) платёжного сервиса
+CREATE TABLE IF NOT EXISTS online_payment_events (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  online_payment_id   INTEGER,
+  provider            TEXT NOT NULL DEFAULT 'yookassa',
+  provider_payment_id TEXT NOT NULL DEFAULT '',
+  event               TEXT NOT NULL DEFAULT '',
+  status              TEXT NOT NULL DEFAULT '',
+  payload             TEXT NOT NULL DEFAULT '',
+  ip                  TEXT NOT NULL DEFAULT '',
+  created_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_online_payment_events_payment ON online_payment_events(online_payment_id);
 """;
 
     public static void Apply(SqliteConnection c)
@@ -644,7 +687,8 @@ CREATE INDEX IF NOT EXISTS ix_student_media_student ON student_media(student_id)
                      "ALTER TABLE push_deliveries ADD COLUMN shown_at TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE students ADD COLUMN can_pay INTEGER NOT NULL DEFAULT 0",
                      "ALTER TABLE students ADD COLUMN payment_promise_on TEXT NOT NULL DEFAULT ''",
-                     "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''"
+                     "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE online_payments ADD COLUMN receipt_contact TEXT NOT NULL DEFAULT ''"
                  })
         {
             try { c.Exec(sql); }
@@ -745,6 +789,12 @@ CREATE INDEX IF NOT EXISTS ix_student_media_student ON student_media(student_id)
             ("site", "88triada88.orgs.biz"),
             ("payment_details", "Перевод по СБП: +7 (977) 930-30-06 (получатель — школа ТриадА). В комментарии укажите фамилию ученика и период абонемента."),
             ("sbp_payment_url", "https://qr.nspk.ru/AS1A000FPGGBTSVS84VRQ60HL0EB9DHJ?type=01&bank=100000000111&crc=5547"),
+            ("online_payments_enabled", "0"),
+            ("yookassa_shop_id", ""),
+            ("yookassa_secret_key", ""),
+            ("online_payments_return_url", ""),
+            ("yookassa_receipt_enabled", "0"),
+            ("yookassa_vat_code", "1"),
             ("currency", "₽"),
             ("absent_deducts_lesson", "0"),
             ("subscription_warning_days", "7"),

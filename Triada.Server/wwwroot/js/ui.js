@@ -232,6 +232,10 @@ export function lessonStatusBadge(status) {
 }
 
 export const METHOD_LABELS = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', online: 'Онлайн' };
+export const ONLINE_PAYMENT_LABELS = {
+  pending: ['Создаётся', 'warn'], waiting: ['Ждёт оплаты', 'warn'], processing: ['Обрабатывается', 'warn'],
+  succeeded: ['Оплачено', 'good'], canceled: ['Отменён', 'bad'], failed: ['Ошибка', 'bad']
+};
 export const PAY_TYPE_LABELS = { percent: 'Процент от платежей', per_lesson: 'За проведённое занятие', fixed: 'Фиксированный оклад' };
 export const EXPENSE_LABELS = { rent: 'Аренда', equipment: 'Оборудование', repair: 'Ремонт', salary: 'Зарплата', marketing: 'Реклама', other: 'Прочее' };
 export const AUDIENCE_LABELS = { all: 'Все', trainers: 'Преподаватели', students: 'Ученики', parents: 'Родители', group: 'Группа' };

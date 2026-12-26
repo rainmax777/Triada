@@ -435,44 +435,54 @@ public static class MeApi
             var studentId = ResolveStudent(ctx, db, body.LngOrNull("studentId"));
             if (studentId == 0) return Api.Fail("Ученик не найден");
             using var c = db.Open();
-            var tariffId = body.LngOrNull("tariffId");
-            var groupId = body.LngOrNull("groupId");
-            var amount = body.Dbl("amount");
-            if (tariffId is not null)
-            {
-                var offer = SubscriptionOffer(c, studentId, tariffId, groupId);
-                amount = Convert.ToDouble(offer["price"]);
-            }
-            if (amount <= 0) return Api.Fail("Укажите сумму");
-            if (amount > 500000) return Api.Fail("Слишком большая сумма");
-            // если абонемент не выбран, привязываем единственный активный автоматически
-            var subscriptionId = body.LngOrNull("subscriptionId");
-            if (subscriptionId is null && tariffId is null)
-            {
-                var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
-                    ("@s", studentId));
-                if (active.Count == 1) subscriptionId = Convert.ToInt64(active[0]["id"]);
-            }
-            var id = c.Insert("payment_requests", new Dictionary<string, object?>
-            {
-                ["student_id"] = studentId,
-                ["created_by"] = user.Id,
-                ["tariff_id"] = tariffId,
-                ["group_id"] = groupId,
-                ["amount"] = Math.Round(amount, 2),
-                ["subscription_id"] = subscriptionId,
-                ["invoice_id"] = body.LngOrNull("invoiceId"),
-                ["method"] = body.Str("method", "transfer"),
-                ["comment"] = body.Str("comment"),
-                ["status"] = "new",
-                ["created_at"] = Db.Now()
-            });
-            Audit.Write(c, user.Id, "payment_request", "payment_request", id, $"Сумма {amount}");
+            var (id, _) = CreatePaymentRequest(c, user.Id, studentId,
+                body.LngOrNull("tariffId"), body.LngOrNull("groupId"), body.Dbl("amount"),
+                body.Str("method", "transfer"), body.Str("comment"),
+                body.LngOrNull("subscriptionId"), body.LngOrNull("invoiceId"));
             return Api.Ok(new { id });
         });
     }
 
-    private static Dictionary<string, object?> SubscriptionOffer(SqliteConnection c, long studentId,
+    /// <summary>Заявка на оплату из кабинета: сумма берётся из выбранного тарифа или из запроса.</summary>
+    public static (long Id, double Amount) CreatePaymentRequest(SqliteConnection c, long createdBy, long studentId,
+        long? tariffId, long? groupId, double requestedAmount, string method, string comment,
+        long? subscriptionId, long? invoiceId)
+    {
+        var amount = requestedAmount;
+        if (tariffId is not null)
+        {
+            var offer = SubscriptionOffer(c, studentId, tariffId, groupId);
+            amount = Convert.ToDouble(offer["price"]);
+        }
+        if (amount <= 0) throw new ApiException("Укажите сумму");
+        if (amount > 500000) throw new ApiException("Слишком большая сумма");
+        // если абонемент не выбран, привязываем единственный активный автоматически
+        if (subscriptionId is null && tariffId is null)
+        {
+            var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
+                ("@s", studentId));
+            if (active.Count == 1) subscriptionId = Convert.ToInt64(active[0]["id"]);
+        }
+        amount = Math.Round(amount, 2);
+        var id = c.Insert("payment_requests", new Dictionary<string, object?>
+        {
+            ["student_id"] = studentId,
+            ["created_by"] = createdBy,
+            ["tariff_id"] = tariffId,
+            ["group_id"] = groupId,
+            ["amount"] = amount,
+            ["subscription_id"] = subscriptionId,
+            ["invoice_id"] = invoiceId,
+            ["method"] = method,
+            ["comment"] = comment,
+            ["status"] = "new",
+            ["created_at"] = Db.Now()
+        });
+        Audit.Write(c, createdBy, "payment_request", "payment_request", id, $"Сумма {amount}");
+        return (id, amount);
+    }
+
+    public static Dictionary<string, object?> SubscriptionOffer(SqliteConnection c, long studentId,
         long? tariffId, long? groupId)
     {
         if (tariffId is null) throw new ApiException("Выберите тариф");

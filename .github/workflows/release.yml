@@ -38,6 +38,10 @@ jobs:
           }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      - name: Server tests
+        shell: pwsh
+        run: dotnet run --project tests/Triada.Tests -c Release
+
       - name: Build release package
         shell: pwsh
         run: ./tools/release.ps1 -Version "${{ steps.version.outputs.version }}" -Keep 5 -NoPublish

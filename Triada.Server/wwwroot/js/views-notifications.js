@@ -11,15 +11,15 @@ let notifyLimit = 30;
 
 const notificationCard = (n, withDelivery = false) => `
   <div class="card" style="padding:12px;${n.read_at ? 'opacity:.65' : 'border-left:3px solid var(--accent)'}">
-    <div style="display:flex;gap:10px;justify-content:space-between;align-items:flex-start">
-      <div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:flex-start">
+      <div style="flex:1;min-width:180px">
         <div class="strong">${esc(n.title)}</div>
         <div class="small" style="margin-top:3px">${esc(n.body)}</div>
         <div class="small muted" style="margin-top:5px">${esc(fmtDateTime(n.created_at))}</div>
         ${withDelivery && isOwner() && Number(n.deliveries) > 0
           ? `<div class="small muted" style="margin-top:3px">push: доставлено ${Number(n.delivered) || 0} из ${Number(n.deliveries)}${Number(n.shown) ? ` · показано на устройстве ${Number(n.shown)}` : ''}</div>` : ''}
       </div>
-      <div style="display:flex;gap:6px;flex-shrink:0">
+      <div style="display:flex;gap:6px;flex-shrink:0;margin-left:auto">
         ${n.link ? `<a class="btn btn-sm" href="${esc(n.link)}">Открыть</a>` : ''}
         ${n.read_at ? '' : `<button class="btn btn-sm" data-read="${n.id}" type="button">Прочитано</button>`}
       </div>

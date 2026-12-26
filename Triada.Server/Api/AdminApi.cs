@@ -1029,20 +1029,31 @@ public static class AdminApi
         {
             ctx.Require("owner");
             using var c = db.Open();
-            return Api.Ok(c.Rows("SELECT key, value FROM settings ORDER BY key")
-                .ToDictionary(r => (string)r["key"]!, r => (string?)r["value"] ?? ""));
+            var values = c.Rows("SELECT key, value FROM settings ORDER BY key")
+                .ToDictionary(r => (string)r["key"]!, r => (string?)r["value"] ?? "");
+            // секретный ключ платёжного сервиса наружу не отдаём: только отметку, что он сохранён
+            values["yookassa_secret_set"] = values.TryGetValue("yookassa_secret_key", out var secret) && secret.Length > 0 ? "1" : "0";
+            values["yookassa_secret_key"] = "";
+            return Api.Ok(values);
         });
 
         app.MapPost("/api/admin/settings", async (HttpContext ctx, Db db) =>
         {
             var owner = ctx.Require("owner");
             var body = await Api.Body(ctx);
+            if (body.TryGetValue("yookassa_vat_code", out var vatEl) && vatEl.ValueKind == JsonValueKind.String &&
+                !OnlinePayments.ValidVatCode(vatEl.GetString()))
+                return Api.Fail("Выберите ставку НДС из списка");
             using var c = db.Open();
             foreach (var kv in body)
             {
                 if (kv.Value.ValueKind != JsonValueKind.String) continue;
+                if (kv.Key.Equals("yookassa_secret_set", StringComparison.OrdinalIgnoreCase)) continue;
+                var value = kv.Value.GetString() ?? "";
+                // пустое поле ключа не затирает сохранённый ключ
+                if (kv.Key.Equals("yookassa_secret_key", StringComparison.OrdinalIgnoreCase) && value.Trim().Length == 0) continue;
                 c.Exec("INSERT INTO settings(key,value) VALUES(@k,@v) ON CONFLICT(key) DO UPDATE SET value=@v",
-                    ("@k", kv.Key), ("@v", kv.Value.GetString() ?? ""));
+                    ("@k", kv.Key), ("@v", value));
             }
             Audit.Write(c, owner.Id, "settings_update", "settings", null, string.Join(",", body.Keys));
             return Api.Ok(new { ok = true });

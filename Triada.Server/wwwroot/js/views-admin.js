@@ -7,7 +7,7 @@ import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
   isHidden, sumOf, bindActivate, actionButton, bindAction,
-  METHOD_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
+  METHOD_LABELS, ONLINE_PAYMENT_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
 } from './ui.js';
 import {
   openTrialsModal, openWaitlistModal, openReconciliationModal
@@ -1434,6 +1434,9 @@ export async function DebtorsPage(root) {
 /* ================= заявки ================= */
 export async function RequestsPage(root) {
   let filter = 'new';
+  let onlineStatus = '';
+  let onlineSearch = '';
+  let onlineTimer = 0;
   root.innerHTML = `<div class="page-head"><div><h1>Заявки</h1>
     <div class="desc">Оплаты и заморозки от учеников и родителей — подтвердите или отклоните</div></div></div>
     <div class="chips" id="req-filters" style="margin-bottom:14px">
@@ -1443,6 +1446,18 @@ export async function RequestsPage(root) {
       <button class="chip" data-f="" type="button">Все</button>
     </div>
     <div id="req-box"><div class="empty">Загрузка…</div></div>
+    <div class="section-title" style="margin-top:24px">Онлайн-платежи</div>
+    <div class="row-actions" style="margin-bottom:14px;align-items:center;gap:10px;flex-wrap:wrap">
+      <div class="chips" id="online-status" style="margin:0">
+        <button class="chip active" data-os="" type="button">Все</button>
+        <button class="chip" data-os="active" type="button">Ожидают оплаты</button>
+        <button class="chip" data-os="failed" type="button">С ошибкой</button>
+        <button class="chip" data-os="succeeded" type="button">Оплачено</button>
+        <button class="chip" data-os="canceled" type="button">Отменён</button>
+      </div>
+      <input class="input" id="online-search" type="search" autocomplete="off" placeholder="Поиск по ученику: имя или телефон" style="max-width:320px">
+    </div>
+    <div id="online-box"><div class="empty">Загрузка…</div></div>
     <div class="section-title" style="margin-top:24px">Заявки на заморозку</div>
     <div id="freeze-box"><div class="empty">Загрузка…</div></div>
     <div class="section-title" style="margin-top:24px">История заявок на заморозку</div>
@@ -1479,6 +1494,55 @@ export async function RequestsPage(root) {
           if (!(await confirmBox('Отклонить заявку? Ученик увидит отказ.'))) return;
           try { await api.post(`/api/admin/requests/${b.dataset.reject}/reject`, { comment: 'Оплата не найдена' }); toast('Заявка отклонена'); load(); }
           catch (e) { toast(e.message, 'bad'); }
+        };
+      });
+    } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
+  };
+
+  const loadOnline = async () => {
+    const box = root.querySelector('#online-box');
+    if (!box) return;
+    try {
+      const params = new URLSearchParams();
+      if (onlineStatus) params.set('status', onlineStatus);
+      if (onlineSearch.trim()) params.set('q', onlineSearch.trim());
+      const query = params.toString();
+      const rows = await api.get('/api/admin/online-payments' + (query ? '?' + query : ''));
+      const filtered = onlineStatus !== '' || onlineSearch.trim() !== '';
+      box.innerHTML = rows.length === 0 ? emptyState(filtered ? 'Платежи не найдены' : 'Онлайн-платежей нет') : rows.map((p) => {
+        const [label, tone] = ONLINE_PAYMENT_LABELS[p.status] || [p.status, ''];
+        const canSync = ['pending', 'waiting', 'processing'].includes(p.status);
+        return `<div class="card" style="margin-bottom:12px">
+          <div class="card-head">
+            <div>
+              <h3>${esc(p.student_name)} · ${money(p.amount)}</h3>
+              <div class="small muted">${esc(fmtDateTime(p.created_at))}${p.description ? ' · ' + esc(p.description) : ''}</div>
+            </div>
+            <div class="more"><span class="badge ${tone}">${esc(label)}</span></div>
+          </div>
+          ${p.error && p.status !== 'succeeded' ? `<div class="small" style="color:#ff9c9c">${esc(p.error)}</div>` : ''}
+          ${p.paid_at ? `<div class="small muted" style="margin-top:6px">Зачтён: ${esc(fmtDateTime(p.paid_at))}</div>` : ''}
+          ${canSync ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>
+          </div>` : ''}
+        </div>`;
+      }).join('');
+
+      box.querySelectorAll('[data-online-sync]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = 'Проверяем…';
+          try {
+            const res = await api.post(`/api/admin/online-payments/${b.dataset.onlineSync}/sync`);
+            if (res.status === 'succeeded') toast('Оплата получена. Платёж зачтён.', 'good');
+            else if (res.status === 'canceled') toast('Оплата не завершена.', 'bad');
+            else toast('Оплата пока не поступила. Попробуйте позже.', '');
+            await Promise.all([loadOnline(), load()]);
+          } catch (e) {
+            toast(e.message, 'bad');
+            b.disabled = false;
+            b.textContent = 'Проверить оплату';
+          }
         };
       });
     } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
@@ -1571,7 +1635,21 @@ export async function RequestsPage(root) {
       load();
     };
   });
-  await Promise.all([load(), loadFreezes(), loadFreezeHistory()]);
+  root.querySelectorAll('[data-os]').forEach((c) => {
+    c.onclick = () => {
+      root.querySelectorAll('[data-os]').forEach((x) => x.classList.remove('active'));
+      c.classList.add('active');
+      onlineStatus = c.dataset.os;
+      loadOnline();
+    };
+  });
+  const onlineSearchInput = root.querySelector('#online-search');
+  if (onlineSearchInput) onlineSearchInput.oninput = () => {
+    onlineSearch = onlineSearchInput.value || '';
+    clearTimeout(onlineTimer);
+    onlineTimer = setTimeout(loadOnline, 250);
+  };
+  await Promise.all([load(), loadOnline(), loadFreezes(), loadFreezeHistory()]);
 }
 
 function openConfirmRequest(req, onSaved) {
@@ -2048,6 +2126,30 @@ export async function SettingsPage(root) {
           </div>
           ${field({ name: 'payment_details', label: 'Реквизиты для оплаты (видят ученики и родители)', type: 'textarea', rows: 5, value: s.payment_details || '' })}
           ${field({ name: 'sbp_payment_url', label: 'Ссылка для оплаты по СБП', value: s.sbp_payment_url || '', placeholder: 'https://...', hint: 'Кнопка «Оплатить онлайн по СБП» в кабинете ученика и родителя. Если оставить поле пустым, используется стандартная ссылка школы.' })}
+          <div class="section-title">Онлайн-оплата через ЮKassa</div>
+          <label class="check"><input type="checkbox" name="online_payments_enabled" ${s.online_payments_enabled === '1' ? 'checked' : ''}> Включить онлайн-оплату в кабинете ученика и родителя</label>
+          <label class="check"><input type="checkbox" name="yookassa_receipt_enabled" ${s.yookassa_receipt_enabled === '1' ? 'checked' : ''}> Отправлять чеки 54-ФЗ</label>
+          <div class="form-hint" style="margin:-8px 0 12px">Нужна включённая фискализация в кабинете ЮKassa. В чеке: услуга «Оплата обучения», полный расчёт. Email или телефон для чека ученик или родитель укажет в форме оплаты.</div>
+          ${field({ name: 'yookassa_vat_code', label: 'Ставка НДС в чеке', type: 'select', value: s.yookassa_vat_code || '1', options: [
+            { value: '1', label: 'Без НДС' },
+            { value: '2', label: 'НДС 0%' },
+            { value: '3', label: 'НДС 10%' },
+            { value: '4', label: 'НДС 20%' },
+            { value: '5', label: 'НДС 10/110 (расчётная)' },
+            { value: '6', label: 'НДС 20/120 (расчётная)' },
+            { value: '7', label: 'НДС 5%' },
+            { value: '8', label: 'НДС 7%' },
+            { value: '9', label: 'НДС 5/105 (расчётная)' },
+            { value: '10', label: 'НДС 7/107 (расчётная)' },
+            { value: '11', label: 'НДС 22%' },
+            { value: '12', label: 'НДС 22/122 (расчётная)' }
+          ], hint: 'Выберите ставку из своего налогового режима. Если не уверены, оставьте «Без НДС» и уточните у бухгалтера.' })}
+          <div class="form-row">
+            ${field({ name: 'yookassa_shop_id', label: 'shopId магазина ЮKassa', value: s.yookassa_shop_id || '', placeholder: 'например, 123456' })}
+            ${field({ name: 'yookassa_secret_key', label: 'Секретный ключ ЮKassa', type: 'password', value: '', placeholder: s.yookassa_secret_set === '1' ? 'сохранён — оставьте пустым' : 'live_… или test_…' })}
+          </div>
+          ${field({ name: 'online_payments_return_url', label: 'Адрес возврата после оплаты (необязательно)', value: s.online_payments_return_url || '', placeholder: location.origin + '/#/me-payments', hint: 'Куда вернуть ученика после оплаты. Если поле пустое, используется адрес, по которому открыт кабинет.' })}
+          <div class="form-hint" style="margin:-4px 0 12px">Ключ хранится только на сервере и не показывается. Адрес для уведомлений (webhook) в кабинете ЮKassa: <span class="mono" style="overflow-wrap:anywhere">${esc(location.origin)}/api/payments/yookassa/webhook</span>, события payment.succeeded и payment.canceled. Если сервер не доступен из интернета, оплату можно подтвердить кнопкой «Проверить оплату» в кабинете.</div>
           ${field({ name: 'subscription_warning_days', label: 'За сколько дней предупреждать об окончании абонемента', type: 'number', min: 1, value: s.subscription_warning_days || 7 })}
           <div class="section-title">Оповещения о состоянии ПК</div>
           <div class="form-row">
@@ -2202,13 +2304,18 @@ export async function SettingsPage(root) {
   root.querySelector('[data-act="save"]').onclick = async () => {
     const v = formValues(root);
     try {
-      await api.post('/api/admin/settings', {
+      const payload = {
         school_name: v.school_name,
         school_tagline: v.school_tagline,
         phone: v.phone,
         site: v.site,
         payment_details: v.payment_details,
         sbp_payment_url: v.sbp_payment_url,
+        online_payments_enabled: v.online_payments_enabled ? '1' : '0',
+        yookassa_receipt_enabled: v.yookassa_receipt_enabled ? '1' : '0',
+        yookassa_vat_code: String(v.yookassa_vat_code || '1'),
+        yookassa_shop_id: v.yookassa_shop_id || '',
+        online_payments_return_url: v.online_payments_return_url || '',
         subscription_warning_days: String(v.subscription_warning_days || 7),
         absent_deducts_lesson: v.absent_deducts_lesson ? '1' : '0',
         attendance_confirm_enabled: v.attendance_confirm_enabled ? '1' : '0',
@@ -2225,7 +2332,10 @@ export async function SettingsPage(root) {
         privacy_screenshot_days: String(v.privacy_screenshot_days || 180),
         media_max_files: String(v.media_max_files === '' || v.media_max_files == null ? 50 : v.media_max_files),
         media_max_mb: String(v.media_max_mb === '' || v.media_max_mb == null ? 500 : v.media_max_mb)
-      });
+      };
+      // секретный ключ отправляем, только когда владелец ввёл новый
+      if (String(v.yookassa_secret_key || '').trim()) payload.yookassa_secret_key = String(v.yookassa_secret_key).trim();
+      await api.post('/api/admin/settings', payload);
       toast('Настройки сохранены', 'good');
       await loadMeta();
     } catch (e) { toast(e.message, 'bad'); }

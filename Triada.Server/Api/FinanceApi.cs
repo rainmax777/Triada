@@ -387,29 +387,8 @@ public static class FinanceApi
 
             var amount = body.ContainsKey("amount") ? body.Dbl("amount") : Convert.ToDouble(req["amount"]);
             var method = body.Str("method", (string)req["method"]!);
-            var studentId = Convert.ToInt64(req["student_id"]);
-            var subscriptionId = req["subscription_id"] is null ? (long?)null : Convert.ToInt64(req["subscription_id"]);
-            if (req["tariff_id"] is not null)
-            {
-                subscriptionId = CreateRenewalSubscription(c, owner.Id, studentId,
-                    Convert.ToInt64(req["tariff_id"]),
-                    req["group_id"] is null ? (long?)null : Convert.ToInt64(req["group_id"]),
-                    amount, Db.Today());
-            }
-            else if (subscriptionId is null)
-            {
-                var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
-                    ("@s", studentId));
-                if (active.Count == 1) subscriptionId = Convert.ToInt64(active[0]["id"]);
-            }
-            var paymentId = CreatePayment(c, owner.Id, studentId, amount, method,
-                body.Str("paid_on", Db.Today()), subscriptionId,
-                req["invoice_id"] is null ? null : Convert.ToInt64(req["invoice_id"]),
-                "Оплата по заявке ученика", body.Str("comment"));
-
-            c.Exec("UPDATE payment_requests SET status='confirmed', processed_by=@u, processed_at=@at, payment_id=@p WHERE id=@id",
-                ("@u", owner.Id), ("@at", Db.Now()), ("@p", paymentId), ("@id", id));
-            Audit.Write(c, owner.Id, "request_confirm", "payment_request", id, $"{amount}");
+            var paymentId = ConfirmRequest(c, owner.Id, req, amount, method,
+                body.Str("paid_on", Db.Today()), body.Str("comment"));
             return Api.Ok(new { payment_id = paymentId });
         });
 
@@ -660,6 +639,35 @@ public static class FinanceApi
         };
         if (s.Contains(';') || s.Contains('"') || s.Contains('\n')) s = "\"" + s.Replace("\"", "\"\"") + "\"";
         return s;
+    }
+
+    /// <summary>Подтверждение заявки на оплату: платёж, продление абонемента и закрытие заявки.
+    /// Используется и при ручном подтверждении, и при успешной онлайн-оплате.</summary>
+    public static long ConfirmRequest(SqliteConnection c, long processedBy, Dictionary<string, object?> req,
+        double amount, string method, string paidOn, string comment, string purpose = "Оплата по заявке ученика")
+    {
+        var id = Convert.ToInt64(req["id"]);
+        var studentId = Convert.ToInt64(req["student_id"]);
+        var subscriptionId = req["subscription_id"] is null ? (long?)null : Convert.ToInt64(req["subscription_id"]);
+        if (req["tariff_id"] is not null)
+        {
+            subscriptionId = CreateRenewalSubscription(c, processedBy, studentId,
+                Convert.ToInt64(req["tariff_id"]),
+                req["group_id"] is null ? (long?)null : Convert.ToInt64(req["group_id"]),
+                amount, paidOn);
+        }
+        else if (subscriptionId is null)
+        {
+            var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
+                ("@s", studentId));
+            if (active.Count == 1) subscriptionId = Convert.ToInt64(active[0]["id"]);
+        }
+        var paymentId = CreatePayment(c, processedBy, studentId, amount, method, paidOn, subscriptionId,
+            req["invoice_id"] is null ? null : Convert.ToInt64(req["invoice_id"]), purpose, comment);
+        c.Exec("UPDATE payment_requests SET status='confirmed', processed_by=@u, processed_at=@at, payment_id=@p WHERE id=@id",
+            ("@u", processedBy), ("@at", Db.Now()), ("@p", paymentId), ("@id", id));
+        Audit.Write(c, processedBy, "request_confirm", "payment_request", id, $"{amount}");
+        return paymentId;
     }
 
     public static long CreatePayment(SqliteConnection c, long ownerId, long studentId, double amount, string method,

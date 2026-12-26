@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-25T07:06:43Z",
-    "latest":  "1.1.72",
+    "generatedAt":  "2026-12-26T22:12:25Z",
+    "latest":  "1.1.73",
     "releases":  [
+                     {
+                         "version":  "1.1.73",
+                         "releasedAt":  "2026-12-27",
+                         "notes":  "Онлайн-оплата через ЮKassa: кнопка оплаты в кабинете ученика и родителя, чеки 54-ФЗ, фоновая проверка платежей, защита от дублей, выбор ставки НДС, список онлайн-платежей у администратора с фильтром по статусу и поиском по ученику.",
+                         "file":  "Triada-1.1.73.zip",
+                         "sizeBytes":  92278345,
+                         "sha256":  "11E4FA83ED8DBD17A0E5AE70EBB1C40F2077EA9CFF82EDABE2C5FB858B7FB7C2",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.73/Triada-1.1.73.zip"
+                     },
                      {
                          "version":  "1.1.72",
                          "releasedAt":  "2026-12-25",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92224406,
                          "sha256":  "7BDCC2508F1631E28129707A40DC034EC6F01F859B890E9F7A0BD47C2A3F1013",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.69/Triada-1.1.69.zip"
-                     },
-                     {
-                         "version":  "1.1.68",
-                         "releasedAt":  "2026-12-23",
-                         "notes":  "Freeze requests: simpler code, one pending request per subscription, new requests on dashboard; homework: trainer sees only own groups, correct admin scope and done count; media cleanup fixes.",
-                         "file":  "Triada-1.1.68.zip",
-                         "sizeBytes":  92224262,
-                         "sha256":  "3881A39D6AB92CD2BBD708BEB3A6DA886B36CFBB581C3FEDFC05A223A05D55CF",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.68/Triada-1.1.68.zip"
                      }
                  ]
 }

@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-26T22:12:25Z",
-    "latest":  "1.1.73",
+    "generatedAt":  "2026-12-26T23:12:47Z",
+    "latest":  "1.1.74",
     "releases":  [
+                     {
+                         "version":  "1.1.74",
+                         "releasedAt":  "2026-12-27",
+                         "notes":  "Возвраты онлайн-платежей, уведомления сотрудникам и сверка с ЮKassa.",
+                         "file":  "Triada-1.1.74.zip",
+                         "sizeBytes":  92301985,
+                         "sha256":  "0A043AE0F06FE8C135DD5399419AD081C19A3C7C4C68D2161BCE4FB79E108D4F",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.74/Triada-1.1.74.zip"
+                     },
                      {
                          "version":  "1.1.73",
                          "releasedAt":  "2026-12-27",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92244660,
                          "sha256":  "09354E475BDD08BBDFA3660294D21CE279C9EB5CB17AD01D864D8CBD100AFAAE",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.70/Triada-1.1.70.zip"
-                     },
-                     {
-                         "version":  "1.1.69",
-                         "releasedAt":  "2026-12-23",
-                         "notes":  "Clear the media folder when the database is reset.",
-                         "file":  "Triada-1.1.69.zip",
-                         "sizeBytes":  92224406,
-                         "sha256":  "7BDCC2508F1631E28129707A40DC034EC6F01F859B890E9F7A0BD47C2A3F1013",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.69/Triada-1.1.69.zip"
                      }
                  ]
 }

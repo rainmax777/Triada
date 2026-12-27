@@ -656,7 +656,7 @@ public static class FinanceApi
                 req["group_id"] is null ? (long?)null : Convert.ToInt64(req["group_id"]),
                 amount, paidOn);
         }
-        else if (subscriptionId is null)
+        else if (subscriptionId is null && req["invoice_id"] is null)
         {
             var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
                 ("@s", studentId));

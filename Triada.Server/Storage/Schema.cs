@@ -618,7 +618,8 @@ CREATE TABLE IF NOT EXISTS online_payments (
   paid_at             TEXT NOT NULL DEFAULT '',
   error               TEXT NOT NULL DEFAULT '',
   created_at          TEXT NOT NULL DEFAULT '',
-  updated_at          TEXT NOT NULL DEFAULT ''
+  updated_at          TEXT NOT NULL DEFAULT '',
+  sync_requested_at   TEXT NOT NULL DEFAULT '' -- время последней ручной проверки статуса
 );
 CREATE INDEX IF NOT EXISTS ix_online_payments_student ON online_payments(student_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_online_payments_provider ON online_payments(provider_payment_id)
@@ -711,7 +712,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(p
                      "ALTER TABLE students ADD COLUMN payment_promise_on TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE online_payments ADD COLUMN receipt_contact TEXT NOT NULL DEFAULT ''",
-                     "ALTER TABLE online_payment_events ADD COLUMN online_refund_id INTEGER"
+                     "ALTER TABLE online_payment_events ADD COLUMN online_refund_id INTEGER",
+                     "ALTER TABLE online_payments ADD COLUMN sync_requested_at TEXT NOT NULL DEFAULT ''"
                  })
         {
             try { c.Exec(sql); }

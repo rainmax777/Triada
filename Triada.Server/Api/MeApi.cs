@@ -348,7 +348,13 @@ public static class MeApi
             var studentId = ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
             if (studentId == 0) return Api.Ok(Array.Empty<object>());
             using var c = db.Open();
-            var rows = c.Rows("SELECT * FROM invoices WHERE student_id=@s ORDER BY status='paid', due_on", ("@s", studentId));
+            // остаток по счёту: сумма минус уже внесённые платежи
+            var rows = c.Rows("""
+                SELECT i.*,
+                       COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS paid,
+                       MAX(0, i.amount - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0)) AS left_amount
+                FROM invoices i WHERE i.student_id=@s ORDER BY i.status='paid', i.due_on
+                """, ("@s", studentId));
             return Api.Ok(Api.MaskMoney(user, rows));
         });
 
@@ -456,8 +462,8 @@ public static class MeApi
         }
         if (amount <= 0) throw new ApiException("Укажите сумму");
         if (amount > 500000) throw new ApiException("Слишком большая сумма");
-        // если абонемент не выбран, привязываем единственный активный автоматически
-        if (subscriptionId is null && tariffId is null)
+        // если ни абонемент, ни счёт не выбраны, привязываем единственный активный автоматически
+        if (subscriptionId is null && tariffId is null && invoiceId is null)
         {
             var active = c.Rows("SELECT id FROM subscriptions WHERE student_id=@s AND status='active' ORDER BY ends_on DESC LIMIT 2",
                 ("@s", studentId));

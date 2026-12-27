@@ -440,6 +440,52 @@ export function bindActivate(el, run) {
   };
 }
 
+/* ---------- защита от повторной ручной проверки оплаты ---------- */
+// Кнопка «Проверить оплату» после нажатия неактивна 10 секунд и показывает отсчёт.
+const SYNC_LABEL = 'Проверить оплату';
+const syncPauses = new Map(); // id платежа -> время, до которого запрос запрещён
+const syncKey = (id) => `online-sync-${id}`;
+const syncLeft = (id) => (syncPauses.get(syncKey(id)) || 0) - Date.now();
+
+export const pauseOnlineSync = (id) => syncPauses.set(syncKey(id), Date.now() + 10000);
+
+export function lockSyncButton(btn, id) {
+  if (!btn) return;
+  const left = Math.ceil(syncLeft(id) / 1000);
+  if (left <= 0) {
+    syncPauses.delete(syncKey(id));
+    if (btn.dataset.syncLocked === '1') {
+      btn.disabled = false;
+      btn.textContent = SYNC_LABEL;
+      btn.dataset.syncLocked = '';
+    }
+    return;
+  }
+  btn.dataset.syncLocked = '1';
+  btn.disabled = true;
+  btn.textContent = `${SYNC_LABEL} (${left})`;
+  clearTimeout(btn._syncTimer);
+  btn._syncTimer = setTimeout(() => { if (btn.isConnected) lockSyncButton(btn, id); }, 500);
+}
+
+// Навешивает на кнопку паузу, отсчёт и вызов проверки. Пауза держится при любом
+// исходе: сервер тоже занимает её на 10 секунд до запроса в ЮKassa.
+export function bindOnlineSync(btn, run) {
+  const id = btn.dataset.onlineSync;
+  lockSyncButton(btn, id);
+  btn.onclick = async () => {
+    if (syncLeft(id) > 0) return lockSyncButton(btn, id);
+    pauseOnlineSync(id);
+    lockSyncButton(btn, id);
+    try {
+      await run();
+    } catch (e) {
+      toast(e.message, 'bad');
+      lockSyncButton(btn, id);
+    }
+  };
+}
+
 /* ---------- таблица ---------- */
 export function table(columns, rows, renderRow, emptyText = 'Пока пусто') {
   if (!rows || rows.length === 0) return emptyState(emptyText);

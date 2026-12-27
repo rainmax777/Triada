@@ -255,7 +255,7 @@ public static class Api
         "total_debt", "debt_total", "tariff_price", "admin_salary", "salary", "pay_value",
         "payments_base", "accrued", "paid", "balance", "income", "expenses", "profit",
         "avg_payment", "unpaid_lessons_amount", "unpaid_amount", "payment_diff",
-        "paid_payments", "diff", "revenue", "refunded_amount"
+        "paid_payments", "diff", "revenue", "refunded_amount", "left_amount"
     };
 
     /// <summary>Суммы в строке ответа: цифры заменяются на «•••».</summary>

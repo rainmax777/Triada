@@ -7,7 +7,7 @@ import {
   esc, money, fmtDate, fmtDateFull, fmtDateTime, todayISO, isoDate, openModal, confirmBox, field, formValues,
   toast, table, emptyState, avatar, roleLabel, methodBadge, subscriptionBadge, lessonStatusBadge, plural,
   isHidden, sumOf, bindActivate, actionButton, bindAction,
-  METHOD_LABELS, ONLINE_PAYMENT_LABELS, ONLINE_REFUND_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice
+  METHOD_LABELS, ONLINE_PAYMENT_LABELS, ONLINE_REFUND_LABELS, PAY_TYPE_LABELS, EXPENSE_LABELS, AUDIENCE_LABELS, DOW_FULL, attendanceBadge, head, errorNotice, bindOnlineSync
 } from './ui.js';
 import {
   openTrialsModal, openWaitlistModal, openReconciliationModal
@@ -1568,23 +1568,13 @@ export async function RequestsPage(root) {
         };
       });
 
-      box.querySelectorAll('[data-online-sync]').forEach((b) => {
-        b.onclick = async () => {
-          b.disabled = true;
-          b.textContent = 'Проверяем…';
-          try {
-            const res = await api.post(`/api/admin/online-payments/${b.dataset.onlineSync}/sync`);
-            if (res.status === 'succeeded') toast('Оплата получена. Платёж зачтён.', 'good');
-            else if (res.status === 'canceled') toast('Оплата не завершена.', 'bad');
-            else toast('Оплата пока не поступила. Попробуйте позже.', '');
-            await Promise.all([loadOnline(), load()]);
-          } catch (e) {
-            toast(e.message, 'bad');
-            b.disabled = false;
-            b.textContent = 'Проверить оплату';
-          }
-        };
-      });
+      box.querySelectorAll('[data-online-sync]').forEach((b) => bindOnlineSync(b, async () => {
+        const res = await api.post(`/api/admin/online-payments/${b.dataset.onlineSync}/sync`);
+        if (res.status === 'succeeded') toast('Оплата получена. Платёж зачтён.', 'good');
+        else if (res.status === 'canceled') toast('Оплата не завершена.', 'bad');
+        else toast('Оплата пока не поступила. Попробуйте позже.', '');
+        await Promise.all([loadOnline(), load()]);
+      }));
     } catch (e) { box.innerHTML = `${errorNotice(e)}`; }
   };
 

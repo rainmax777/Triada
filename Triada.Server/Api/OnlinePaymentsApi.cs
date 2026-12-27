@@ -31,14 +31,56 @@ public static class OnlinePaymentsApi
             var tariffId = body.LngOrNull("tariffId");
             var groupId = body.LngOrNull("groupId");
             var invoiceId = body.LngOrNull("invoiceId");
+            var subscriptionId = body.LngOrNull("subscriptionId");
             var description = "Оплата обучения";
             var amount = body.Dbl("amount");
+            double? leftMax = null; // сколько осталось оплатить по счёту или абонементу
             if (tariffId is not null)
             {
                 var offer = MeApi.SubscriptionOffer(c, studentId, tariffId, groupId);
                 description = $"Оплата обучения: {offer["tariff_name"]} · {offer["group_name"]}";
                 amount = Convert.ToDouble(offer["price"]);
+                invoiceId = null;
+                subscriptionId = null;
             }
+            else if (invoiceId is not null)
+            {
+                // открытый счёт ученика: сумма не больше остатка по счёту
+                var inv = c.Row("SELECT * FROM invoices WHERE id=@id AND student_id=@s",
+                    ("@id", invoiceId), ("@s", studentId))
+                    ?? throw new ApiException("Счёт не найден", 404);
+                if (Convert.ToString(inv["status"]) != "open")
+                    throw new ApiException("Счёт уже оплачен или отменён");
+                var left = Math.Round(Convert.ToDouble(inv["amount"]) - Convert.ToDouble(c.Scalar(
+                    "SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=@id", ("@id", invoiceId)) ?? 0d), 2);
+                if (left <= 0.01) throw new ApiException("Счёт уже оплачен");
+                leftMax = left;
+                description = $"Оплата счёта: {inv["title"]}";
+                subscriptionId = inv["subscription_id"] is null ? null : Convert.ToInt64(inv["subscription_id"]);
+            }
+            else if (subscriptionId is not null)
+            {
+                // долг по действующему абонементу: сумма не больше остатка долга
+                var sub = c.Row("""
+                    SELECT s.id, s.price, s.amount_paid, s.status, t.name AS tariff_name, g.name AS group_name
+                    FROM subscriptions s
+                    LEFT JOIN tariffs t ON t.id=s.tariff_id
+                    LEFT JOIN groups g ON g.id=s.group_id
+                    WHERE s.id=@id AND s.student_id=@s
+                    """, ("@id", subscriptionId), ("@s", studentId))
+                    ?? throw new ApiException("Абонемент не найден", 404);
+                if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
+                    throw new ApiException("Этот абонемент уже не действует");
+                var left = Math.Round(Convert.ToDouble(sub["price"]) - Convert.ToDouble(sub["amount_paid"]), 2);
+                if (left <= 0.01) throw new ApiException("Абонемент уже оплачен");
+                leftMax = left;
+                var tariffName = (Convert.ToString(sub["tariff_name"]) ?? "").Trim();
+                var groupName = (Convert.ToString(sub["group_name"]) ?? "").Trim();
+                description = "Оплата абонемента: " + (tariffName.Length > 0 ? tariffName : "абонемент") +
+                    (groupName.Length > 0 ? " · " + groupName : "");
+            }
+            if (leftMax is not null && amount > leftMax + 0.01)
+                throw new ApiException($"Сумма больше остатка: {leftMax:0.##} ₽");
             if (amount <= 0) return Api.Fail("Укажите сумму");
             if (amount > 500000) return Api.Fail("Слишком большая сумма");
             amount = Math.Round(amount, 2);
@@ -87,18 +129,19 @@ public static class OnlinePaymentsApi
                       AND COALESCE(tariff_id,0)=COALESCE(@t,0)
                       AND COALESCE(group_id,0)=COALESCE(@g,0)
                       AND COALESCE(invoice_id,0)=COALESCE(@i,0)
+                      AND COALESCE(subscription_id,0)=COALESCE(@sub,0)
                       AND ABS(amount-@a)<0.005
                       AND (@rc='' OR receipt_contact=@rc)
                     ORDER BY id DESC LIMIT 1
                     """, ("@s", studentId), ("@t", tariffId), ("@g", groupId),
-                    ("@i", invoiceId), ("@a", amount), ("@rc", receiptContact),
+                    ("@i", invoiceId), ("@sub", subscriptionId), ("@a", amount), ("@rc", receiptContact),
                     ("@fresh", DateTime.Now.AddMinutes(-5).ToString("yyyy-MM-dd HH:mm:ss")));
                 if (existing is null)
                 {
                     (requestId, amount) = MeApi.CreatePaymentRequest(c, user.Id, studentId,
                         tariffId, groupId, amount, "online", body.Str("comment"),
-                        body.LngOrNull("subscriptionId"), invoiceId);
-                    var subscriptionId = c.Scalar("SELECT subscription_id FROM payment_requests WHERE id=@id", ("@id", requestId));
+                        subscriptionId, invoiceId);
+                    var requestSubscriptionId = c.Scalar("SELECT subscription_id FROM payment_requests WHERE id=@id", ("@id", requestId));
                     onlineId = c.Insert("online_payments", new Dictionary<string, object?>
                     {
                         ["student_id"] = studentId,
@@ -106,7 +149,7 @@ public static class OnlinePaymentsApi
                         ["payment_request_id"] = requestId,
                         ["tariff_id"] = tariffId,
                         ["group_id"] = groupId,
-                        ["subscription_id"] = subscriptionId,
+                        ["subscription_id"] = requestSubscriptionId,
                         ["invoice_id"] = invoiceId,
                         ["amount"] = amount,
                         ["currency"] = "RUB",
@@ -211,6 +254,9 @@ public static class OnlinePaymentsApi
             if (row is null) return Api.Fail("Платёж не найден", 404);
             // проверяет доступ: ученик — только к своим платежам, родитель — к платежам своих детей
             MeApi.ResolveStudent(ctx, db, Convert.ToInt64(row["student_id"]));
+            // защита от повторных ручных проверок: одну оплату проверяем не чаще раза в 10 секунд
+            if (!OnlinePayments.ClaimManualSync(c, id))
+                return Api.Fail(OnlinePayments.SyncTooOftenMessage, 429);
             var (updated, error, _) = await OnlinePayments.SyncAsync(c, id, 0);
             if (error is not null) return Api.Fail(error);
             if (Api.FinanceHidden(user)) Api.MaskMoney(updated!);
@@ -365,6 +411,9 @@ public static class OnlinePaymentsApi
             if (row is null) return Api.Fail("Платёж не найден", 404);
             if (!AdminScope.CanAccessStudent(user, c, Convert.ToInt64(row["student_id"])))
                 return Api.Fail("Платёж недоступен администратору", 403);
+            // защита от повторных ручных проверок: одну оплату проверяем не чаще раза в 10 секунд
+            if (!OnlinePayments.ClaimManualSync(c, id))
+                return Api.Fail(OnlinePayments.SyncTooOftenMessage, 429);
             var (updated, error, _) = await OnlinePayments.SyncAsync(c, id, user.Id);
             if (error is not null) return Api.Fail(error);
             return Api.Ok(Api.MaskFor(user, updated!));
@@ -544,6 +593,24 @@ public static class OnlinePayments
         if (digits.Length != 11 || digits[0] != '7')
             throw new ApiException("Проверьте телефон для чека: нужен номер из 11 цифр");
         return digits;
+    }
+
+    /// <summary>Пауза между ручными проверками одного платежа, секунды.</summary>
+    public const int ManualSyncCooldownSeconds = 10;
+    public const string SyncTooOftenMessage = "Платёж только что проверен. Повторите через несколько секунд.";
+
+    /// <summary>
+    /// Занимает слот ручной проверки: true — можно идти в ЮKassa, false — платёж уже
+    /// проверяли меньше 10 секунд назад. Строка обновляется одним запросом, поэтому
+    /// два одновременных нажатия не пройдут оба.
+    /// </summary>
+    public static bool ClaimManualSync(SqliteConnection c, long id)
+    {
+        var cutoff = DateTime.Now.AddSeconds(-ManualSyncCooldownSeconds).ToString("yyyy-MM-dd HH:mm:ss");
+        return c.Exec("""
+            UPDATE online_payments SET sync_requested_at=@now
+            WHERE id=@id AND (sync_requested_at='' OR sync_requested_at<=@cutoff)
+            """, ("@now", Db.Now()), ("@cutoff", cutoff), ("@id", id)) > 0;
     }
 
     /// <summary>

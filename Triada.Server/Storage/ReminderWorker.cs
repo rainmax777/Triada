@@ -49,7 +49,7 @@ public sealed class ReminderWorker : BackgroundService
     /// Напоминания семье о долге со ссылкой на онлайн-оплату: раз в несколько дней
     /// (настройка online_reminder_days). Повтор проверяем по журналу уведомлений.
     /// </summary>
-    private async Task RunDebtRemindersAsync(CancellationToken ct)
+    public async Task RunDebtRemindersAsync(CancellationToken ct)
     {
         using var c = _db.Open();
         if (!Notify.Enabled(c) || !OnlinePayments.Ready(c)) return;

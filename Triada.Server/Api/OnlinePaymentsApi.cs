@@ -43,37 +43,13 @@ public static class OnlinePaymentsApi
                 invoiceId = null;
                 subscriptionId = null;
             }
-            else if (invoiceId is not null)
+            else if (invoiceId is not null || subscriptionId is not null)
             {
-                // открытый счёт ученика: сумма не больше остатка по счёту
-                var inv = c.Row("SELECT * FROM invoices WHERE id=@id AND student_id=@s",
-                    ("@id", invoiceId), ("@s", studentId))
-                    ?? throw new ApiException("Счёт не найден", 404);
-                if (Convert.ToString(inv["status"]) != "open")
-                    throw new ApiException("Счёт уже оплачен или отменён");
-                var left = OnlinePayments.InvoiceLeft(c, invoiceId.Value);
-                if (left <= 0.01) throw new ApiException("Счёт уже оплачен");
+                // открытый счёт или долг по действующему абонементу: сумма не больше остатка
+                var (left, title, invoiceSub) = OnlinePayments.TargetDebt(c, studentId, invoiceId, subscriptionId);
                 leftMax = left;
-                description = $"Оплата счёта: {inv["title"]}";
-                subscriptionId = inv["subscription_id"] is null ? null : Convert.ToInt64(inv["subscription_id"]);
-            }
-            else if (subscriptionId is not null)
-            {
-                // долг по действующему абонементу: сумма не больше остатка долга
-                var sub = c.Row("""
-                    SELECT s.id, s.price, s.amount_paid, s.status, t.name AS tariff_name, g.name AS group_name
-                    FROM subscriptions s
-                    LEFT JOIN tariffs t ON t.id=s.tariff_id
-                    LEFT JOIN groups g ON g.id=s.group_id
-                    WHERE s.id=@id AND s.student_id=@s
-                    """, ("@id", subscriptionId), ("@s", studentId))
-                    ?? throw new ApiException("Абонемент не найден", 404);
-                if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
-                    throw new ApiException("Этот абонемент уже не действует");
-                var left = OnlinePayments.SubscriptionLeft(sub);
-                if (left <= 0.01) throw new ApiException("Абонемент уже оплачен");
-                leftMax = left;
-                description = "Оплата абонемента: " + OnlinePayments.SubscriptionTitle(sub);
+                description = title;
+                if (invoiceId is not null) subscriptionId = invoiceSub;
             }
             if (leftMax is not null && amount > leftMax + 0.01)
                 throw new ApiException($"Сумма больше остатка: {leftMax:0.##} ₽");
@@ -173,8 +149,8 @@ public static class OnlinePaymentsApi
             var returnUrl = OnlinePayments.ReturnUrl(c, ctx.Request);
 
             // сохранить карту для автоплатежей (только при оплате картой; работает и без чека)
-            var saveMethod = OnlinePayments.AutopayEnabled(c) && body.ContainsKey("save_method") &&
-                (body["save_method"].ValueKind == JsonValueKind.True || body.Str("save_method") is "1" or "true");
+            var saveMethod = OnlinePayments.AutopayEnabled(c) &&
+                (body.Bool("save_method") || body.Str("save_method") is "1" or "true");
             if (saveMethod) c.Exec("UPDATE online_payments SET save_method=1 WHERE id=@id", ("@id", onlineId));
 
             var (shopId, secret) = OnlinePayments.Credentials(c);
@@ -380,34 +356,12 @@ public static class OnlinePaymentsApi
 
             // привязка к счёту или абонементу: сумма не больше остатка, назначение по умолчанию
             double? leftMax = null;
-            if (invoiceId is not null)
+            if (invoiceId is not null || subscriptionId is not null)
             {
-                var inv = c.Row("SELECT * FROM invoices WHERE id=@id AND student_id=@s",
-                    ("@id", invoiceId), ("@s", studentId));
-                if (inv is null) return Api.Fail("Счёт не найден", 404);
-                if (Convert.ToString(inv["status"]) != "open") return Api.Fail("Счёт уже оплачен или отменён");
-                var left = OnlinePayments.InvoiceLeft(c, invoiceId.Value);
-                if (left <= 0.01) return Api.Fail("Счёт уже оплачен");
+                var (left, title, invoiceSub) = OnlinePayments.TargetDebt(c, studentId, invoiceId, subscriptionId);
                 leftMax = left;
-                if (purpose.Length == 0) purpose = $"Оплата счёта: {inv["title"]}";
-                subscriptionId = inv["subscription_id"] is null ? subscriptionId : Convert.ToInt64(inv["subscription_id"]);
-            }
-            else if (subscriptionId is not null)
-            {
-                var sub = c.Row("""
-                    SELECT s.id, s.price, s.amount_paid, s.status, t.name AS tariff_name, g.name AS group_name
-                    FROM subscriptions s
-                    LEFT JOIN tariffs t ON t.id=s.tariff_id
-                    LEFT JOIN groups g ON g.id=s.group_id
-                    WHERE s.id=@id AND s.student_id=@s
-                    """, ("@id", subscriptionId), ("@s", studentId));
-                if (sub is null) return Api.Fail("Абонемент не найден", 404);
-                if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
-                    return Api.Fail("Этот абонемент уже не действует");
-                var left = OnlinePayments.SubscriptionLeft(sub);
-                if (left <= 0.01) return Api.Fail("Абонемент уже оплачен");
-                leftMax = left;
-                if (purpose.Length == 0) purpose = "Оплата абонемента: " + OnlinePayments.SubscriptionTitle(sub);
+                if (purpose.Length == 0) purpose = title;
+                if (invoiceId is not null && invoiceSub is not null) subscriptionId = invoiceSub;
             }
             if (leftMax is not null)
             {
@@ -652,8 +606,7 @@ public static class OnlinePaymentsApi
             if (user.IsStudent && !user.CanPay)
                 return Api.Fail("Оплату вносит родитель. Включить оплату ученику может администратор школы.", 403);
             var body = await Api.Body(ctx);
-            var enabled = body.ContainsKey("enabled") &&
-                (body["enabled"].ValueKind == JsonValueKind.True || body.Str("enabled") is "1" or "true");
+            var enabled = body.Bool("enabled") || body.Str("enabled") is "1" or "true";
             using var c = db.Open();
             var sub = c.Row("SELECT * FROM subscriptions WHERE id=@id", ("@id", id));
             if (sub is null) return Api.Fail("Абонемент не найден", 404);
@@ -870,7 +823,7 @@ public static class OnlinePayments
         return shopId.Length > 0 && secret.Length > 0;
     }
 
-    /// <summary>Автоплатежи и сохранение карт. По умолчанию выключено (online_autopay_enabled=1 — включить).</summary>
+    /// <summary>Автоплатежи и сохранение карт. Включено по умолчанию (online_autopay_enabled=1).</summary>
     public static bool AutopayEnabled(SqliteConnection c) =>
         Setting(c, "online_autopay_enabled").Trim() == "1";
 
@@ -998,6 +951,44 @@ public static class OnlinePayments
     /// <summary>Остаток долга по абонементу.</summary>
     public static double SubscriptionLeft(Dictionary<string, object?> sub) =>
         Math.Round(Convert.ToDouble(sub["price"]) - Convert.ToDouble(sub["amount_paid"]), 2);
+
+    /// <summary>
+    /// Проверяет привязку оплаты к счёту или абонементу: остаток, назначение по умолчанию
+    /// и абонемент, связанный со счётом. Без привязки возвращает левый остаток null.
+    /// </summary>
+    public static (double? Left, string Title, long? InvoiceSubscriptionId) TargetDebt(
+        SqliteConnection c, long studentId, long? invoiceId, long? subscriptionId)
+    {
+        if (invoiceId is not null)
+        {
+            var inv = c.Row("SELECT * FROM invoices WHERE id=@id AND student_id=@s",
+                ("@id", invoiceId), ("@s", studentId))
+                ?? throw new ApiException("Счёт не найден", 404);
+            if (Convert.ToString(inv["status"]) != "open")
+                throw new ApiException("Счёт уже оплачен или отменён");
+            var left = InvoiceLeft(c, invoiceId.Value);
+            if (left <= 0.01) throw new ApiException("Счёт уже оплачен");
+            var linked = inv["subscription_id"] is null ? (long?)null : Convert.ToInt64(inv["subscription_id"]);
+            return (left, $"Оплата счёта: {inv["title"]}", linked);
+        }
+        if (subscriptionId is not null)
+        {
+            var sub = c.Row("""
+                SELECT s.id, s.price, s.amount_paid, s.status, t.name AS tariff_name, g.name AS group_name
+                FROM subscriptions s
+                LEFT JOIN tariffs t ON t.id=s.tariff_id
+                LEFT JOIN groups g ON g.id=s.group_id
+                WHERE s.id=@id AND s.student_id=@s
+                """, ("@id", subscriptionId), ("@s", studentId))
+                ?? throw new ApiException("Абонемент не найден", 404);
+            if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
+                throw new ApiException("Этот абонемент уже не действует");
+            var left = SubscriptionLeft(sub);
+            if (left <= 0.01) throw new ApiException("Абонемент уже оплачен");
+            return (left, "Оплата абонемента: " + SubscriptionTitle(sub), null);
+        }
+        return (null, "", null);
+    }
 
     /// <summary>Название абонемента для назначения платежа: тариф и группа.</summary>
     public static string SubscriptionTitle(Dictionary<string, object?> row)
@@ -1670,9 +1661,11 @@ public static class OnlinePayments
                "ON CONFLICT(key) DO UPDATE SET value=@v", ("@v", day));
         var problems = Convert.ToInt32(report!["problem_count"] ?? 0);
         if (problems <= 0) return;
+        var yooCount = Convert.ToInt32(report["yookassa_count"] ?? 0);
+        var localCount = Convert.ToInt32(report["local_count"] ?? 0);
+        var okCount = Convert.ToInt32(report["ok_count"] ?? 0);
         var body = $"За {yesterday:dd.MM.yyyy} расхождений: {problems}. " +
-            $"В ЮKassa платежей: {report["yookassa_count"]}, в Триаде: {report["local_count"]}, " +
-            $"сходится: {report["ok_count"]}." +
+            $"В ЮKassa платежей: {yooCount}, в Триаде: {localCount}, сходится: {okCount}." +
             (report["truncated"] is true ? " ЮKassa вернула не все платежи — проверьте период вручную." : "") +
             " Откройте «Заявки» → «Сверка с ЮKassa». Зачислить оплату можно там же кнопкой «Подтянуть оплату».";
         Notify.Staff(c, "warning", "Сверка онлайн-платежей с ЮKassa", body, "#/requests",

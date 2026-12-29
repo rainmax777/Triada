@@ -839,9 +839,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(p
             ("yookassa_receipt_enabled", "0"),
             ("yookassa_vat_code", "1"),
             ("online_link_hours", "48"),
-            ("online_reminders_enabled", "0"),
+            ("online_reminders_enabled", "1"),
             ("online_reminder_days", "5"),
-            ("online_autopay_enabled", "0"),
+            ("online_autopay_enabled", "1"),
             ("currency", "₽"),
             ("absent_deducts_lesson", "0"),
             ("subscription_warning_days", "7"),
@@ -867,5 +867,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(p
         };
         foreach (var (key, value) in defaults)
             c.Exec("INSERT OR IGNORE INTO settings(key,value) VALUES(@k,@v)", ("@k", key), ("@v", value));
+
+        // вторая часть онлайн-оплаты: в выпуске 1 напоминания и автоплатёж были
+        // скрыты и стояли «0» — включаем их один раз при обновлении
+        if (c.Long("SELECT COUNT(*) FROM settings WHERE key='online_part2_enabled'") == 0)
+        {
+            c.Exec("""
+                UPDATE settings SET value='1'
+                WHERE key IN ('online_reminders_enabled','online_autopay_enabled') AND value='0'
+                """);
+            c.Exec("INSERT OR IGNORE INTO settings(key,value) VALUES('online_part2_enabled','1')");
+        }
     }
 }

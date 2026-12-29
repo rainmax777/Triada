@@ -2,11 +2,17 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Triada.Api;
@@ -89,6 +95,16 @@ var tests = new (string Name, Action Body)[]
     ("Отчёт владельца: доход, долги, заморозки и заполняемость групп", OwnerMonthlyReport),
     ("Абонемент: проверка активного абонемента и доступной группы", SubscriptionGroupAndActiveChecks),
     ("Абонементы: серверный поиск по ученику и сортировка", SubscriptionSearchAndSort),
+    ("Онлайн-оплата: зачисление платежа и проверка суммы", OnlinePaymentCredit),
+    ("Онлайн-оплата: возврат и повторная проверка", OnlinePaymentRefund),
+    ("Онлайн-оплата: вебхук от ЮKassa", OnlinePaymentWebhook),
+    ("Онлайн-оплата: сверка находит расхождения", OnlinePaymentReconcile),
+    ("Онлайн-оплата: ежедневная сверка уведомляет один раз в день", OnlinePaymentDailyReconcile),
+    ("Онлайн-оплата: оплата счёта и долга по абонементу", OnlinePaymentInvoiceAndDebt),
+    ("Онлайн-оплата: защита от дублей", OnlinePaymentDuplicateGuards),
+    ("Онлайн-оплата: напоминания о долге со ссылкой", OnlinePaymentDebtReminder),
+    ("Онлайн-оплата: миграция настроек второй части", OnlinePaymentPart2Migration),
+    ("Онлайн-оплата: сохранённая карта и автоплатёж", OnlinePaymentSavedCardAndAutopay),
 };
 
 var passed = 0;
@@ -3149,6 +3165,766 @@ static void ReleaseDownloadNetworkErrors()
     try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
 }
 
+// ======================= онлайн-оплата =======================
+
+static void WithYooKassa(HttpMock mock, Action body)
+{
+    var oldUrl = Environment.GetEnvironmentVariable("TRIADA_YOOKASSA_API_URL");
+    Environment.SetEnvironmentVariable("TRIADA_YOOKASSA_API_URL", mock.BaseUrl + "/v3");
+    try { body(); }
+    finally { Environment.SetEnvironmentVariable("TRIADA_YOOKASSA_API_URL", oldUrl); }
+}
+
+static void EnableOnline(TestDb t)
+{
+    foreach (var (k, v) in new[]
+    {
+        ("online_payments_enabled", "1"), ("yookassa_shop_id", "123456"),
+        ("yookassa_secret_key", "test_secret"), ("yookassa_receipt_enabled", "0"),
+        ("notify_enabled", "1"), ("online_payments_return_url", "http://127.0.0.1/#/me-payments")
+    })
+        t.Connection.Exec("INSERT INTO settings(key,value) VALUES(@k,@v) ON CONFLICT(key) DO UPDATE SET value=@v",
+            ("@k", k), ("@v", v));
+}
+
+static long AddOnline(SqliteConnection c, long student, double amount, string status = "waiting",
+    string providerId = "", long? subscriptionId = null, long? invoiceId = null,
+    string description = "Оплата обучения", string? createdAt = null)
+{
+    var now = createdAt ?? Db.Now();
+    return c.Insert("online_payments", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["created_by"] = 0, ["subscription_id"] = subscriptionId,
+        ["invoice_id"] = invoiceId, ["amount"] = amount, ["currency"] = "RUB",
+        ["provider"] = "yookassa", ["provider_payment_id"] = providerId,
+        ["confirmation_url"] = providerId.Length > 0 ? "https://yookassa.test/pay" : "",
+        ["status"] = status, ["description"] = description,
+        ["created_at"] = now, ["updated_at"] = now
+    });
+}
+
+static string PayJson(string id, string status = "succeeded", bool paid = true, double amount = 1000,
+    string studentId = "", string description = "Оплата обучения",
+    string createdAt = "2026-12-29T10:00:00.000Z")
+    => JsonSerializer.Serialize(new Dictionary<string, object?>
+    {
+        ["id"] = id, ["status"] = status, ["paid"] = paid,
+        ["amount"] = new Dictionary<string, object?>
+        {
+            ["value"] = amount.ToString("0.00", CultureInfo.InvariantCulture), ["currency"] = "RUB"
+        },
+        ["description"] = description, ["created_at"] = createdAt,
+        ["metadata"] = new Dictionary<string, string> { ["student_id"] = studentId }
+    });
+
+static void WithApi(TestDb t, Func<string, Task> body)
+{
+    var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+    {
+        EnvironmentName = "Production",
+        ContentRootPath = t.Dir
+    });
+    builder.Logging.ClearProviders();
+    builder.WebHost.UseUrls("http://127.0.0.1:0");
+    builder.Services.AddSingleton(t.Db);
+    builder.Services.AddSingleton(new AuthService(t.Db));
+    var app = builder.Build();
+    try
+    {
+        OnlinePaymentsApi.Map(app);
+        app.StartAsync().GetAwaiter().GetResult();
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
+        body(addresses.Addresses.First()).GetAwaiter().GetResult();
+    }
+    finally
+    {
+        app.StopAsync().GetAwaiter().GetResult();
+        app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void OnlinePaymentCredit()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Онлайн Зачёт");
+    var tariff = AddTariff(c, "8 занятий · онлайн", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 4400, 0, "active");
+    var sub = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+
+    using var mock = new HttpMock((method, path, body) => (method, path) switch
+    {
+        ("GET", "/v3/payments/pay-credit") => (200, PayJson("pay-credit", "succeeded", true, 1000,
+            student.ToString(), "Оплата абонемента · 8 занятий")),
+        ("GET", "/v3/payments/pay-mismatch") => (200, PayJson("pay-mismatch", "succeeded", true, 400,
+            student.ToString())),
+        _ => (404, "{\"description\":\"not found\"}")
+    });
+    WithYooKassa(mock, () =>
+    {
+        var onlineId = AddOnline(c, student, 1000, "waiting", "pay-credit", sub, null, "Оплата абонемента · 8 занятий");
+        var (row, error, _) = OnlinePayments.SyncAsync(c, onlineId, 0).GetAwaiter().GetResult();
+        Check.True(error is null && row is not null, "платёж зачтён без ошибки: " + error);
+        Check.Same("succeeded", Convert.ToString(row!["status"]), "статус платежа — оплачен");
+        var paymentId = Convert.ToInt64(row["payment_id"] ?? 0L);
+        Check.True(paymentId > 0, "зачисление создало платёж в кассе");
+        var payment = c.Row("SELECT * FROM payments WHERE id=@id", ("@id", paymentId))!;
+        Check.Near(1000, Convert.ToDouble(payment["amount"]), "сумма зачисленного платежа");
+        Check.Same("online", Convert.ToString(payment["method"]), "способ платежа — онлайн");
+        Check.Same(sub, Convert.ToInt64(payment["subscription_id"]), "платёж привязан к абонементу");
+        Check.Near(1000, Convert.ToDouble(Row(c, sub)["amount_paid"]), "оплата абонемента увеличилась");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE title='Оплата получена' AND user_id=@u",
+            ("@u", student)), "ученик получил подтверждение оплаты");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE title='Онлайн-оплата получена' AND user_id=@u",
+            ("@u", owner)), "сотрудники получили уведомление об оплате");
+
+        var (again, againError, _) = OnlinePayments.SyncAsync(c, onlineId, 0).GetAwaiter().GetResult();
+        Check.True(againError is null && Convert.ToString(again!["status"]) == "succeeded",
+            "повторная проверка оставляет платёж оплаченным");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE subscription_id=@s", ("@s", sub)),
+            "повторная проверка не создала второй платёж");
+        Check.Near(1000, Convert.ToDouble(Row(c, sub)["amount_paid"]), "оплата не удвоилась");
+        Check.Same(1, mock.Count("GET", "/v3/payments/pay-credit"),
+            "повтор по оплаченному платежу не ходит в ЮKassa");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM notifications WHERE title='Онлайн-оплата получена' AND user_id=@u",
+            ("@u", owner)), "повторная проверка не прислала второе уведомление");
+
+        // сумма в ЮKassa меньше заказа: платёж не зачисляется, ошибка остаётся в карточке
+        var mismatchId = AddOnline(c, student, 500, "waiting", "pay-mismatch");
+        var (mismatch, mismatchError, _) = OnlinePayments.SyncAsync(c, mismatchId, 0).GetAwaiter().GetResult();
+        Check.True(mismatchError is not null && mismatchError.Contains("не совпадает"),
+            "несовпадение суммы возвращает ошибку: " + mismatchError);
+        Check.True(Convert.ToString(mismatch!["status"]) != "succeeded", "платёж с другой суммой не зачтён");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s", ("@s", student)),
+            "лишний платёж в кассе не создан");
+    });
+}
+
+static void OnlinePaymentRefund()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Онлайн Возврат");
+    var tariff = AddTariff(c, "8 занятий · возврат", 5000, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 5000, 0, "active");
+    var sub = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+
+    using var mock = new HttpMock((method, path, body) => (method, path) switch
+    {
+        ("GET", "/v3/payments/pay-ref") => (200, PayJson("pay-ref", "succeeded", true, 1000,
+            student.ToString(), "Оплата абонемента")),
+        ("POST", "/v3/refunds") => (200, "{\"id\":\"ref-1\",\"status\":\"pending\"}"),
+        ("GET", "/v3/refunds/ref-1") => (200,
+            "{\"id\":\"ref-1\",\"status\":\"succeeded\",\"amount\":{\"value\":\"400.00\",\"currency\":\"RUB\"}}"),
+        _ => (404, "{\"description\":\"not found\"}")
+    });
+    WithYooKassa(mock, () =>
+    {
+        var onlineId = AddOnline(c, student, 1000, "waiting", "pay-ref", sub);
+        var (paid, paidError, _) = OnlinePayments.SyncAsync(c, onlineId, 0).GetAwaiter().GetResult();
+        Check.True(paidError is null && Convert.ToString(paid!["status"]) == "succeeded",
+            "исходный платёж зачтён: " + paidError);
+        Check.Near(1000, Convert.ToDouble(Row(c, sub)["amount_paid"]), "оплата абонемента до возврата");
+
+        var refundId = c.Insert("online_refunds", new Dictionary<string, object?>
+        {
+            ["online_payment_id"] = onlineId, ["provider"] = "yookassa", ["amount"] = 400d,
+            ["currency"] = "RUB", ["status"] = "pending", ["reason"] = "Частичный возврат",
+            ["created_by"] = owner, ["created_at"] = Db.Now(), ["updated_at"] = Db.Now()
+        });
+        var (refund, error, _) = OnlinePayments.SyncRefundAsync(c, refundId, owner).GetAwaiter().GetResult();
+        Check.True(error is null && refund is not null, "возврат обработан без ошибки: " + error);
+        Check.Same("succeeded", Convert.ToString(refund!["status"]), "статус возврата — выполнен");
+        Check.Same("ref-1", Convert.ToString(refund["provider_refund_id"]), "номер возврата из ЮKassa сохранён");
+        Check.True(refund["payment_id"] is not null, "возврат создал запись в кассе");
+        var negative = c.Row("SELECT * FROM payments WHERE student_id=@s AND amount<0", ("@s", student))!;
+        Check.Near(-400, Convert.ToDouble(negative["amount"]), "сумма возврата отрицательная");
+        Check.Same(sub, Convert.ToInt64(negative["subscription_id"]), "возврат привязан к тому же абонементу");
+        Check.Near(600, Convert.ToDouble(Row(c, sub)["amount_paid"]), "оплата абонемента уменьшилась на возврат");
+
+        var (again, againError, _) = OnlinePayments.SyncRefundAsync(c, refundId, owner).GetAwaiter().GetResult();
+        Check.True(againError is null && Convert.ToString(again!["status"]) == "succeeded",
+            "повторная проверка возврата безопасна");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s AND amount<0", ("@s", student)),
+            "повторная проверка не создала второй возврат");
+        Check.Near(600, Convert.ToDouble(Row(c, sub)["amount_paid"]), "сумма возврата не списалась дважды");
+        Check.Same(1, mock.Count("POST", "/v3/refunds"), "в ЮKassa запрос возврата отправлен один раз");
+    });
+}
+
+static void OnlinePaymentWebhook()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Вебхук");
+    var failErr = true;
+    using var mock = new HttpMock((method, path, body) => (method, path) switch
+    {
+        ("GET", "/v3/payments/pay-wh") => (200, PayJson("pay-wh", "succeeded", true, 700,
+            student.ToString(), "Оплата обучения")),
+        ("GET", "/v3/payments/pay-err") => failErr
+            ? (500, "{\"description\":\"Временная ошибка\"}")
+            : (200, PayJson("pay-err", "succeeded", true, 150, student.ToString(), "Оплата обучения")),
+        ("GET", "/v3/refunds/ref-wh") => (200,
+            "{\"id\":\"ref-wh\",\"status\":\"succeeded\",\"amount\":{\"value\":\"200.00\",\"currency\":\"RUB\"}}"),
+        _ => (404, "{\"description\":\"not found\"}")
+    });
+    WithYooKassa(mock, () =>
+    {
+        var onlineId = AddOnline(c, student, 700, "waiting", "pay-wh");
+        WithApi(t, async baseUrl =>
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+            var first = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"payment.succeeded\",\"object\":{\"id\":\"pay-wh\",\"status\":\"succeeded\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(200, (int)first.StatusCode, "вебхук известного платежа принят");
+            Check.Same("succeeded", Convert.ToString(c.Scalar(
+                "SELECT status FROM online_payments WHERE id=@id", ("@id", onlineId))), "вебхук зачёл платёж");
+            Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s", ("@s", student)),
+                "зачисление создало один платёж");
+            Check.Same(1L, c.Long("""
+                SELECT COUNT(*) FROM online_payment_events
+                WHERE online_payment_id=@id AND event='payment.succeeded'
+                """, ("@id", onlineId)), "уведомление записано в журнал");
+
+            var second = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"payment.succeeded\",\"object\":{\"id\":\"pay-wh\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(200, (int)second.StatusCode, "повторный вебхук принят");
+            Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s", ("@s", student)),
+                "повторный вебхук не создал второй платёж");
+            Check.Same(2L, c.Long("SELECT COUNT(*) FROM online_payment_events WHERE online_payment_id=@id",
+                ("@id", onlineId)), "оба уведомления записаны в журнал");
+
+            // уведомление о возврате приходит с номером возврата, а не платежа
+            var refundId = c.Insert("online_refunds", new Dictionary<string, object?>
+            {
+                ["online_payment_id"] = onlineId, ["provider"] = "yookassa",
+                ["provider_refund_id"] = "ref-wh", ["amount"] = 200d, ["currency"] = "RUB",
+                ["status"] = "processing", ["reason"] = "Частичный возврат",
+                ["created_by"] = 0, ["created_at"] = Db.Now(), ["updated_at"] = Db.Now()
+            });
+            var refundHook = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"refund.succeeded\",\"object\":{\"id\":\"ref-wh\",\"status\":\"succeeded\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(200, (int)refundHook.StatusCode, "вебхук возврата принят");
+            Check.Same("succeeded", Convert.ToString(c.Scalar(
+                "SELECT status FROM online_refunds WHERE id=@id", ("@id", refundId))), "вебхук зачёл возврат");
+            Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s AND amount=-200",
+                ("@s", student)), "возврат создал отрицательный платёж");
+            Check.Same(1L, c.Long("""
+                SELECT COUNT(*) FROM online_payment_events
+                WHERE online_refund_id=@id AND event='refund.succeeded'
+                """, ("@id", refundId)), "уведомление о возврате записано в журнал");
+
+            var unknown = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"payment.succeeded\",\"object\":{\"id\":\"pay-unknown\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(200, (int)unknown.StatusCode, "неизвестный платёж получает ответ 200");
+            Check.Same(3L, c.Long("SELECT COUNT(*) FROM online_payment_events"),
+                "чужое уведомление в журнал не пишется");
+
+            var bad = await http.PostAsync("/api/payments/yookassa/webhook",
+                new StringContent("{не json", Encoding.UTF8, "application/json"));
+            Check.Same(400, (int)bad.StatusCode, "некорректный JSON отклоняется");
+
+            // ЮKassa временно недоступна: вебхук просит повторить, после восстановления оплата зачтена
+            var errId = AddOnline(c, student, 150, "waiting", "pay-err");
+            var errHook = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"payment.succeeded\",\"object\":{\"id\":\"pay-err\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(500, (int)errHook.StatusCode, "при ошибке ЮKassa вебхук просит повтор");
+            Check.True(Convert.ToString(c.Scalar("SELECT status FROM online_payments WHERE id=@id",
+                ("@id", errId))) != "succeeded", "платёж не зачтён при ошибке связи");
+            failErr = false;
+            var retryHook = await http.PostAsync("/api/payments/yookassa/webhook", new StringContent(
+                "{\"event\":\"payment.succeeded\",\"object\":{\"id\":\"pay-err\"}}",
+                Encoding.UTF8, "application/json"));
+            Check.Same(200, (int)retryHook.StatusCode, "повторный вебхук после восстановления принят");
+            Check.Same("succeeded", Convert.ToString(c.Scalar(
+                "SELECT status FROM online_payments WHERE id=@id", ("@id", errId))),
+                "оплата зачтена после повтора");
+            Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE student_id=@s AND amount=150",
+                ("@s", student)), "платёж по повторному вебхуку создан один раз");
+        });
+    });
+}
+
+static void OnlinePaymentReconcile()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Сверка");
+    var sid = student.ToString();
+    AddOnline(c, student, 500, "succeeded", "p-ok", createdAt: Db.Now());
+    AddOnline(c, student, 300, "waiting", "p-notcredited", createdAt: Db.Now());
+    AddOnline(c, student, 400, "succeeded", "p-notconfirmed", createdAt: Db.Now());
+    AddOnline(c, student, 600, "succeeded", "p-amount", createdAt: Db.Now());
+    var list = "{\"type\":\"list\",\"next_cursor\":null,\"items\":[" +
+        PayJson("p-ok", "succeeded", true, 500, sid) + "," +
+        PayJson("p-notcredited", "succeeded", true, 300, sid) + "," +
+        PayJson("p-amount", "succeeded", true, 550, sid) + "," +
+        PayJson("p-extra", "succeeded", true, 200, sid) + "," +
+        PayJson("p-anon", "succeeded", true, 100, "") + "]}";
+    using var mock = new HttpMock((method, path, body) =>
+        method == "GET" && path.StartsWith("/v3/payments?")
+            ? (200, list)
+            : (404, "{\"description\":\"not found\"}"));
+    WithYooKassa(mock, () =>
+    {
+        var user = new CurrentUser(owner, "owner", "Владелец", "owner", "", "");
+        var (report, error) = OnlinePayments.ReconcileAsync(c, user, DateTime.Today, DateTime.Today)
+            .GetAwaiter().GetResult();
+        Check.True(error is null && report is not null, "сверка выполнена: " + error);
+        Check.Same(5, Convert.ToInt32(report!["yookassa_count"]), "платежей в ЮKassa");
+        Check.Same(4, Convert.ToInt32(report["local_count"]), "платежей в Триаде");
+        Check.Same(1, Convert.ToInt32(report["ok_count"]), "сходится один платёж");
+        Check.Same(5, Convert.ToInt32(report["problem_count"]), "расхождений пять");
+        var items = (List<Dictionary<string, object?>>)report["items"]!;
+        var byId = items.ToDictionary(i => Convert.ToString(i["provider_payment_id"])!, i => i);
+        Check.Same("not_credited", Convert.ToString(byId["p-notcredited"]["problem"]),
+            "оплаченный в ЮKassa, но не зачтённый платёж найден");
+        Check.Same("not_confirmed", Convert.ToString(byId["p-notconfirmed"]["problem"]),
+            "зачтённый без подтверждения ЮKassa платёж найден");
+        Check.Same("amount_mismatch", Convert.ToString(byId["p-amount"]["problem"]),
+            "несовпадение суммы найдено");
+        Check.Same("not_in_triada", Convert.ToString(byId["p-extra"]["problem"]),
+            "платёж ЮKassa без записи в Триаде найден");
+        Check.True(Convert.ToBoolean(byId["p-extra"]["can_pull"]),
+            "платёж ЮKassa с учеником можно подтянуть");
+        Check.True(!Convert.ToBoolean(byId["p-anon"]["can_pull"]),
+            "платёж без ученика нельзя подтянуть автоматически");
+        Check.True(Convert.ToString(byId["p-anon"]["note"])!.Contains("вручную"),
+            "подсказка советует зачислить вручную");
+    });
+}
+
+static void OnlinePaymentDailyReconcile()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Дневная Сверка");
+    var list = "{\"type\":\"list\",\"next_cursor\":null,\"items\":[" +
+        PayJson("p-day", "succeeded", true, 350, student.ToString(), "Оплата без записи") + "]}";
+    using var mock = new HttpMock((method, path, body) =>
+        method == "GET" && path.StartsWith("/v3/payments?")
+            ? (200, list)
+            : (404, "{\"description\":\"not found\"}"));
+    WithYooKassa(mock, () =>
+    {
+        OnlinePayments.RunDailyReconcileAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+        Check.Same(Db.Today(), Convert.ToString(c.Scalar(
+            "SELECT value FROM settings WHERE key='online_reconcile_day'")), "день сверки записан");
+        Check.Same(1L, c.Long("""
+            SELECT COUNT(*) FROM notifications
+            WHERE user_id=@u AND title='Сверка онлайн-платежей с ЮKassa' AND dedupe_key=@k
+            """, ("@u", owner), ("@k", $"online-reconcile:{Db.Today()}:{owner}")),
+            "владелец получил уведомление о расхождениях");
+        var text = Convert.ToString(c.Scalar("""
+            SELECT body FROM notifications
+            WHERE user_id=@u AND title='Сверка онлайн-платежей с ЮKassa' LIMIT 1
+            """, ("@u", owner))) ?? "";
+        Check.True(text.Contains("расхождений: 1") && text.Contains("Сверка с ЮKassa"),
+            "в уведомлении указано число расхождений и где смотреть: " + text);
+        var admin = c.Long("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1");
+        Check.True(admin > 0, "в тестовой базе есть администратор");
+        Check.Same(1L, c.Long("""
+            SELECT COUNT(*) FROM notifications
+            WHERE user_id=@u AND title='Сверка онлайн-платежей с ЮKassa'
+            """, ("@u", admin)), "администратор получил уведомление о расхождениях");
+
+        var calls = mock.Count("GET", "/v3/payments");
+        OnlinePayments.RunDailyReconcileAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+        Check.Same(calls, mock.Count("GET", "/v3/payments"),
+            "повторный запуск в тот же день не обращается к ЮKassa");
+        Check.Same(2L, c.Long("SELECT COUNT(*) FROM notifications WHERE title='Сверка онлайн-платежей с ЮKassa'"),
+            "повторных уведомлений нет");
+
+        // новый день без расхождений: день отмечен, уведомления нет
+        list = "{\"type\":\"list\",\"next_cursor\":null,\"items\":[]}";
+        c.Exec("DELETE FROM settings WHERE key='online_reconcile_day'");
+        c.Exec("DELETE FROM notifications WHERE title='Сверка онлайн-платежей с ЮKassa'");
+        OnlinePayments.RunDailyReconcileAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+        Check.Same(Db.Today(), Convert.ToString(c.Scalar(
+            "SELECT value FROM settings WHERE key='online_reconcile_day'")), "день сверки записан и без расхождений");
+        Check.Same(0L, c.Long("SELECT COUNT(*) FROM notifications WHERE title='Сверка онлайн-платежей с ЮKassa'"),
+            "без расхождений уведомления нет");
+    });
+}
+
+static void OnlinePaymentInvoiceAndDebt()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Оплата Счёта");
+    var tariff = AddTariff(c, "8 занятий · счёт", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 4400, 0, "active");
+    var sub = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+    var invoiceId = c.Insert("invoices", new Dictionary<string, object?>
+    {
+        ["student_id"] = student, ["title"] = "Форма школы · футболка", ["amount"] = 1500d,
+        ["due_on"] = Db.Today(), ["status"] = "open", ["created_by"] = owner, ["created_at"] = Db.Now()
+    });
+
+    var created = new Dictionary<string, double>();
+    var next = 0;
+    using var mock = new HttpMock((method, path, body) =>
+    {
+        if (method == "POST" && path == "/v3/payments")
+        {
+            using var doc = JsonDocument.Parse(body);
+            var amount = double.Parse(doc.RootElement.GetProperty("amount").GetProperty("value").GetString()!,
+                CultureInfo.InvariantCulture);
+            var id = "pay-link-" + (++next);
+            created[id] = amount;
+            return (200, JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["id"] = id, ["status"] = "pending",
+                ["confirmation"] = new Dictionary<string, object?> { ["confirmation_url"] = "https://yookassa.test/pay/" + id }
+            }));
+        }
+        if (method == "GET" && path.StartsWith("/v3/payments/"))
+        {
+            var id = path["/v3/payments/".Length..];
+            if (!created.TryGetValue(id, out var amount))
+                return (404, "{\"description\":\"not found\"}");
+            return (200, PayJson(id, "succeeded", true, amount, student.ToString()));
+        }
+        return (404, "{\"description\":\"not found\"}");
+    });
+    WithYooKassa(mock, () =>
+    {
+        // счёт
+        Check.Near(1500, OnlinePayments.InvoiceLeft(c, invoiceId), "остаток по счёту до оплаты");
+        var (invoiceLink, invoiceError) = OnlinePayments.CreateLinkAsync(c, owner,
+            "http://127.0.0.1/#/me-payments", student, 1500, "Оплата счёта: Форма школы · футболка",
+            invoiceId, null, "", 48).GetAwaiter().GetResult();
+        Check.True(invoiceError is null && invoiceLink is not null, "ссылка на счёт создана: " + invoiceError);
+        Check.Same("waiting", Convert.ToString(invoiceLink!["status"]), "ссылка на счёт ждёт оплаты");
+        Check.True(Convert.ToString(invoiceLink["confirmation_url"])!.Contains("yookassa.test"),
+            "ссылка ведёт на страницу оплаты");
+        var invoiceIdOnline = Convert.ToInt64(invoiceLink["id"]);
+        var (paidInvoice, invoiceSyncError, _) = OnlinePayments.SyncAsync(c, invoiceIdOnline, 0)
+            .GetAwaiter().GetResult();
+        Check.True(invoiceSyncError is null && Convert.ToString(paidInvoice!["status"]) == "succeeded",
+            "платёж по счёту зачтён: " + invoiceSyncError);
+        Check.Same("paid", Convert.ToString(c.Scalar("SELECT status FROM invoices WHERE id=@id", ("@id", invoiceId))),
+            "счёт закрыт после оплаты");
+        Check.Near(0, OnlinePayments.InvoiceLeft(c, invoiceId), "остаток по счёту после оплаты");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE invoice_id=@id AND amount=1500",
+            ("@id", invoiceId)), "платёж привязан к счёту");
+
+        // долг по абонементу: частичная оплата уменьшает остаток
+        Check.Near(4400, OnlinePayments.SubscriptionLeft(Row(c, sub)), "долг по абонементу до оплаты");
+        var (subLink, subError) = OnlinePayments.CreateLinkAsync(c, owner,
+            "http://127.0.0.1/#/me-payments", student, 2000, "Оплата абонемента: 8 занятий · счёт",
+            null, sub, "", 48).GetAwaiter().GetResult();
+        Check.True(subError is null && subLink is not null, "ссылка на долг абонемента создана: " + subError);
+        var (paidSub, subSyncError, _) = OnlinePayments.SyncAsync(c, Convert.ToInt64(subLink!["id"]), 0)
+            .GetAwaiter().GetResult();
+        Check.True(subSyncError is null && Convert.ToString(paidSub!["status"]) == "succeeded",
+            "платёж по долгу абонемента зачтён: " + subSyncError);
+        Check.Near(2000, Convert.ToDouble(Row(c, sub)["amount_paid"]), "оплата абонемента выросла на 2000");
+        Check.Near(2400, OnlinePayments.SubscriptionLeft(Row(c, sub)), "остаток долга по абонементу уменьшился");
+        Check.Same(1L, c.Long("SELECT COUNT(*) FROM payments WHERE subscription_id=@id AND amount=2000",
+            ("@id", sub)), "платёж привязан к абонементу");
+    });
+}
+
+static void OnlinePaymentDuplicateGuards()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    var student = AddStudent(c, "Ученик Без Дублей");
+    var tariff = AddTariff(c, "8 занятий · дубли", 2000, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 2000, 0, "active");
+
+    var next = 0;
+    using var mock = new HttpMock((method, path, body) =>
+        method == "POST" && path == "/v3/payments"
+            ? (200, JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["id"] = "pay-guard-" + (++next), ["status"] = "pending",
+                ["confirmation"] = new Dictionary<string, object?> { ["confirmation_url"] = "https://yookassa.test/pay" }
+            }))
+            : (404, "{\"description\":\"not found\"}"));
+    WithYooKassa(mock, () =>
+    {
+        var onlineId = AddOnline(c, student, 100, "waiting", "pay-guard");
+        Check.True(OnlinePayments.ClaimManualSync(c, onlineId), "первая ручная проверка разрешена");
+        Check.True(!OnlinePayments.ClaimManualSync(c, onlineId), "повторная проверка сразу отклоняется");
+        c.Exec("UPDATE online_payments SET sync_requested_at=@at WHERE id=@id",
+            ("@at", DateTime.Now.AddSeconds(-OnlinePayments.ManualSyncCooldownSeconds - 5)
+                .ToString("yyyy-MM-dd HH:mm:ss")), ("@id", onlineId));
+        Check.True(OnlinePayments.ClaimManualSync(c, onlineId), "после паузы проверка снова разрешена");
+
+        // одна ссылка на весь долг: повторный запрос возвращает уже созданную
+        var debt = OnlinePayments.TotalDebt(c, student);
+        Check.Near(2000, debt, "долг ученика");
+        var (first, firstError) = OnlinePayments.GetOrCreateDebtLinkAsync(c, owner,
+            "http://127.0.0.1/#/me-payments", student, debt).GetAwaiter().GetResult();
+        var (second, secondError) = OnlinePayments.GetOrCreateDebtLinkAsync(c, owner,
+            "http://127.0.0.1/#/me-payments", student, debt).GetAwaiter().GetResult();
+        Check.True(firstError is null && secondError is null && first is not null && second is not null,
+            "ссылка на долг создана: " + (firstError ?? secondError));
+        Check.Same(Convert.ToInt64(first!["id"]), Convert.ToInt64(second!["id"]), "повтор возвращает ту же ссылку");
+        Check.Same(1, mock.Count("POST", "/v3/payments"), "в ЮKassa создан один платёж");
+        Check.Same(1L, c.Long("""
+            SELECT COUNT(*) FROM online_payments
+            WHERE student_id=@s AND status='waiting' AND amount=@a
+            """, ("@s", student), ("@a", debt)), "вторая ссылка на долг не создана");
+    });
+}
+
+static void OnlinePaymentDebtReminder()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    var owner = Owner(c);
+    EnableOnline(t);
+    Check.Same("1", OnlinePayments.Setting(c, "online_reminders_enabled"), "напоминания включены по умолчанию");
+    var student = AddStudent(c, "Ученик Долг Напоминание");
+    var tariff = AddTariff(c, "8 занятий · напоминание", 5000, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 5000, 0, "active");
+
+    using var mock = new HttpMock((method, path, body) =>
+    {
+        if (method == "POST" && path == "/v3/payments")
+            return (200, "{\"id\":\"pay-debt\",\"status\":\"pending\",\"paid\":false," +
+                "\"confirmation\":{\"confirmation_url\":\"https://yookassa.test/pay\"}}");
+        if (method == "GET" && path.StartsWith("/v3/payments?"))
+            return (200, "{\"type\":\"list\",\"next_cursor\":null,\"items\":[]}");
+        return (404, "{\"description\":\"not found\"}");
+    });
+    WithYooKassa(mock, () =>
+    {
+        var worker = new ReminderWorker(t.Db, NullLogger<ReminderWorker>.Instance);
+        void Remind() => worker.RunDebtRemindersAsync(CancellationToken.None).GetAwaiter().GetResult();
+        long Reminders(string pattern) =>
+            c.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @k", ("@k", pattern));
+        var dayKey = $"online-debt-reminder:{student}:{Db.Today()}";
+
+        Remind();
+        Check.Same(1L, Reminders(dayKey + "%"), "семья получила напоминание о долге");
+        var body = Convert.ToString(c.Scalar("""
+            SELECT body FROM notifications
+            WHERE user_id=@u AND title='Напоминаем об оплате' AND dedupe_key LIKE @k LIMIT 1
+            """, ("@u", student), ("@k", dayKey + "%"))) ?? "";
+        Check.True(body.Contains("5000") && body.Contains("Ссылка на оплату: https://yookassa.test/pay"),
+            "в напоминании есть сумма долга и ссылка: " + body);
+        var link = c.Row("""
+            SELECT * FROM online_payments
+            WHERE student_id=@s AND status='waiting' AND amount=5000
+            """, ("@s", student));
+        Check.True(link is not null, "для напоминания создана ссылка на весь долг");
+        Check.Same("Оплата задолженности", Convert.ToString(link!["description"]), "назначение ссылки на долг");
+
+        // повтор в тот же день не создаёт вторую ссылку и второе напоминание
+        Remind();
+        Check.Same(1L, Reminders($"online-debt-reminder:{student}:%"), "повтор в тот же день не шлёт второе напоминание");
+        Check.Same(1, mock.Count("POST", "/v3/payments"), "вторая ссылка на долг не создаётся");
+
+        // недавнее напоминание держит интервал из настройки, старое — не мешает
+        c.Exec("DELETE FROM notifications WHERE dedupe_key LIKE @k", ("@k", $"online-debt-reminder:{student}:%"));
+        c.Exec("""
+            INSERT INTO notifications(user_id, kind, title, body, dedupe_key, link, created_at)
+            VALUES(@u, 'info', 'Напоминаем об оплате', 'old', @k, '#/me-payments', @at)
+            """, ("@u", student),
+            ("@k", $"online-debt-reminder:{student}:{today.AddDays(-3):yyyy-MM-dd}"),
+            ("@at", Stamp(DateTime.Now.AddDays(-3))));
+        Remind();
+        Check.Same(0L, Reminders(dayKey + "%"), "напоминание в пределах интервала не уходит");
+        c.Exec("UPDATE settings SET value='2' WHERE key='online_reminder_days'");
+        Remind();
+        Check.Same(1L, Reminders(dayKey + "%"), "после интервала напоминание уходит снова");
+        Check.Same(1, mock.Count("POST", "/v3/payments"),
+            "повторное напоминание использует уже созданную ссылку");
+
+        // выключенная настройка останавливает напоминания
+        c.Exec("DELETE FROM notifications WHERE dedupe_key LIKE @k", ("@k", $"online-debt-reminder:{student}:%"));
+        c.Exec("UPDATE settings SET value='0' WHERE key='online_reminders_enabled'");
+        Remind();
+        Check.Same(0L, Reminders($"online-debt-reminder:{student}:%"), "при выключенной настройке напоминаний нет");
+
+        // одну и ту же ссылку не отправляем дважды в один день
+        var (row, error) = OnlinePayments.GetOrCreateDebtLinkAsync(c, owner,
+            "http://127.0.0.1/#/me-payments", student, 5000).GetAwaiter().GetResult();
+        Check.True(error is null && row is not null, "ссылка на долг доступна: " + error);
+        Check.Same(1, OnlinePayments.NotifyLink(c, row!, "https://yookassa.test/pay"), "первая отправка ссылки");
+        Check.Same(0, OnlinePayments.NotifyLink(c, row!, "https://yookassa.test/pay"),
+            "повторная отправка ссылки в тот же день запрещена");
+    });
+}
+
+static void OnlinePaymentPart2Migration()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    // база выпуска 1: флаги выключены, маркера миграции нет
+    c.Exec("DELETE FROM settings WHERE key='online_part2_enabled'");
+    c.Exec("UPDATE settings SET value='0' WHERE key IN ('online_reminders_enabled','online_autopay_enabled')");
+    Schema.Apply(c);
+    Check.Same("1", OnlinePayments.Setting(c, "online_reminders_enabled"), "миграция включила напоминания");
+    Check.Same("1", OnlinePayments.Setting(c, "online_autopay_enabled"), "миграция включила автоплатёж");
+    Check.Same("1", OnlinePayments.Setting(c, "online_part2_enabled"), "маркер миграции поставлен");
+
+    // выбор школы после обновления не сбрасывается: миграция выполняется один раз
+    c.Exec("UPDATE settings SET value='0' WHERE key='online_autopay_enabled'");
+    Schema.Apply(c);
+    Check.Same("0", OnlinePayments.Setting(c, "online_autopay_enabled"), "повторный запуск не включает выключенное");
+}
+
+static void OnlinePaymentSavedCardAndAutopay()
+{
+    using var t = new TestDb();
+    var c = t.Connection;
+    EnableOnline(t);
+    Check.Same("1", OnlinePayments.Setting(c, "online_autopay_enabled"), "автоплатёж включён по умолчанию");
+    var student = AddStudent(c, "Ученик Карта Автоплатёж");
+    c.Exec("UPDATE students SET can_pay=1 WHERE user_id=@s", ("@s", student));
+    var tariff = AddTariff(c, "8 занятий · автоплатёж", 4400, 8, 30);
+    var today = DateTime.Today;
+    AddSubscription(c, student, tariff, null, today, today.AddDays(30), 4400, 0, "active");
+    var sub = c.Long("SELECT MAX(id) FROM subscriptions WHERE student_id=@s", ("@s", student));
+    var token = AddSession(c, student, "127.0.0.1");
+
+    string SavedJson(string id) => "{\"id\":\"" + id + "\",\"status\":\"succeeded\",\"paid\":true," +
+        "\"amount\":{\"value\":\"1000.00\",\"currency\":\"RUB\"}," +
+        "\"description\":\"Оплата обучения\",\"created_at\":\"2026-12-29T10:00:00.000Z\"," +
+        $"\"metadata\":{{\"student_id\":\"{student}\"}}," +
+        "\"payment_method\":{\"id\":\"pm-1\",\"saved\":true,\"type\":\"bank_card\",\"title\":\"Карта *4242\"}}";
+    var posts = new List<string>();
+    var autoNumber = 0;
+    using var mock = new HttpMock((method, path, body) =>
+    {
+        if (method == "GET" && path.StartsWith("/v3/payments/pay-auto-"))
+            return (200, SavedJson(path["/v3/payments/".Length..]));
+        if (method == "POST" && path == "/v3/payments")
+        {
+            lock (posts) posts.Add(body);
+            autoNumber++;
+            return (200, $"{{\"id\":\"pay-auto-{autoNumber}\",\"status\":\"pending\",\"paid\":false," +
+                "\"confirmation\":{\"confirmation_url\":\"https://yookassa.test/pay\"}}");
+        }
+        return (404, "{\"description\":\"not found\"}");
+    });
+    WithYooKassa(mock, () =>
+    {
+        WithApi(t, async baseUrl =>
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+            http.DefaultRequestHeaders.Add("Cookie", AuthService.CookieName + "=" + token);
+            async Task<(int Status, string Body)> PostJson(string path, string json)
+            {
+                var res = await http.PostAsync(path, new StringContent(json, Encoding.UTF8, "application/json"));
+                return ((int)res.StatusCode, await res.Content.ReadAsStringAsync());
+            }
+            int AutoPosts() { lock (posts) return posts.Count(p => p.Contains("\"payment_method_id\":\"pm-1\"")); }
+
+            // без сохранённой карты автоплатёж не включается
+            var noCard = await PostJson($"/api/me/subscriptions/{sub}/autopay", "{\"enabled\":true}");
+            Check.Same(400, noCard.Status, "без сохранённой карты автоплатёж не включается: " + noCard.Body);
+            Check.Same(0L, c.Long("SELECT autopay FROM subscriptions WHERE id=@id", ("@id", sub)),
+                "отказ не включает автоплатёж");
+
+            // оплата из кабинета с галочкой «Запомнить карту»: ЮKassa получает save_payment_method
+            var created = await PostJson("/api/me/online-payments",
+                $"{{\"studentId\":{student},\"subscriptionId\":{sub},\"amount\":1000,\"save_method\":true}}");
+            Check.Same(200, created.Status, "оплата с сохранением карты создана: " + created.Body);
+            string sentCreate;
+            lock (posts) sentCreate = posts.LastOrDefault() ?? "";
+            Check.True(sentCreate.Contains("\"save_payment_method\":true"),
+                "ЮKassa просят сохранить карту: " + sentCreate);
+            var onlineId = c.Long("SELECT MAX(id) FROM online_payments WHERE student_id=@s", ("@s", student));
+            Check.Same(1L, c.Long("SELECT save_method FROM online_payments WHERE id=@id", ("@id", onlineId)),
+                "признак сохранения карты записан");
+            var (paid, error, _) = OnlinePayments.SyncAsync(c, onlineId, 0).GetAwaiter().GetResult();
+            Check.True(error is null && Convert.ToString(paid!["status"]) == "succeeded",
+                "платёж с сохранением карты зачтён: " + error);
+            var method = c.Row("SELECT * FROM saved_payment_methods WHERE student_id=@s", ("@s", student));
+            Check.True(method is not null, "карта сохранена за учеником");
+            Check.Same("pm-1", Convert.ToString(method!["method_id"]), "номер способа оплаты сохранён");
+            Check.Same("Карта *4242", Convert.ToString(method["title"]), "название карты сохранено");
+            var paidBody = Convert.ToString(c.Scalar("""
+                SELECT body FROM notifications WHERE user_id=@u AND title='Оплата получена' ORDER BY id DESC LIMIT 1
+                """, ("@u", student))) ?? "";
+            Check.True(paidBody.Contains("Карта сохранена"), "семья получила подтверждение сохранения карты: " + paidBody);
+
+            // кабинет показывает карту и включает автоплатёж
+            var cards = await http.GetStringAsync($"/api/me/payment-methods?studentId={student}");
+            Check.True(cards.Contains("Карта *4242"), "кабинет показывает сохранённую карту: " + cards);
+            var on = await PostJson($"/api/me/subscriptions/{sub}/autopay", "{\"enabled\":true}");
+            Check.Same(200, on.Status, "автоплатёж включается через кабинет: " + on.Body);
+            Check.Same(1L, c.Long("SELECT autopay FROM subscriptions WHERE id=@id", ("@id", sub)), "автоплатёж включён");
+
+            // оплата была вчера: сегодня автоплатёж вправе списать остаток долга
+            c.Exec("UPDATE online_payments SET created_at=@at WHERE id=@id",
+                ("@at", Stamp(DateTime.Now.AddDays(-1))), ("@id", onlineId));
+
+            // автоплатёж: долг по абонементу списывается с сохранённой карты без ссылки на оплату
+            OnlinePayments.RunAutopayAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+            var auto = c.Row("SELECT * FROM online_payments WHERE subscription_id=@id AND autopay=1", ("@id", sub));
+            Check.True(auto is not null, "автоплатёж создал платёж");
+            Check.Same("waiting", Convert.ToString(auto!["status"]), "автоплатёж ждёт подтверждения ЮKassa");
+            var debtNow = OnlinePayments.SubscriptionLeft(Row(c, sub));
+            Check.True(debtNow > 0.005, "у абонемента остался долг для автоплатежа");
+            Check.Near(debtNow, Convert.ToDouble(auto["amount"]), "сумма автоплатежа — весь долг по абонементу");
+            Check.Same(1, AutoPosts(), "в ЮKassa отправлен один запрос автоплатежа");
+            string sent;
+            lock (posts) sent = posts.LastOrDefault() ?? "";
+            Check.True(sent.Contains("\"payment_method_id\":\"pm-1\""), "автоплатёж использует сохранённую карту: " + sent);
+            Check.True(!sent.Contains("\"confirmation\""), "автоплатежу не нужна страница оплаты");
+
+            // повтор в тот же день не создаёт второй автоплатёж
+            OnlinePayments.RunAutopayAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+            Check.Same(1L, c.Long("SELECT COUNT(*) FROM online_payments WHERE subscription_id=@id AND autopay=1",
+                ("@id", sub)), "повтор в тот же день не создаёт второй автоплатёж");
+            Check.Same(1, AutoPosts(), "в ЮKassa не ушёл второй запрос автоплатежа");
+
+            // выключенная настройка останавливает автоплатежи и запрещает их включать
+            c.Exec("DELETE FROM online_payments WHERE id=@id", ("@id", Convert.ToInt64(auto["id"])));
+            c.Exec("UPDATE settings SET value='0' WHERE key='online_autopay_enabled'");
+            OnlinePayments.RunAutopayAsync(c, NullLogger.Instance).GetAwaiter().GetResult();
+            Check.Same(0L, c.Long("SELECT COUNT(*) FROM online_payments WHERE subscription_id=@id AND autopay=1",
+                ("@id", sub)), "при выключенной настройке автоплатёж не создаётся");
+            c.Exec("UPDATE settings SET value='1' WHERE key='online_autopay_enabled'");
+            var off = await PostJson($"/api/me/subscriptions/{sub}/autopay", "{\"enabled\":false}");
+            Check.Same(200, off.Status, "автоплатёж выключается через кабинет: " + off.Body);
+
+            // удаление карты выключает автоплатежи и закрывает их включение
+            c.Exec("UPDATE subscriptions SET autopay=1 WHERE id=@id", ("@id", sub));
+            var methodId = Convert.ToInt64(method["id"]);
+            var removed = await PostJson($"/api/me/payment-methods/{methodId}/remove", "{}");
+            Check.Same(200, removed.Status, "карта удаляется через кабинет: " + removed.Body);
+            Check.Same(0L, c.Long("SELECT COUNT(*) FROM saved_payment_methods WHERE student_id=@s", ("@s", student)),
+                "сохранённая карта удалена");
+            Check.Same(0L, c.Long("SELECT autopay FROM subscriptions WHERE id=@id", ("@id", sub)),
+                "удаление карты выключило автоплатёж");
+            var afterRemove = await PostJson($"/api/me/subscriptions/{sub}/autopay", "{\"enabled\":true}");
+            Check.Same(400, afterRemove.Status, "без карты автоплатёж снова не включается: " + afterRemove.Body);
+        });
+    });
+}
+
 static class Check
 {
     public static void True(bool condition, string what)
@@ -3185,6 +3961,100 @@ static class Check
             throw new InvalidOperationException($"{what}: получено {ex.GetType().Name} вместо {typeof(T).Name}: {ex.Message}");
         }
         throw new InvalidOperationException($"{what}: исключение {typeof(T).Name} не возникло");
+    }
+}
+
+/// <summary>Локальный HTTP-сервер для тестов: отвечает по заданной функции и считает запросы.</summary>
+sealed class HttpMock : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _loop;
+    private readonly Func<string, string, string, (int Status, string Body)> _handler;
+    private readonly List<(string Method, string Path)> _requests = new();
+
+    public string BaseUrl { get; }
+
+    public HttpMock(Func<string, string, string, (int Status, string Body)> handler)
+    {
+        _handler = handler;
+        _listener.Start();
+        BaseUrl = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+        _loop = Task.Run(AcceptLoopAsync);
+    }
+
+    public int Count(string method, string pathPrefix)
+    {
+        lock (_requests) return _requests.Count(r => r.Method == method && r.Path.StartsWith(pathPrefix, StringComparison.Ordinal));
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
+            catch { break; }
+            _ = Task.Run(() => HandleAsync(client));
+        }
+    }
+
+    private async Task HandleAsync(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                var stream = client.GetStream();
+                var buffer = new List<byte>();
+                var one = new byte[1];
+                while (buffer.Count < 65536)
+                {
+                    var n = await stream.ReadAsync(one);
+                    if (n == 0) return;
+                    buffer.Add(one[0]);
+                    if (buffer.Count >= 4 && buffer[^4] == 13 && buffer[^3] == 10 && buffer[^2] == 13 && buffer[^1] == 10)
+                        break;
+                }
+                var lines = Encoding.ASCII.GetString(buffer.ToArray()).Split("\r\n");
+                var requestLine = lines[0].Split(' ');
+                var method = requestLine[0];
+                var path = requestLine.Length > 1 ? requestLine[1] : "/";
+                var contentLength = 0;
+                foreach (var line in lines)
+                    if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(line["Content-Length:".Length..].Trim(), out contentLength);
+                var bodyBytes = new byte[contentLength];
+                var read = 0;
+                while (read < contentLength)
+                {
+                    var n = await stream.ReadAsync(bodyBytes.AsMemory(read, contentLength - read));
+                    if (n == 0) break;
+                    read += n;
+                }
+                var body = Encoding.UTF8.GetString(bodyBytes, 0, read);
+                lock (_requests) _requests.Add((method, path));
+                (int Status, string Body) reply;
+                try { reply = _handler(method, path, body); }
+                catch { reply = (500, "{\"description\":\"mock error\"}"); }
+                var bytes = Encoding.UTF8.GetBytes(reply.Body);
+                var head = $"HTTP/1.1 {reply.Status} {(reply.Status == 200 ? "OK" : "Error")}\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    $"Content-Length: {bytes.Length}\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+                await stream.WriteAsync(bytes);
+                await stream.FlushAsync();
+            }
+            catch { /* соединение закрыто клиентом */ }
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _listener.Stop();
+        try { _loop.Wait(2000); } catch { }
+        _cts.Dispose();
     }
 }
 

@@ -628,6 +628,7 @@ export async function MePaymentsPage(root) {
   const details = setting('payment_details', '');
   const sbpUrl = sbpPaymentUrl();
   const onlineReady = !!state.meta?.online_payments;
+  const autopayReady = onlineReady && !!state.meta?.online_autopay;
   let onlineAutoSynced = false;
 
   root.innerHTML = `<div class="page-head">
@@ -653,12 +654,13 @@ export async function MePaymentsPage(root) {
     const debtBox = root.querySelector('#debt-box');
     const dataBox = root.querySelector('#data-box');
     try {
-      const [subs, invoices, payments, requests, online] = await Promise.all([
+      const [subs, invoices, payments, requests, online, methods] = await Promise.all([
         api.get(`/api/me/subscriptions?studentId=${current.id}`),
         api.get(`/api/me/invoices?studentId=${current.id}`),
         api.get(`/api/me/payments?studentId=${current.id}`),
         api.get(`/api/me/payment-requests?studentId=${current.id}`),
-        api.get(`/api/me/online-payments?studentId=${current.id}`)
+        api.get(`/api/me/online-payments?studentId=${current.id}`),
+        autopayReady ? api.get(`/api/me/payment-methods?studentId=${current.id}`) : Promise.resolve([])
       ]);
       const active = subs.filter((s) => s.status === 'active' || s.status === 'frozen');
       const open = invoices.filter((i) => i.status === 'open' && !i.subscription_id);
@@ -685,6 +687,12 @@ export async function MePaymentsPage(root) {
         ${debt === 0 ? '<div class="small muted">Задолженности нет. Спасибо, что вы с нами!</div>' : ''}
         ${pendingOnline ? `<div class="notice" style="margin-top:12px">Онлайн-оплата на ${money(pendingOnline.amount)} не завершена.
           <a href="${esc(pendingOnline.confirmation_url)}" style="text-decoration:underline;margin-left:6px">Продолжить оплату</a></div>` : ''}
+        ${autopayReady && methods.length > 0 ? `<div class="notice" style="margin-top:12px">Сохранённая карта: ${esc(methods[0].title || 'Банковская карта')}
+          <button class="btn btn-sm" data-remove-card="${methods[0].id}" type="button" style="margin-left:8px">Удалить</button></div>` : ''}
+        ${autopayReady ? active.filter((s) => Number(s.debt) > 0).map((s) => `
+          <div class="kv"><span class="k">Автоплатёж · ${esc(s.tariff_name)}</span>
+            <span class="nowrap"><button class="btn btn-sm" data-autopay="${s.id}" data-on="${Number(s.autopay) ? 1 : 0}" type="button">${Number(s.autopay) ? 'Выключить' : 'Включить'}</button></span></div>`).join('') : ''}
+        ${autopayReady ? `<div class="small muted" style="margin-top:6px">Автоплатёж раз в день списывает долг по абонементу с сохранённой карты. Карта сохраняется, если отметить её при онлайн-оплате.</div>` : ''}
         ${onlineReady ? `<button class="btn btn-primary btn-block" data-act="online-pay" type="button" style="margin-top:14px">Оплатить онлайн картой или СБП</button>
           <div class="small muted" style="margin-top:8px">Оплата на защищённой странице ЮKassa. Платёж зачтётся в абонемент автоматически.</div>` : ''}
       </div>`;
@@ -702,6 +710,29 @@ export async function MePaymentsPage(root) {
         b.onclick = () => openDebtPay({
           subscriptionId: sub.id, title: `Абонемент: ${sub.tariff_name}`, due: Number(sub.debt)
         });
+      });
+      // сохранённая карта и автоплатежи по абонементам
+      debtBox.querySelectorAll('[data-autopay]').forEach((b) => {
+        b.onclick = async () => {
+          const on = Number(b.dataset.on) === 1;
+          b.disabled = true;
+          try {
+            await api.post(`/api/me/subscriptions/${b.dataset.autopay}/autopay`, { enabled: !on, studentId: current.id });
+            toast(on ? 'Автоплатёж выключен' : 'Автоплатёж включён', 'good');
+            await load();
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
+      });
+      debtBox.querySelectorAll('[data-remove-card]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Удалить сохранённую карту? Автоплатёж по абонементам выключится.'))) return;
+          b.disabled = true;
+          try {
+            await api.post(`/api/me/payment-methods/${b.dataset.removeCard}/remove`, { studentId: current.id });
+            toast('Карта удалена', 'good');
+            await load();
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
       });
 
       dataBox.innerHTML = `
@@ -741,7 +772,7 @@ export async function MePaymentsPage(root) {
             const canSync = ['pending', 'waiting', 'processing'].includes(p.status);
             return `<tr>
               <td class="nowrap">${esc(fmtDate(p.created_at))}</td>
-              <td>${esc(p.description || 'Онлайн-оплата')}${p.status === 'succeeded' && p.receipt_state ? `<div class="small muted">${p.receipt_state === 'canceled' ? 'Чек не зарегистрирован — обратитесь в школу' : p.receipt_state === 'succeeded' ? 'Чек отправлен' + (p.receipt_contact ? ' на ' + esc(p.receipt_contact) : '') : ''}</div>` : ''}${p.error && p.status !== 'succeeded' ? `<div class="small muted">${esc(p.error)}</div>` : ''}</td>
+              <td>${esc(p.description || 'Онлайн-оплата')}${Number(p.autopay) ? ' <span class="badge info">Автоплатёж</span>' : ''}${p.status === 'succeeded' && p.receipt_state ? `<div class="small muted">${p.receipt_state === 'canceled' ? 'Чек не зарегистрирован — обратитесь в школу' : p.receipt_state === 'succeeded' ? 'Чек отправлен' + (p.receipt_contact ? ' на ' + esc(p.receipt_contact) : '') : ''}</div>` : ''}${p.error && p.status !== 'succeeded' ? `<div class="small muted">${esc(p.error)}</div>` : ''}</td>
               <td class="num strong">${money(p.amount)}</td>
               <td><span class="badge ${tone}">${esc(label)}</span></td>
               <td class="num">${canSync ? `<button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>` : ''}</td>
@@ -877,6 +908,8 @@ export async function MePaymentsPage(root) {
     value: state.user?.email || state.user?.phone || '',
     placeholder: 'например, ivan@mail.ru или +7 900 000-00-00' });
   const onlineNotice = (receipts) => `Оплата пройдёт на защищённой странице ЮKassa: банковская карта, СБП или другой способ. После оплаты платёж зачтётся автоматически.${receipts ? ' Чек придёт на email или телефон, который вы укажете.' : ''}`;
+  const saveCardField = () => autopayReady
+    ? field({ name: 'save_method', label: 'Запомнить карту для автоплатежей', type: 'checkbox' }) : '';
   // один ключ на открытую форму: повторная отправка не создаст второй платёж
   const requestKey = () => `online-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -886,7 +919,7 @@ export async function MePaymentsPage(root) {
     await openPlanPicker({
       title: 'Оплатить онлайн',
       intro: `Выберите абонемент и группу. ${onlineNotice(receipts)}`,
-      extra: receipts ? contactField() : '',
+      extra: `${receipts ? contactField() : ''}${saveCardField()}`,
       submitLabel: 'Перейти к оплате',
       busyLabel: 'Готовим оплату…',
       submit: async ({ groupId, tariffId, root }) => {
@@ -894,7 +927,7 @@ export async function MePaymentsPage(root) {
         const contact = receipts ? String(v.contact || '').trim() : '';
         if (receipts && !contact) throw new Error('Укажите email или телефон для чека');
         const res = await api.postOnce('/api/me/online-payments', {
-          studentId: current.id, tariffId, groupId, contact
+          studentId: current.id, tariffId, groupId, contact, save_method: !!v.save_method
         }, key);
         if (!res.confirmation_url) throw new Error('Не удалось получить ссылку на оплату');
         window.location.href = res.confirmation_url;
@@ -914,6 +947,7 @@ export async function MePaymentsPage(root) {
         ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', required: true, min: 0.01, step: '0.01', value: due,
           hint: `Можно оплатить часть суммы, но не больше остатка: ${money(due)}` })}
         ${receipts ? contactField() : ''}
+        ${saveCardField()}
         <div class="notice">${onlineNotice(receipts)}</div>`,
       footer: `<button class="btn" data-act="close" type="button">Отмена</button>
         <button class="btn btn-primary" data-act="submit" type="button">Перейти к оплате</button>`
@@ -932,7 +966,7 @@ export async function MePaymentsPage(root) {
       btn.textContent = 'Готовим оплату…';
       try {
         const res = await api.postOnce('/api/me/online-payments', {
-          studentId: current.id, invoiceId, subscriptionId, amount, contact
+          studentId: current.id, invoiceId, subscriptionId, amount, contact, save_method: !!v.save_method
         }, key);
         if (!res.confirmation_url) throw new Error('Не удалось получить ссылку на оплату');
         window.location.href = res.confirmation_url;

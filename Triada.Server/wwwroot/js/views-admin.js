@@ -1412,6 +1412,7 @@ export async function DebtorsPage(root) {
       <td class="num">        <div class="row-actions">
         <button class="btn btn-sm" data-pay="${d.id}" data-amount="${d.total_debt}" type="button">Принять оплату</button>
         <button class="btn btn-sm" data-remind="${d.id}" type="button">Напомнить</button>
+        ${state.meta?.online_payments ? `<button class="btn btn-sm" data-remind-link="${d.id}" type="button">Напомнить со ссылкой</button>` : ''}
       </div></td>
     </tr>`, 'Должников нет — отличная работа');
 
@@ -1427,6 +1428,26 @@ export async function DebtorsPage(root) {
           <textarea class="textarea" rows="5" readonly>${esc(`Здравствуйте! Напоминаем об оплате занятий в школе ТриадА. Задолженность: ${money(d.total_debt)}.${d.promise_on ? ` Вы обещали оплатить до ${fmtDate(d.promise_on)}.` : ''} Пожалуйста, оплатите абонемент. Телефон школы: ${state.meta?.school?.phone || ''}`)}</textarea>`,
         footer: `${btn('Закрыть', 'close')}`
       }).root.querySelector('[data-act="close"]').onclick = function () { this.closest('.modal-backdrop').remove(); };
+    };
+  });
+  // Напоминание со ссылкой на онлайн-оплату: ссылка на весь долг уходит семье ученика
+  root.querySelectorAll('[data-remind-link]').forEach((b) => {
+    b.onclick = async () => {
+      const d = rows.find((x) => Number(x.id) === Number(b.dataset.remindLink));
+      b.disabled = true;
+      try {
+        const res = await api.post('/api/admin/online-payments/remind', { student_id: Number(b.dataset.remindLink) });
+        const url = res.confirmation_url || '';
+        toast('Напоминание со ссылкой отправлено семье ученика', 'good');
+        const m = openModal({
+          title: 'Ссылка на оплату',
+          content: `<p class="small muted">${esc(d?.full_name || 'Ученик')} · ${money(res.amount)}</p>
+            <input class="input" id="remind-link-url" readonly value="${esc(url)}">`,
+          footer: `${btn('Скопировать ссылку', 'copy', 'btn-primary')}${btn('Закрыть', 'close')}`
+        });
+        m.root.querySelector('[data-act="close"]').onclick = () => m.close();
+        m.root.querySelector('[data-act="copy"]').onclick = () => copyPaymentLink(url);
+      } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
     };
   });
 }
@@ -2492,6 +2513,10 @@ export async function SettingsPage(root) {
           ${field({ name: 'sbp_payment_url', label: 'Ссылка для оплаты по СБП', value: s.sbp_payment_url || '', placeholder: 'https://...', hint: 'Кнопка «Оплатить онлайн по СБП» в кабинете ученика и родителя. Если оставить поле пустым, используется стандартная ссылка школы.' })}
           <div class="section-title">Онлайн-оплата через ЮKassa</div>
           <label class="check"><input type="checkbox" name="online_payments_enabled" ${s.online_payments_enabled === '1' ? 'checked' : ''}> Включить онлайн-оплату в кабинете ученика и родителя</label>
+          <label class="check"><input type="checkbox" name="online_reminders_enabled" ${s.online_reminders_enabled === '1' ? 'checked' : ''}> Напоминать о долге со ссылкой на онлайн-оплату</label>
+          ${field({ name: 'online_reminder_days', label: 'Напоминать о долге не чаще, чем раз в N дней', type: 'number', min: 1, max: 60, value: s.online_reminder_days || 5, hint: 'Напоминание уходит семье ученика с долгом. Если ссылку не получить, семья получит просьбу оплатить в кабинете.' })}
+          <label class="check"><input type="checkbox" name="online_autopay_enabled" ${s.online_autopay_enabled === '1' ? 'checked' : ''}> Разрешить автоплатежи и сохранение карт</label>
+          <div class="form-hint" style="margin:-8px 0 12px">Ученик или родитель отмечает «Запомнить карту» при онлайн-оплате. Потом он включает автоплатёж по абонементу: раз в день школа списывает долг с карты.</div>
           <label class="check"><input type="checkbox" name="yookassa_receipt_enabled" ${s.yookassa_receipt_enabled === '1' ? 'checked' : ''}> Отправлять чеки 54-ФЗ</label>
           <div class="form-hint" style="margin:-8px 0 12px">Нужна включённая фискализация в кабинете ЮKassa. В чеке: услуга «Оплата обучения», полный расчёт. Email или телефон для чека ученик или родитель укажет в форме оплаты.</div>
           ${field({ name: 'yookassa_vat_code', label: 'Ставка НДС в чеке', type: 'select', value: s.yookassa_vat_code || '1', options: [
@@ -2676,6 +2701,9 @@ export async function SettingsPage(root) {
         payment_details: v.payment_details,
         sbp_payment_url: v.sbp_payment_url,
         online_payments_enabled: v.online_payments_enabled ? '1' : '0',
+        online_reminders_enabled: v.online_reminders_enabled ? '1' : '0',
+        online_reminder_days: String(v.online_reminder_days || 5),
+        online_autopay_enabled: v.online_autopay_enabled ? '1' : '0',
         yookassa_receipt_enabled: v.yookassa_receipt_enabled ? '1' : '0',
         yookassa_vat_code: String(v.yookassa_vat_code || '1'),
         yookassa_shop_id: v.yookassa_shop_id || '',

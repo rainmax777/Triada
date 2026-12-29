@@ -94,6 +94,7 @@ public static class MetaApi
                 // онлайн-оплата доступна в кабинете, только когда включена и настроена
                 online_payments = OnlinePayments.Ready(c),
                 online_receipts = OnlinePayments.ReceiptsEnabled(c),
+                online_autopay = OnlinePayments.AutopayEnabled(c),
                 test_stand = TestStand,
                 today = Db.Today(),
                 now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm"),

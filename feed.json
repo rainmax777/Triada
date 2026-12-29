@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-27T00:27:29Z",
-    "latest":  "1.1.75",
+    "generatedAt":  "2026-12-29T10:14:55Z",
+    "latest":  "1.1.76",
     "releases":  [
+                     {
+                         "version":  "1.1.76",
+                         "releasedAt":  "2026-12-29",
+                         "notes":  "Онлайн-оплата, выпуск 1: ссылки на оплату от администратора, оплата счетов и долга в кабинете, отчёт, сверка с ЮKassa и ежедневная автосверка с уведомлением. Напоминания о долге и автоплатёж выключены по умолчанию.",
+                         "file":  "Triada-1.1.76.zip",
+                         "sizeBytes":  92338840,
+                         "sha256":  "4CF4ED6C89C913F60681CCCBFF304A0FEE9E3A42F3A8F842E986C4F1E9BD9D47",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.76/Triada-1.1.76.zip"
+                     },
                      {
                          "version":  "1.1.75",
                          "releasedAt":  "2026-12-27",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92246477,
                          "sha256":  "F50F79ECCF43945684C072CA52A941AFBBD4D3B32AC787E6E25E813BD8980D3C",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.72/Triada-1.1.72.zip"
-                     },
-                     {
-                         "version":  "1.1.71",
-                         "releasedAt":  "2026-12-23",
-                         "notes":  "",
-                         "file":  "Triada-1.1.71.zip",
-                         "sizeBytes":  92244549,
-                         "sha256":  "EA0E0455402207D74E1FD3C343CBA08EFB67B38A07EA11DFEAFBD4EAEB9F1889",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.71/Triada-1.1.71.zip"
                      }
                  ]
 }

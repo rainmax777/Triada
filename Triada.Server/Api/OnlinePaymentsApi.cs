@@ -51,8 +51,7 @@ public static class OnlinePaymentsApi
                     ?? throw new ApiException("Счёт не найден", 404);
                 if (Convert.ToString(inv["status"]) != "open")
                     throw new ApiException("Счёт уже оплачен или отменён");
-                var left = Math.Round(Convert.ToDouble(inv["amount"]) - Convert.ToDouble(c.Scalar(
-                    "SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=@id", ("@id", invoiceId)) ?? 0d), 2);
+                var left = OnlinePayments.InvoiceLeft(c, invoiceId.Value);
                 if (left <= 0.01) throw new ApiException("Счёт уже оплачен");
                 leftMax = left;
                 description = $"Оплата счёта: {inv["title"]}";
@@ -71,13 +70,10 @@ public static class OnlinePaymentsApi
                     ?? throw new ApiException("Абонемент не найден", 404);
                 if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
                     throw new ApiException("Этот абонемент уже не действует");
-                var left = Math.Round(Convert.ToDouble(sub["price"]) - Convert.ToDouble(sub["amount_paid"]), 2);
+                var left = OnlinePayments.SubscriptionLeft(sub);
                 if (left <= 0.01) throw new ApiException("Абонемент уже оплачен");
                 leftMax = left;
-                var tariffName = (Convert.ToString(sub["tariff_name"]) ?? "").Trim();
-                var groupName = (Convert.ToString(sub["group_name"]) ?? "").Trim();
-                description = "Оплата абонемента: " + (tariffName.Length > 0 ? tariffName : "абонемент") +
-                    (groupName.Length > 0 ? " · " + groupName : "");
+                description = "Оплата абонемента: " + OnlinePayments.SubscriptionTitle(sub);
             }
             if (leftMax is not null && amount > leftMax + 0.01)
                 throw new ApiException($"Сумма больше остатка: {leftMax:0.##} ₽");
@@ -92,24 +88,9 @@ public static class OnlinePaymentsApi
                 : "";
 
             // один ключ на открытую форму: повтор после обрыва связи вернёт тот же ответ
-            var idemKey = ctx.Request.Headers["Idempotency-Key"].ToString().Trim();
-            var useKey = idemKey.Length is > 0 and <= 128;
-            if (useKey)
-            {
-                var saved = c.Row("SELECT result FROM idempotency_keys WHERE key=@k AND user_id=@u",
-                    ("@k", idemKey), ("@u", user.Id));
-                if (saved is not null)
-                {
-                    var text = Convert.ToString(saved["result"]) ?? "";
-                    if (text.Length == 0) return Api.Fail("Платёж уже создаётся. Попробуйте через минуту.", 409);
-                    return Results.Text(text, "application/json; charset=utf-8");
-                }
-                var claimed = c.Exec("""
-                    INSERT OR IGNORE INTO idempotency_keys(key,user_id,scope,result,created_at)
-                    VALUES(@k,@u,'online_payment','',@at)
-                    """, ("@k", idemKey), ("@u", user.Id), ("@at", Db.Now()));
-                if (claimed == 0) return Api.Fail("Платёж уже создаётся. Попробуйте через минуту.", 409);
-            }
+            var idemResponse = ClaimIdem(c, ctx, user.Id, "online_payment",
+                "Платёж уже создаётся. Попробуйте через минуту.", out var idemKey);
+            if (idemResponse is not null) return idemResponse;
 
             long onlineId = 0;
             long requestId = 0;
@@ -165,7 +146,7 @@ public static class OnlinePaymentsApi
             }
             catch
             {
-                ReleaseIdem(c, useKey, idemKey, user.Id);
+                ReleaseIdem(c, idemKey, user.Id);
                 throw;
             }
 
@@ -182,16 +163,19 @@ public static class OnlinePaymentsApi
                         status = "waiting",
                         confirmation_url = url
                     };
-                    SaveIdem(c, useKey, idemKey, user.Id, same);
+                    SaveIdem(c, idemKey, user.Id, same);
                     return Api.Ok(same);
                 }
-                ReleaseIdem(c, useKey, idemKey, user.Id);
+                ReleaseIdem(c, idemKey, user.Id);
                 return Api.Fail("Платёж уже создаётся. Попробуйте через минуту.", 409);
             }
 
-            var returnUrl = OnlinePayments.Setting(c, "online_payments_return_url").Trim();
-            if (returnUrl.Length == 0)
-                returnUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/#/me-payments";
+            var returnUrl = OnlinePayments.ReturnUrl(c, ctx.Request);
+
+            // сохранить карту для автоплатежей (только при оплате картой; работает и без чека)
+            var saveMethod = OnlinePayments.AutopayEnabled(c) && body.ContainsKey("save_method") &&
+                (body["save_method"].ValueKind == JsonValueKind.True || body.Str("save_method") is "1" or "true");
+            if (saveMethod) c.Exec("UPDATE online_payments SET save_method=1 WHERE id=@id", ("@id", onlineId));
 
             var (shopId, secret) = OnlinePayments.Credentials(c);
             var result = await YooKassa.CreatePaymentAsync(shopId, secret, amount, returnUrl, description,
@@ -199,7 +183,8 @@ public static class OnlinePaymentsApi
                 {
                     ["student_id"] = studentId.ToString(CultureInfo.InvariantCulture),
                     ["online_payment_id"] = onlineId.ToString(CultureInfo.InvariantCulture)
-                }, $"online-payment-{onlineId}", receiptContact, OnlinePayments.VatCode(c));
+                }, $"online-payment-{onlineId}", receiptContact, OnlinePayments.VatCode(c),
+                savePaymentMethod: saveMethod);
             if (!result.Ok)
             {
                 var error = result.Error ?? "Платёжный сервис недоступен";
@@ -209,7 +194,7 @@ public static class OnlinePaymentsApi
                 Audit.Write(c, user.Id, "online_payment_failed", "online_payment", onlineId, error);
                 OnlinePayments.NotifyStaff(c, onlineId, studentId, "warning", "Онлайн-оплата не создана",
                     $"{amount:0.##} ₽ · {error}", "failed");
-                ReleaseIdem(c, useKey, idemKey, user.Id);
+                ReleaseIdem(c, idemKey, user.Id);
                 return Api.Fail("Не удалось создать платёж: " + error, 502);
             }
 
@@ -226,7 +211,7 @@ public static class OnlinePaymentsApi
                 status = "waiting",
                 confirmation_url = result.ConfirmationUrl ?? ""
             };
-            SaveIdem(c, useKey, idemKey, user.Id, payload);
+            SaveIdem(c, idemKey, user.Id, payload);
             return Api.Ok(payload);
         });
 
@@ -239,7 +224,8 @@ public static class OnlinePaymentsApi
             using var c = db.Open();
             var rows = c.Rows("""
                 SELECT id, student_id, amount, currency, provider, status, description,
-                       confirmation_url, payment_id, paid_at, error, created_at, updated_at
+                       confirmation_url, payment_id, paid_at, error, created_at, updated_at,
+                       expires_at, receipt_contact, receipt_state, autopay
                 FROM online_payments WHERE student_id=@s ORDER BY id DESC LIMIT 20
                 """, ("@s", studentId));
             return Api.Ok(Api.MaskMoney(user, rows));
@@ -369,6 +355,324 @@ public static class OnlinePaymentsApi
                 item["refunds"] = Api.MaskFor(user, refunds);
             }
             return Api.Ok(Api.MaskFor(user, list));
+        });
+
+        // Администратор и владелец: ссылка на оплату для родителя — ученик, назначение и сумма.
+        app.MapPost("/api/admin/online-payments/link", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var body = await Api.Body(ctx);
+            var studentId = body.LngOrNull("student_id") ?? 0;
+            if (studentId <= 0) return Api.Fail("Выберите ученика");
+            var amount = Math.Round(body.Dbl("amount"), 2);
+            if (amount > 500000) return Api.Fail("Слишком большая сумма");
+            var invoiceId = body.LngOrNull("invoice_id");
+            var subscriptionId = body.LngOrNull("subscription_id");
+            var purpose = body.Str("purpose").Trim();
+            if (purpose.Length > 128) return Api.Fail("Назначение слишком длинное: до 128 символов");
+            using var c = db.Open();
+            if (!OnlinePayments.Ready(c))
+                return Api.Fail("Онлайн-оплата не подключена. Настройте ЮKassa в разделе «Настройки».", 400);
+            if (c.Row("SELECT id FROM users WHERE id=@id AND role='student' AND active=1", ("@id", studentId)) is null)
+                return Api.Fail("Ученик не найден", 404);
+            if (!AdminScope.CanAccessStudent(user, c, studentId))
+                return Api.Fail("Ученик недоступен администратору", 403);
+
+            // привязка к счёту или абонементу: сумма не больше остатка, назначение по умолчанию
+            double? leftMax = null;
+            if (invoiceId is not null)
+            {
+                var inv = c.Row("SELECT * FROM invoices WHERE id=@id AND student_id=@s",
+                    ("@id", invoiceId), ("@s", studentId));
+                if (inv is null) return Api.Fail("Счёт не найден", 404);
+                if (Convert.ToString(inv["status"]) != "open") return Api.Fail("Счёт уже оплачен или отменён");
+                var left = OnlinePayments.InvoiceLeft(c, invoiceId.Value);
+                if (left <= 0.01) return Api.Fail("Счёт уже оплачен");
+                leftMax = left;
+                if (purpose.Length == 0) purpose = $"Оплата счёта: {inv["title"]}";
+                subscriptionId = inv["subscription_id"] is null ? subscriptionId : Convert.ToInt64(inv["subscription_id"]);
+            }
+            else if (subscriptionId is not null)
+            {
+                var sub = c.Row("""
+                    SELECT s.id, s.price, s.amount_paid, s.status, t.name AS tariff_name, g.name AS group_name
+                    FROM subscriptions s
+                    LEFT JOIN tariffs t ON t.id=s.tariff_id
+                    LEFT JOIN groups g ON g.id=s.group_id
+                    WHERE s.id=@id AND s.student_id=@s
+                    """, ("@id", subscriptionId), ("@s", studentId));
+                if (sub is null) return Api.Fail("Абонемент не найден", 404);
+                if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
+                    return Api.Fail("Этот абонемент уже не действует");
+                var left = OnlinePayments.SubscriptionLeft(sub);
+                if (left <= 0.01) return Api.Fail("Абонемент уже оплачен");
+                leftMax = left;
+                if (purpose.Length == 0) purpose = "Оплата абонемента: " + OnlinePayments.SubscriptionTitle(sub);
+            }
+            if (leftMax is not null)
+            {
+                if (amount <= 0) amount = leftMax.Value;
+                if (amount > leftMax.Value + 0.01) return Api.Fail($"Сумма больше остатка: {leftMax.Value:0.##} ₽");
+            }
+            if (amount <= 0) return Api.Fail("Укажите сумму");
+            if (purpose.Length == 0) purpose = "Оплата обучения";
+            var expiresHours = body.LngOrNull("expires_hours") ?? 0;
+            if (expiresHours <= 0)
+            {
+                var settingHours = OnlinePayments.Setting(c, "online_link_hours").Trim();
+                expiresHours = int.TryParse(settingHours, out var h) && h is >= 1 and <= 168 ? h : OnlinePayments.DefaultLinkHours;
+            }
+            if (expiresHours is < 1 or > 168) return Api.Fail("Срок ссылки — от 1 до 168 часов");
+
+            // чек 54-ФЗ: контакт из формы, иначе контакт родителя или ученика
+            var contact = body.Str("contact").Trim();
+            var receiptContact = OnlinePayments.ReceiptsEnabled(c)
+                ? OnlinePayments.ResolveReceiptContact(c, 0, contact.Length > 0 ? contact : OnlinePayments.StudentContact(c, studentId))
+                : "";
+
+            // один ключ на открытое окно: повтор после обрыва связи вернёт ту же ссылку
+            var idemResponse = ClaimIdem(c, ctx, user.Id, "online_link",
+                "Ссылка уже создаётся. Попробуйте через минуту.", out var idemKey);
+            if (idemResponse is not null) return idemResponse;
+
+            Dictionary<string, object?>? created;
+            string? error;
+            try
+            {
+                (created, error) = await OnlinePayments.CreateLinkAsync(c, user.Id,
+                    OnlinePayments.ReturnUrl(c, ctx.Request), studentId, amount, purpose,
+                    invoiceId, subscriptionId, receiptContact, (int)expiresHours);
+            }
+            catch
+            {
+                ReleaseIdem(c, idemKey, user.Id);
+                throw;
+            }
+            var onlineId = created is null ? 0 : Convert.ToInt64(created["id"]);
+            if (error is not null)
+            {
+                Audit.Write(c, user.Id, "online_payment_link_failed", "online_payment",
+                    created is null ? null : onlineId, error);
+                ReleaseIdem(c, idemKey, user.Id);
+                return Api.Fail("Не удалось создать ссылку на оплату: " + error, 502);
+            }
+            Audit.Write(c, user.Id, "online_payment_link", "online_payment", onlineId, $"{amount}");
+            var payload = new
+            {
+                id = onlineId,
+                student_id = studentId,
+                amount,
+                status = "waiting",
+                description = purpose,
+                confirmation_url = Convert.ToString(created!["confirmation_url"]) ?? "",
+                expires_at = Convert.ToString(created["expires_at"]) ?? ""
+            };
+            SaveIdem(c, idemKey, user.Id, payload);
+            return Api.Ok(payload);
+        });
+
+        // Администратор и владелец: варианты привязки ссылки — открытые счета и долги по абонементам.
+        app.MapGet("/api/admin/students/{id:long}/online-link-options", (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            using var c = db.Open();
+            if (!AdminScope.CanAccessStudent(user, c, id)) return Api.Fail("Ученик недоступен администратору", 403);
+            var invoices = c.Rows("""
+                SELECT i.id, i.title,
+                       MAX(i.amount - (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.invoice_id=i.id), 0) AS left_amount
+                FROM invoices i
+                WHERE i.student_id=@s AND i.status='open' AND i.subscription_id IS NULL
+                ORDER BY i.due_on, i.id
+                """, ("@s", id)).Where(r => Convert.ToDouble(r["left_amount"]) > 0.005).ToList();
+            var subs = c.Rows("""
+                SELECT s.id, MAX(s.price - s.amount_paid, 0) AS debt, t.name AS tariff_name, g.name AS group_name
+                FROM subscriptions s
+                LEFT JOIN tariffs t ON t.id=s.tariff_id
+                LEFT JOIN groups g ON g.id=s.group_id
+                WHERE s.student_id=@s AND s.status IN ('active','frozen')
+                ORDER BY s.ends_on, s.id
+                """, ("@s", id)).Where(r => Convert.ToDouble(r["debt"]) > 0.005).ToList();
+            foreach (var r in subs)
+            {
+                r["title"] = OnlinePayments.SubscriptionTitle(r);
+                r.Remove("tariff_name"); r.Remove("group_name");
+            }
+            return Api.Ok(new { invoices = Api.MaskMoney(user, invoices), subscriptions = Api.MaskMoney(user, subs) });
+        });
+
+        // Администратор и владелец: отправить ссылку родителю (уведомление в кабинете и приложении).
+        app.MapPost("/api/admin/online-payments/{id:long}/notify", (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            using var c = db.Open();
+            var row = c.Row("SELECT * FROM online_payments WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Платёж не найден", 404);
+            var studentId = Convert.ToInt64(row["student_id"]);
+            if (!AdminScope.CanAccessStudent(user, c, studentId))
+                return Api.Fail("Платёж недоступен администратору", 403);
+            var url = (Convert.ToString(row["confirmation_url"]) ?? "").Trim();
+            if (Convert.ToString(row["status"]) != "waiting" || url.Length == 0)
+                return Api.Fail("Ссылка уже не действует — создайте новую");
+            var expiresAt = Convert.ToString(row["expires_at"]) ?? "";
+            if (expiresAt.Length > 0 && string.CompareOrdinal(Db.Now(), expiresAt) > 0)
+                return Api.Fail("Срок ссылки истёк — создайте новую");
+            var sent = OnlinePayments.NotifyLink(c, row, url);
+            if (sent == 0) return Api.Fail("Не удалось отправить: уведомление уже отправлено сегодня или уведомления отключены", 400);
+            Audit.Write(c, user.Id, "online_payment_link_notify", "online_payment", id, "sent");
+            return Api.Ok(new { sent });
+        });
+
+        // Администратор и владелец: отменить ссылку (пока по ней не заплатили).
+        app.MapPost("/api/admin/online-payments/{id:long}/cancel", async (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            using var c = db.Open();
+            var row = c.Row("SELECT * FROM online_payments WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Платёж не найден", 404);
+            if (!AdminScope.CanAccessStudent(user, c, Convert.ToInt64(row["student_id"])))
+                return Api.Fail("Платёж недоступен администратору", 403);
+            var status = Convert.ToString(row["status"]) ?? "";
+            if (status is not ("pending" or "waiting" or "processing"))
+                return Api.Fail("Платёж уже нельзя отменить");
+            var (updated, error, _) = await OnlinePayments.CancelAsync(c, id, user.Id, "Ссылка отменена администратором");
+            if (error is not null) return Api.Fail(error);
+            Audit.Write(c, user.Id, "online_payment_link_cancel", "online_payment", id, "");
+            return Api.Ok(Api.MaskFor(user, updated!));
+        });
+
+        // Администратор и владелец: напомнить о долге со ссылкой на оплату.
+        app.MapPost("/api/admin/online-payments/remind", async (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var body = await Api.Body(ctx);
+            var studentId = body.LngOrNull("student_id") ?? 0;
+            if (studentId <= 0) return Api.Fail("Выберите ученика");
+            using var c = db.Open();
+            if (!OnlinePayments.Ready(c))
+                return Api.Fail("Онлайн-оплата не подключена. Настройте ЮKassa в разделе «Настройки».", 400);
+            if (!AdminScope.CanAccessStudent(user, c, studentId))
+                return Api.Fail("Ученик недоступен администратору", 403);
+            var debt = OnlinePayments.TotalDebt(c, studentId);
+            if (debt <= 0.01) return Api.Fail("У ученика нет долга");
+            var (row, error) = await OnlinePayments.GetOrCreateDebtLinkAsync(c, user.Id,
+                OnlinePayments.ReturnUrl(c, ctx.Request), studentId, debt);
+            if (error is not null) return Api.Fail(error);
+            var url = (Convert.ToString(row!["confirmation_url"]) ?? "").Trim();
+            if (url.Length == 0) return Api.Fail("Ссылка уже не действует — попробуйте ещё раз");
+            var sent = OnlinePayments.NotifyLink(c, row!, url);
+            if (sent == 0) return Api.Fail("Не удалось отправить: уведомление уже отправлено сегодня или уведомления отключены", 400);
+            Audit.Write(c, user.Id, "online_payment_remind", "online_payment", Convert.ToInt64(row!["id"]), "sent");
+            return Api.Ok(new
+            {
+                id = Convert.ToInt64(row!["id"]), amount = Convert.ToDouble(row!["amount"]),
+                confirmation_url = url, sent
+            });
+        });
+
+        // Администратор и владелец: отчёт по онлайн-оплате за месяц.
+        app.MapGet("/api/admin/online-payments/report", (HttpContext ctx, Db db) =>
+        {
+            var user = ctx.Require("owner", "admin");
+            var month = ctx.Request.Query["month"].ToString().Trim();
+            if (!DateTime.TryParseExact(month, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
+                start = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+            var args = new List<(string, object?)>
+            {
+                ("@from", start.ToString("yyyy-MM-dd")),
+                ("@to", start.AddMonths(1).ToString("yyyy-MM-dd"))
+            };
+            using var c = db.Open();
+            var scope = AdminScope.StudentFilter(user, c, "op.student_id", "onlineRep", args);
+            // ссылки от администратора и напоминания: без заявки и не автоплатёж
+            const string link = "op.payment_request_id IS NULL AND op.autopay=0";
+            var r = c.Row($"""
+                SELECT COALESCE(SUM(CASE WHEN op.status='succeeded' THEN 1 ELSE 0 END),0) AS succeeded_count,
+                       COALESCE(SUM(CASE WHEN op.status='succeeded' THEN op.amount ELSE 0 END),0) AS succeeded_amount,
+                       COALESCE(SUM(CASE WHEN op.status IN ('pending','waiting','processing') THEN 1 ELSE 0 END),0) AS waiting_count,
+                       COALESCE(SUM(CASE WHEN op.status IN ('pending','waiting','processing') THEN op.amount ELSE 0 END),0) AS waiting_amount,
+                       COALESCE(SUM(CASE WHEN op.status='canceled' THEN 1 ELSE 0 END),0) AS canceled_count,
+                       COALESCE(SUM(CASE WHEN op.status='failed' THEN 1 ELSE 0 END),0) AS failed_count,
+                       COALESCE(SUM(CASE WHEN {link} THEN 1 ELSE 0 END),0) AS links_count,
+                       COALESCE(SUM(CASE WHEN {link} AND op.status='succeeded' THEN 1 ELSE 0 END),0) AS links_paid,
+                       COALESCE(SUM(CASE WHEN {link} AND op.status IN ('pending','waiting','processing') THEN 1 ELSE 0 END),0) AS links_waiting,
+                       COALESCE(SUM((SELECT COALESCE(SUM(rf.amount),0) FROM online_refunds rf
+                                      WHERE rf.online_payment_id=op.id
+                                        AND rf.status IN ('pending','processing','succeeded'))),0) AS refunded_amount
+                FROM online_payments op
+                WHERE op.created_at>=@from AND op.created_at<@to{scope}
+                """, args.ToArray());
+            long N(string key) => Convert.ToInt64(r?[key] ?? 0L);
+            double M(string key) => Math.Round(Convert.ToDouble(r?[key] ?? 0d), 2);
+            return Api.Ok(new
+            {
+                month = start.ToString("yyyy-MM"),
+                succeeded_count = N("succeeded_count"),
+                succeeded_amount = Api.Money(user, M("succeeded_amount")),
+                waiting_count = N("waiting_count"),
+                waiting_amount = Api.Money(user, M("waiting_amount")),
+                canceled_count = N("canceled_count"),
+                failed_count = N("failed_count"),
+                links_count = N("links_count"),
+                links_paid = N("links_paid"),
+                links_waiting = N("links_waiting"),
+                refunded_amount = Api.Money(user, M("refunded_amount"))
+            });
+        });
+
+        // Кабинет: сохранённые карты для автоплатежей.
+        app.MapGet("/api/me/payment-methods", (HttpContext ctx, Db db) =>
+        {
+            var studentId = MeApi.ResolveStudent(ctx, db, QueryId(ctx, "studentId"));
+            if (studentId == 0) return Api.Ok(Array.Empty<object>());
+            using var c = db.Open();
+            var rows = c.Rows("SELECT id, title, created_at FROM saved_payment_methods WHERE student_id=@s",
+                ("@s", studentId));
+            return Api.Ok(rows);
+        });
+
+        // Кабинет: удалить сохранённую карту и выключить автоплатежи ученика.
+        app.MapPost("/api/me/payment-methods/{id:long}/remove", (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("student", "parent", "owner");
+            using var c = db.Open();
+            var row = c.Row("SELECT student_id FROM saved_payment_methods WHERE id=@id", ("@id", id));
+            if (row is null) return Api.Fail("Карта не найдена", 404);
+            var studentId = Convert.ToInt64(row["student_id"]);
+            MeApi.ResolveStudent(ctx, db, studentId);
+            c.Exec("DELETE FROM saved_payment_methods WHERE id=@id", ("@id", id));
+            c.Exec("UPDATE subscriptions SET autopay=0 WHERE student_id=@s", ("@s", studentId));
+            Audit.Write(c, user.Id, "payment_method_delete", "student", studentId, "");
+            return Api.Ok(new { ok = true });
+        });
+
+        // Кабинет: включить или выключить автоплатёж по абонементу.
+        app.MapPost("/api/me/subscriptions/{id:long}/autopay", async (HttpContext ctx, Db db, long id) =>
+        {
+            var user = ctx.Require("student", "parent", "owner");
+            if (user.IsStudent && !user.CanPay)
+                return Api.Fail("Оплату вносит родитель. Включить оплату ученику может администратор школы.", 403);
+            var body = await Api.Body(ctx);
+            var enabled = body.ContainsKey("enabled") &&
+                (body["enabled"].ValueKind == JsonValueKind.True || body.Str("enabled") is "1" or "true");
+            using var c = db.Open();
+            var sub = c.Row("SELECT * FROM subscriptions WHERE id=@id", ("@id", id));
+            if (sub is null) return Api.Fail("Абонемент не найден", 404);
+            var studentId = Convert.ToInt64(sub["student_id"]);
+            MeApi.ResolveStudent(ctx, db, studentId);
+            if (enabled)
+            {
+                if (!OnlinePayments.AutopayEnabled(c))
+                    return Api.Fail("Автоплатёж пока отключён", 400);
+                if (!OnlinePayments.Ready(c))
+                    return Api.Fail("Онлайн-оплата не подключена. Обратитесь к администратору школы.", 400);
+                if (Convert.ToString(sub["status"]) is not ("active" or "frozen"))
+                    return Api.Fail("Автоплатёж доступен только для действующего абонемента");
+                if (c.Long("SELECT COUNT(*) FROM saved_payment_methods WHERE student_id=@s", ("@s", studentId)) == 0)
+                    return Api.Fail("Сначала оплатите онлайн картой и отметьте «Запомнить карту для автоплатежей»");
+            }
+            c.Exec("UPDATE subscriptions SET autopay=@e WHERE id=@id", ("@e", enabled ? 1 : 0), ("@id", id));
+            Audit.Write(c, user.Id, "subscription_autopay", "subscription", id, enabled ? "1" : "0");
+            return Api.Ok(new { id, autopay = enabled ? 1 : 0 });
         });
 
         // Администратор и владелец: сверка с ЮKassa за период.
@@ -507,10 +811,33 @@ public static class OnlinePaymentsApi
     private static long? QueryId(HttpContext ctx, string key)
         => long.TryParse(ctx.Request.Query[key].ToString(), out var id) ? id : null;
 
-    /// <summary>Запоминает ответ на ключ повтора и убирает старые ключи.</summary>
-    private static void SaveIdem(SqliteConnection c, bool useKey, string key, long userId, object payload)
+    /// <summary>
+    /// Занимает ключ повтора: null — можно создавать; иначе готовый ответ
+    /// (сохранённый результат или отказ «уже создаётся»). Пустой key — ключа нет.
+    /// </summary>
+    private static IResult? ClaimIdem(SqliteConnection c, HttpContext ctx, long userId, string scope,
+        string busyMessage, out string key)
     {
-        if (!useKey) return;
+        key = ctx.Request.Headers["Idempotency-Key"].ToString().Trim();
+        if (key.Length is 0 or > 128) { key = ""; return null; }
+        var saved = c.Row("SELECT result FROM idempotency_keys WHERE key=@k AND user_id=@u",
+            ("@k", key), ("@u", userId));
+        if (saved is not null)
+        {
+            var text = Convert.ToString(saved["result"]) ?? "";
+            return text.Length == 0 ? Api.Fail(busyMessage, 409) : Results.Text(text, "application/json; charset=utf-8");
+        }
+        var claimed = c.Exec("""
+            INSERT OR IGNORE INTO idempotency_keys(key,user_id,scope,result,created_at)
+            VALUES(@k,@u,@s,'',@at)
+            """, ("@k", key), ("@u", userId), ("@s", scope), ("@at", Db.Now()));
+        return claimed == 0 ? Api.Fail(busyMessage, 409) : null;
+    }
+
+    /// <summary>Запоминает ответ на ключ повтора и убирает старые ключи.</summary>
+    private static void SaveIdem(SqliteConnection c, string key, long userId, object payload)
+    {
+        if (key.Length == 0) return;
         c.Exec("UPDATE idempotency_keys SET result=@r WHERE key=@k AND user_id=@u",
             ("@r", JsonSerializer.Serialize(payload, Api.Json)), ("@k", key), ("@u", userId));
         c.Exec("DELETE FROM idempotency_keys WHERE created_at < @cut",
@@ -518,9 +845,9 @@ public static class OnlinePaymentsApi
     }
 
     /// <summary>Снимает ключ повтора, если платёж не создан — тогда запрос можно повторить.</summary>
-    private static void ReleaseIdem(SqliteConnection c, bool useKey, string key, long userId)
+    private static void ReleaseIdem(SqliteConnection c, string key, long userId)
     {
-        if (!useKey) return;
+        if (key.Length == 0) return;
         c.Exec("DELETE FROM idempotency_keys WHERE key=@k AND user_id=@u",
             ("@k", key), ("@u", userId));
     }
@@ -542,6 +869,10 @@ public static class OnlinePayments
         var (shopId, secret) = Credentials(c);
         return shopId.Length > 0 && secret.Length > 0;
     }
+
+    /// <summary>Автоплатежи и сохранение карт. По умолчанию выключено (online_autopay_enabled=1 — включить).</summary>
+    public static bool AutopayEnabled(SqliteConnection c) =>
+        Setting(c, "online_autopay_enabled").Trim() == "1";
 
     /// <summary>Отправлять чек 54-ФЗ вместе с платежом.</summary>
     public static bool ReceiptsEnabled(SqliteConnection c) =>
@@ -593,6 +924,324 @@ public static class OnlinePayments
         if (digits.Length != 11 || digits[0] != '7')
             throw new ApiException("Проверьте телефон для чека: нужен номер из 11 цифр");
         return digits;
+    }
+
+    /// <summary>
+    /// Контакт для чека при оплате по ссылке от администратора: сначала родитель,
+    /// затем сам ученик. Пустая строка — контакта нет.
+    /// </summary>
+    public static string StudentContact(SqliteConnection c, long studentId)
+    {
+        var parent = c.Row("""
+            SELECT NULLIF(TRIM(u.email),'') AS email, NULLIF(TRIM(u.phone),'') AS phone
+            FROM parent_links pl JOIN users u ON u.id=pl.parent_id
+            WHERE pl.student_id=@s AND u.active=1
+            ORDER BY pl.parent_id LIMIT 1
+            """, ("@s", studentId));
+        if (parent is not null)
+        {
+            var email = Convert.ToString(parent["email"]) ?? "";
+            var phone = Convert.ToString(parent["phone"]) ?? "";
+            var contact = email.Length > 0 ? email : phone;
+            if (contact.Length > 0) return contact;
+        }
+        return (Convert.ToString(c.Scalar(
+            "SELECT COALESCE(NULLIF(TRIM(email),''), NULLIF(TRIM(phone),''), '') FROM users WHERE id=@s",
+            ("@s", studentId))) ?? "").Trim();
+    }
+
+    /// <summary>Срок ссылки на оплату по умолчанию, часы.</summary>
+    public const int DefaultLinkHours = 48;
+
+    /// <summary>Контакт для чека без полных данных: почта — первая буква и домен, телефон — последние 4 цифры.</summary>
+    public static string MaskContact(string contact)
+    {
+        var raw = (contact ?? "").Trim();
+        if (raw.Length == 0) return "";
+        var at = raw.IndexOf('@');
+        if (at > 0) return (at == 1 ? raw[..1] : raw[..1] + "***") + raw[at..];
+        var digits = new string(raw.Where(char.IsDigit).ToArray());
+        return digits.Length >= 4 ? "***" + digits[^4..] : raw;
+    }
+
+    /// <summary>Куда вернуть плательщика после оплаты: из настроек или на страницу оплаты кабинета.</summary>
+    public static string ReturnUrl(SqliteConnection c, HttpRequest request)
+    {
+        var url = Setting(c, "online_payments_return_url").Trim();
+        return url.Length > 0 ? url : $"{request.Scheme}://{request.Host}/#/me-payments";
+    }
+
+    /// <summary>Общий долг ученика: долг по действующим абонементам и открытые счета без абонемента.</summary>
+    public static double TotalDebt(SqliteConnection c, long studentId)
+    {
+        var sub = Convert.ToDouble(c.Scalar("""
+            SELECT COALESCE(SUM(MAX(price - amount_paid, 0)),0) FROM subscriptions
+            WHERE student_id=@s AND status IN ('active','frozen')
+            """, ("@s", studentId)) ?? 0d);
+        var inv = Convert.ToDouble(c.Scalar("""
+            SELECT COALESCE(SUM(MAX(i.amount - (SELECT COALESCE(SUM(p.amount),0) FROM payments p
+                                                    WHERE p.invoice_id=i.id), 0)),0)
+            FROM invoices i
+            WHERE i.student_id=@s AND i.status='open' AND i.subscription_id IS NULL
+            """, ("@s", studentId)) ?? 0d);
+        return Math.Round(sub + inv, 2);
+    }
+
+    /// <summary>Остаток по счёту: сумма счёта минус принятые оплаты.</summary>
+    public static double InvoiceLeft(SqliteConnection c, long invoiceId) =>
+        Math.Round(Convert.ToDouble(c.Scalar("""
+            SELECT COALESCE(MAX(i.amount - (SELECT COALESCE(SUM(p.amount),0) FROM payments p
+                                                    WHERE p.invoice_id=i.id), 0), 0)
+            FROM invoices i WHERE i.id=@id
+            """, ("@id", invoiceId)) ?? 0d), 2);
+
+    /// <summary>Остаток долга по абонементу.</summary>
+    public static double SubscriptionLeft(Dictionary<string, object?> sub) =>
+        Math.Round(Convert.ToDouble(sub["price"]) - Convert.ToDouble(sub["amount_paid"]), 2);
+
+    /// <summary>Название абонемента для назначения платежа: тариф и группа.</summary>
+    public static string SubscriptionTitle(Dictionary<string, object?> row)
+    {
+        var tariff = (Convert.ToString(row.GetValueOrDefault("tariff_name")) ?? "").Trim();
+        var group = (Convert.ToString(row.GetValueOrDefault("group_name")) ?? "").Trim();
+        return (tariff.Length > 0 ? tariff : "абонемент") + (group.Length > 0 ? " · " + group : "");
+    }
+
+    /// <summary>Контакт для чека из карточки ученика. false — контакта нет.</summary>
+    public static bool TryStudentReceiptContact(SqliteConnection c, long studentId, out string contact)
+    {
+        contact = "";
+        if (!ReceiptsEnabled(c)) return true;
+        var raw = StudentContact(c, studentId);
+        if (raw.Length == 0) return false;
+        contact = ResolveReceiptContact(c, 0, raw);
+        return true;
+    }
+
+    /// <summary>
+    /// Создаёт онлайн-платёж: ссылка от администратора, напоминание о долге
+    /// или автоплатёж с сохранённой карты (paymentMethodId).
+    /// </summary>
+    public static async Task<(Dictionary<string, object?>? Row, string? Error)> CreateLinkAsync(
+        SqliteConnection c, long createdBy, string returnUrl, long studentId, double amount, string purpose,
+        long? invoiceId, long? subscriptionId, string receiptContact, int expiresHours,
+        bool autopay = false, string paymentMethodId = "")
+    {
+        var onlineId = c.Insert("online_payments", new Dictionary<string, object?>
+        {
+            ["student_id"] = studentId,
+            ["created_by"] = createdBy,
+            ["invoice_id"] = invoiceId,
+            ["subscription_id"] = subscriptionId,
+            ["amount"] = amount,
+            ["currency"] = "RUB",
+            ["provider"] = "yookassa",
+            ["receipt_contact"] = receiptContact,
+            ["status"] = "pending",
+            ["description"] = purpose,
+            ["autopay"] = autopay ? 1 : 0,
+            ["expires_at"] = expiresHours > 0 ? DateTime.Now.AddHours(expiresHours).ToString("yyyy-MM-dd HH:mm:ss") : "",
+            ["created_at"] = Db.Now(),
+            ["updated_at"] = Db.Now()
+        });
+        var (shopId, secret) = Credentials(c);
+        var result = await YooKassa.CreatePaymentAsync(shopId, secret, amount, returnUrl, purpose,
+            new Dictionary<string, string>
+            {
+                ["student_id"] = studentId.ToString(CultureInfo.InvariantCulture),
+                ["online_payment_id"] = onlineId.ToString(CultureInfo.InvariantCulture)
+            }, $"online-payment-{onlineId}", receiptContact, VatCode(c), paymentMethodId);
+        if (!result.Ok)
+        {
+            var error = result.Error ?? "Платёжный сервис недоступен";
+            c.Exec("UPDATE online_payments SET status='failed', error=@e, updated_at=@at WHERE id=@id",
+                ("@e", error), ("@at", Db.Now()), ("@id", onlineId));
+            return (Reload(c, onlineId), error);
+        }
+        c.Exec(@"UPDATE online_payments
+            SET provider_payment_id=@p, confirmation_url=@u, status='waiting', updated_at=@at
+            WHERE id=@id",
+            ("@p", result.PaymentId ?? ""), ("@u", result.ConfirmationUrl ?? ""),
+            ("@at", Db.Now()), ("@id", onlineId));
+        return (Reload(c, onlineId), null);
+    }
+
+    /// <summary>Текст просьбы оплатить по ссылке для уведомления родителю.</summary>
+    public static string PayLinkText(SqliteConnection c, string description, double amount, string url)
+    {
+        var school = Setting(c, "school_name").Trim();
+        var sb = new StringBuilder();
+        sb.Append("Просим оплатить занятия");
+        if (school.Length > 0) sb.Append($" в школе «{school}»");
+        sb.Append($" — {description}, {amount:0.##} ₽.");
+        if (url.Length > 0) sb.Append($" Ссылка на оплату: {url}");
+        return sb.ToString();
+    }
+
+    /// <summary>Уведомляет ученика и родителей о ссылке на оплату (не чаще одного раза в день на ссылку).</summary>
+    public static int NotifyLink(SqliteConnection c, Dictionary<string, object?> row, string url)
+    {
+        var id = Convert.ToInt64(row["id"]);
+        var studentId = Convert.ToInt64(row["student_id"]);
+        var description = (Convert.ToString(row["description"]) ?? "Оплата обучения").Trim();
+        var amount = Convert.ToDouble(row["amount"]);
+        var text = PayLinkText(c, description, amount, url);
+        var dayKey = Db.Today().Replace("-", "");
+        var key = $"online-link-notify:{id}:{dayKey}";
+        // одну и ту же ссылку не шлём повторно в тот же день
+        if (c.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @p", ("@p", key + ":%")) > 0) return 0;
+        return Notify.StudentFamily(c, studentId, "payments", "info", "Просьба оплатить", text,
+            key, "#/me-payments");
+    }
+
+    /// <summary>Ожидающая ссылка ученика на всю задолженность или новая ссылка для напоминания.</summary>
+    public static async Task<(Dictionary<string, object?>? Row, string? Error)> GetOrCreateDebtLinkAsync(
+        SqliteConnection c, long createdBy, string returnUrl, long studentId, double debt)
+    {
+        var existing = c.Row("""
+            SELECT * FROM online_payments
+            WHERE student_id=@s AND status='waiting' AND confirmation_url<>''
+              AND ABS(amount-@a)<0.01
+              AND (expires_at='' OR expires_at>@now)
+            ORDER BY id DESC LIMIT 1
+            """, ("@s", studentId), ("@a", debt), ("@now", Db.Now()));
+        if (existing is not null) return (existing, null);
+        if (!TryStudentReceiptContact(c, studentId, out var contact))
+            return (null, "У ученика и родителя нет email или телефона для чека — добавьте контакт в карточке");
+        var (row, error) = await CreateLinkAsync(c, createdBy, returnUrl, studentId, debt,
+            "Оплата задолженности", null, null, contact, 72);
+        return (row, error is null ? null : "Не удалось создать ссылку: " + error);
+    }
+
+    private static void MarkCanceled(SqliteConnection c, Dictionary<string, object?> row, long actorId, string reason)
+    {
+        var id = Convert.ToInt64(row["id"]);
+        c.Exec("UPDATE online_payments SET status='canceled', error=@e, updated_at=@at WHERE id=@id AND status<>'succeeded'",
+            ("@e", reason), ("@at", Db.Now()), ("@id", id));
+        RejectRequest(c, RequestId(row), "Онлайн-оплата не завершена");
+        NotifyStaff(c, id, Convert.ToInt64(row["student_id"]), "info", "Ссылка на оплату закрыта",
+            $"{Convert.ToDouble(row["amount"]):0.##} ₽ · {reason}", "canceled");
+        Audit.Write(c, actorId, "online_payment_cancel", "online_payment", id, reason);
+    }
+
+    /// <summary>
+    /// Отменяет неоплаченный платёж (истёк срок ссылки или администратор закрыл ссылку).
+    /// Если в ЮKassa платёж уже оплачен — зачисляет его. Retry=true — связь, попробовать позже.
+    /// </summary>
+    public static async Task<(Dictionary<string, object?>? Row, string? Error, bool Retry)> CancelAsync(
+        SqliteConnection c, long id, long actorId, string reason)
+    {
+        var row = Reload(c, id);
+        if (row is null) return (null, "Платёж не найден", false);
+        var status = Convert.ToString(row["status"]) ?? "";
+        if (status == "succeeded") return (row, "Платёж уже оплачен", false);
+        if (status is not ("pending" or "waiting" or "processing")) return (row, "Платёж уже нельзя отменить", false);
+        var providerId = Convert.ToString(row["provider_payment_id"]) ?? "";
+        if (providerId.Length == 0) { MarkCanceled(c, row, actorId, reason); return (Reload(c, id), null, false); }
+        var (shopId, secret) = Credentials(c);
+        if (shopId.Length == 0 || secret.Length == 0) return (row, "ЮKassa не настроена", false);
+        // сначала узнаём статус в ЮKassa: возможно, уже оплачен
+        var check = await YooKassa.GetPaymentInfoAsync(shopId, secret, providerId);
+        if (!check.Ok || check.Payment is null)
+            return (row, check.Error ?? "Платёжный сервис недоступен", check.Retry);
+        if (check.Payment.Status == "succeeded" && check.Payment.Paid)
+        {
+            var (paid, error, _) = await SyncAsync(c, id, actorId);
+            return (paid, error ?? "Платёж уже оплачен и зачтён", false);
+        }
+        if (check.Payment.Status == "canceled") { MarkCanceled(c, row, actorId, reason); return (Reload(c, id), null, false); }
+        var cancel = await YooKassa.CancelPaymentAsync(shopId, secret, providerId, $"online-cancel-{id}");
+        if (!cancel.Ok) return (row, cancel.Error, false);
+        if (cancel.Status == "succeeded")
+        {
+            var (paid, error, _) = await SyncAsync(c, id, actorId);
+            return (paid, error, false);
+        }
+        MarkCanceled(c, row, actorId, reason);
+        return (Reload(c, id), null, false);
+    }
+
+    /// <summary>Закрывает ссылки с истёкшим сроком. Возвращает число обработанных.</summary>
+    public static async Task<int> ExpireLinksAsync(SqliteConnection c, CancellationToken ct = default)
+    {
+        var ids = c.Rows("""
+            SELECT id FROM online_payments
+            WHERE status IN ('pending','waiting','processing') AND expires_at<>'' AND expires_at<=@now
+            ORDER BY id LIMIT 50
+            """, ("@now", Db.Now())).Select(r => Convert.ToInt64(r["id"])).ToList();
+        var done = 0;
+        foreach (var id in ids)
+        {
+            if (ct.IsCancellationRequested) break;
+            try
+            {
+                var (_, error, _) = await CancelAsync(c, id, 0, "Срок ссылки истёк");
+                if (error is null) done++;
+            }
+            catch { /* повторим в следующем цикле */ }
+        }
+        return done;
+    }
+
+    /// <summary>
+    /// Автоплатежи раз в день: абонементы с включённым автоплатежом и долгом
+    /// списывают долг с сохранённой карты. Ошибки уходят сотрудникам.
+    /// </summary>
+    public static async Task RunAutopayAsync(SqliteConnection c, ILogger logger)
+    {
+        if (!Ready(c) || !AutopayEnabled(c)) return;
+        var today = Db.Today();
+        if (Setting(c, "autopay_day") == today) return;
+        c.Exec("INSERT INTO settings(key,value) VALUES('autopay_day',@v) ON CONFLICT(key) DO UPDATE SET value=@v",
+            ("@v", today));
+        var returnUrl = Setting(c, "online_payments_return_url").Trim();
+        var subs = c.Rows("""
+            SELECT s.id, s.student_id, MAX(s.price - s.amount_paid, 0) AS debt,
+                   t.name AS tariff_name, g.name AS group_name
+            FROM subscriptions s
+            LEFT JOIN tariffs t ON t.id=s.tariff_id
+            LEFT JOIN groups g ON g.id=s.group_id
+            WHERE s.autopay=1 AND s.status='active' AND (s.price - s.amount_paid) > 0.005
+            """);
+        foreach (var s in subs)
+        {
+            var subId = Convert.ToInt64(s["id"]);
+            var sid = Convert.ToInt64(s["student_id"]);
+            var debt = Math.Round(Convert.ToDouble(s["debt"]), 2);
+            var method = c.Row("SELECT method_id FROM saved_payment_methods WHERE student_id=@s", ("@s", sid));
+            if (debt <= 0.005 || method is null) continue;
+            // один автоплатёж на абонемент в день (включая ручную оплату)
+            if (c.Long("""
+                SELECT COUNT(*) FROM online_payments
+                WHERE subscription_id=@id AND created_at>=@today
+                  AND status IN ('pending','waiting','processing','succeeded')
+                """, ("@id", subId), ("@today", today)) > 0) continue;
+            var contact = "";
+            try
+            {
+                if (!TryStudentReceiptContact(c, sid, out contact))
+                {
+                    logger.LogWarning("Autopay: student {Student} has no contact for receipt", sid);
+                    continue;
+                }
+            }
+            catch (ApiException ex)
+            {
+                logger.LogWarning("Autopay: student {Student} receipt contact: {Error}", sid, ex.Message);
+                continue;
+            }
+            var description = "Автоплатёж: " + SubscriptionTitle(s);
+            if (description.Length > 128) description = description[..128];
+            var (row, error) = await CreateLinkAsync(c, sid, returnUrl, sid, debt, description,
+                null, subId, contact, 0, autopay: true,
+                paymentMethodId: Convert.ToString(method["method_id"]) ?? "");
+            if (error is not null)
+            {
+                logger.LogWarning("Autopay subscription {Sub}: {Error}", subId, error);
+                NotifyStaff(c, Convert.ToInt64(row?["id"] ?? 0L), sid, "warning", "Автоплатёж не создан",
+                    $"{debt:0.##} ₽ · {error}", $"autopay-create-failed:{subId}:{today}");
+            }
+        }
     }
 
     /// <summary>Пауза между ручными проверками одного платежа, секунды.</summary>
@@ -648,6 +1297,10 @@ public static class OnlinePayments
             RejectRequest(c, RequestId(row), "Онлайн-оплата не завершена");
             NotifyStaff(c, id, Convert.ToInt64(row["student_id"]), "info", "Онлайн-оплата не завершена",
                 $"{Convert.ToDouble(row["amount"]):0.##} ₽ · платёж отменён в ЮKassa", "canceled");
+            if (Convert.ToInt64(row["autopay"] ?? 0L) == 1)
+                Notify.StudentFamily(c, Convert.ToInt64(row["student_id"]), "payments", "warning", "Автоплатёж не прошёл",
+                    $"Онлайн-оплата на {Convert.ToDouble(row["amount"]):0.##} ₽ не прошла. Оплатите вручную в разделе «Оплата».",
+                    $"autopay-failed:{id}", "#/me-payments");
             return (Reload(c, id), null, false);
         }
 
@@ -677,11 +1330,12 @@ public static class OnlinePayments
         using var tx = c.BeginTransaction();
         var claimed = c.Exec("""
             UPDATE online_payments SET status='processing', processed_by=@u, updated_at=@at
-            WHERE id=@id AND status IN ('pending','waiting','processing')
+            WHERE id=@id AND status IN ('pending','waiting','processing','canceled')
             """, ("@u", processedBy), ("@at", Db.Now()), ("@id", id));
         if (claimed == 0) return (Reload(c, id), null, false);
 
         var studentId = Convert.ToInt64(row["student_id"]);
+        var description = (Convert.ToString(row["description"]) ?? "").Trim();
         var req = RequestId(row) is { } requestId
             ? c.Row("SELECT * FROM payment_requests WHERE id=@id", ("@id", requestId))
             : null;
@@ -698,20 +1352,46 @@ public static class OnlinePayments
         }
         else
         {
+            // платёж без заявки (ссылка от администратора): назначение ссылки становится назначением оплаты
             paymentId = FinanceApi.CreatePayment(c, processedBy, studentId, amount, "online", Db.Today(),
                 NullableId(row, "subscription_id"), NullableId(row, "invoice_id"),
-                "Онлайн-оплата (ЮKassa)", "");
+                description.Length > 0 ? description : "Онлайн-оплата (ЮKassa)", "");
         }
 
-        c.Exec("UPDATE online_payments SET status='succeeded', payment_id=@p, paid_at=@at, error='', updated_at=@at WHERE id=@id",
-            ("@p", paymentId), ("@at", Db.Now()), ("@id", id));
+        var receiptState = ReceiptsEnabled(c) ? pay.ReceiptRegistration : "";
+        c.Exec("UPDATE online_payments SET status='succeeded', payment_id=@p, paid_at=@at, error='', receipt_state=@rs, updated_at=@at WHERE id=@id",
+            ("@p", paymentId), ("@rs", receiptState), ("@at", Db.Now()), ("@id", id));
+        // сохранённая карта для автоплатежей: одна на ученика, ЮKassa вернула payment_method с id
+        var savedCard = false;
+        if (Convert.ToInt64(row["save_method"] ?? 0L) == 1 && pay.PaymentMethodSaved && pay.PaymentMethodId.Length > 0)
+        {
+            c.Exec("DELETE FROM saved_payment_methods WHERE student_id=@s", ("@s", studentId));
+            c.Exec("""
+                INSERT INTO saved_payment_methods(student_id, method_id, title, created_at)
+                VALUES(@s, @m, @t, @at)
+                """, ("@s", studentId), ("@m", pay.PaymentMethodId),
+                ("@t", pay.PaymentMethodTitle.Length > 0 ? pay.PaymentMethodTitle : "Банковская карта"), ("@at", Db.Now()));
+            savedCard = true;
+        }
+        // чек 54-ФЗ: сообщаем, куда он придёт; ошибку регистрации чека показываем сотрудникам
+        var contact = (Convert.ToString(row["receipt_contact"]) ?? "").Trim();
+        var receiptText = receiptState switch
+        {
+            "succeeded" => contact.Length > 0 ? $" Чек придёт на {MaskContact(contact)}." : " Чек отправлен.",
+            "canceled" => " Чек не зарегистрирован. Обратитесь в школу.",
+            _ => ""
+        };
+        var savedText = savedCard ? " Карта сохранена для автоплатежей." : "";
         // подтверждение семье плательщика и уведомление владельцу с администраторами
-        var description = (Convert.ToString(row["description"]) ?? "").Trim();
         var what = description.Length > 0 ? $" ({description})" : "";
         Notify.StudentFamily(c, studentId, "payments", "info", "Оплата получена",
-            $"Онлайн-платёж на {amount:0.##} ₽{what} зачтён. Спасибо!", $"online-payment:{id}", "#/me-payments");
+            $"Онлайн-платёж на {amount:0.##} ₽{what} зачтён. Спасибо!{receiptText}{savedText}", $"online-payment:{id}", "#/me-payments");
         NotifyStaff(c, id, studentId, "info", "Онлайн-оплата получена",
             $"Онлайн-платёж на {amount:0.##} ₽ зачтён", "paid");
+        if (receiptState == "canceled")
+            NotifyStaff(c, id, studentId, "warning", "Чек не зарегистрирован",
+                $"Онлайн-оплата на {amount:0.##} ₽ прошла, но ЮKassa не зарегистрировала чек{(contact.Length > 0 ? $" (контакт: {contact})" : "")}. Проверьте настройки чека.",
+                "receipt-canceled");
         Audit.Write(c, processedBy, "online_payment_paid", "online_payment", id, $"{amount}");
         tx.Commit();
         return (Reload(c, id), null, false);
@@ -966,6 +1646,40 @@ public static class OnlinePayments
     }
 
     /// <summary>
+    /// Ежедневная автоматическая сверка с ЮKassa за вчерашний день.
+    /// При расхождениях уведомляет владельца и администраторов.
+    /// </summary>
+    public static async Task RunDailyReconcileAsync(SqliteConnection c, ILogger logger)
+    {
+        if (!Ready(c)) return;
+        var today = DateTime.Today;
+        var day = today.ToString("yyyy-MM-dd");
+        if (Setting(c, "online_reconcile_day").Trim() == day) return;
+        var ownerId = Convert.ToInt64(c.Scalar(
+            "SELECT id FROM users WHERE role='owner' AND active=1 ORDER BY id LIMIT 1") ?? 0L);
+        if (ownerId <= 0) return;
+        var owner = new CurrentUser(ownerId, "owner", "", "", "", "");
+        var yesterday = today.AddDays(-1);
+        var (report, error) = await ReconcileAsync(c, owner, yesterday, yesterday);
+        if (error is not null)
+        {
+            logger.LogWarning("online reconcile failed: {Error}", error);
+            return;
+        }
+        c.Exec("INSERT INTO settings(key,value) VALUES('online_reconcile_day',@v) " +
+               "ON CONFLICT(key) DO UPDATE SET value=@v", ("@v", day));
+        var problems = Convert.ToInt32(report!["problem_count"] ?? 0);
+        if (problems <= 0) return;
+        var body = $"За {yesterday:dd.MM.yyyy} расхождений: {problems}. " +
+            $"В ЮKassa платежей: {report["yookassa_count"]}, в Триаде: {report["local_count"]}, " +
+            $"сходится: {report["ok_count"]}." +
+            (report["truncated"] is true ? " ЮKassa вернула не все платежи — проверьте период вручную." : "") +
+            " Откройте «Заявки» → «Сверка с ЮKassa». Зачислить оплату можно там же кнопкой «Подтянуть оплату».";
+        Notify.Staff(c, "warning", "Сверка онлайн-платежей с ЮKassa", body, "#/requests",
+            $"online-reconcile:{day}", "online_payments");
+    }
+
+    /// <summary>
     /// Подтягивает оплаченный платёж ЮKassa в Триаду: зачисляет уже известный платёж
     /// или создаёт запись по ученику из метаданных платежа. Сумма и статус
     /// всегда перепроверяются в ЮKassa.
@@ -1091,7 +1805,9 @@ public static class YooKassa
     public sealed record RefundResult(bool Ok, string? Id, string? Status, double? Amount, string? Currency, string? Error, bool Retry = false);
 
     public sealed record PaymentInfo(string Id, string Status, bool Paid, double? Amount, string? Currency,
-        string Description, string CreatedAt, string StudentId, string ReceiptContact);
+        string Description, string CreatedAt, string StudentId, string ReceiptContact,
+        string PaymentMethodId = "", bool PaymentMethodSaved = false, string PaymentMethodTitle = "",
+        string ReceiptRegistration = "");
 
     public sealed record PaymentInfoResult(bool Ok, PaymentInfo? Payment, string? Error, bool Retry = false);
 
@@ -1157,7 +1873,7 @@ public static class YooKassa
 
     public static async Task<CreateResult> CreatePaymentAsync(string shopId, string secret, double amount,
         string returnUrl, string description, Dictionary<string, string> metadata, string idempotenceKey,
-        string receiptContact = "", int vatCode = 1)
+        string receiptContact = "", int vatCode = 1, string paymentMethodId = "", bool savePaymentMethod = false)
     {
         var shortDescription = Short(description);
         var value = amount.ToString("0.00", CultureInfo.InvariantCulture);
@@ -1165,10 +1881,19 @@ public static class YooKassa
         {
             ["amount"] = Money(value),
             ["capture"] = true,
-            ["confirmation"] = new Dictionary<string, object?> { ["type"] = "redirect", ["return_url"] = returnUrl },
             ["description"] = shortDescription,
             ["metadata"] = metadata
         };
+        if (paymentMethodId.Length > 0)
+        {
+            // автоплатёж с сохранённой карты: ссылка на страницу оплаты не нужна
+            payload["payment_method_id"] = paymentMethodId;
+        }
+        else
+        {
+            payload["confirmation"] = new Dictionary<string, object?> { ["type"] = "redirect", ["return_url"] = returnUrl };
+            if (savePaymentMethod) payload["save_payment_method"] = true;
+        }
         if (receiptContact.Length > 0) payload["receipt"] = Receipt(shortDescription, value, receiptContact, vatCode);
         var reply = await SendAsync(HttpMethod.Post, "/payments", shopId, secret, payload, idempotenceKey);
         if (!reply.Ok) return new CreateResult(false, null, null, reply.Error);
@@ -1178,9 +1903,20 @@ public static class YooKassa
         var url = "";
         if (root.TryGetProperty("confirmation", out var conf) && conf.ValueKind == JsonValueKind.Object)
             url = Str(conf, "confirmation_url");
-        if (id.Length == 0 || url.Length == 0)
+        if (id.Length == 0 || (paymentMethodId.Length == 0 && url.Length == 0))
             return new CreateResult(false, null, null, "ЮKassa не вернула ссылку на оплату");
         return new CreateResult(true, id, url, null);
+    }
+
+    /// <summary>Отменяет платёж в ЮKassa, пока он не оплачен (ссылка больше не действует).</summary>
+    public static async Task<(bool Ok, string Status, string? Error)> CancelPaymentAsync(string shopId,
+        string secret, string paymentId, string idempotenceKey)
+    {
+        var reply = await SendAsync(HttpMethod.Post, "/payments/" + Uri.EscapeDataString(paymentId) + "/cancel",
+            shopId, secret, new Dictionary<string, object?>(), idempotenceKey);
+        if (!reply.Ok) return (false, "", reply.Error);
+        using var doc = reply.Doc!;
+        return (true, Str(doc.RootElement, "status"), null);
     }
 
     /// <summary>Платёж ЮKassa целиком: статус, сумма, описание, метаданные и контакт чека.</summary>
@@ -1284,8 +2020,25 @@ public static class YooKassa
             contact = Str(customer, "email");
             if (contact.Length == 0) contact = Str(customer, "phone");
         }
+        // сохранённая карта: ЮKassa возвращает её id и признак сохранения
+        var methodId = "";
+        var methodSaved = false;
+        var methodTitle = "";
+        if (root.TryGetProperty("payment_method", out var pm) && pm.ValueKind == JsonValueKind.Object)
+        {
+            methodId = Str(pm, "id");
+            methodSaved = pm.TryGetProperty("saved", out var savedEl) && savedEl.ValueKind == JsonValueKind.True;
+            methodTitle = Str(pm, "title");
+            if (methodTitle.Length == 0 && pm.TryGetProperty("card", out var card) && card.ValueKind == JsonValueKind.Object)
+            {
+                var last4 = Str(card, "last4");
+                if (last4.Length > 0) methodTitle = "Карта *" + last4;
+            }
+            if (methodTitle.Length == 0 && Str(pm, "type") == "bank_card") methodTitle = "Банковская карта";
+        }
         return new PaymentInfo(id, Str(root, "status"), paid, value, currency, Str(root, "description"),
-            Str(root, "created_at"), studentId, contact);
+            Str(root, "created_at"), studentId, contact, methodId, methodSaved, methodTitle,
+            Str(root, "receipt_registration"));
     }
 
     private static (double? Value, string Currency) ParseAmount(JsonElement root)

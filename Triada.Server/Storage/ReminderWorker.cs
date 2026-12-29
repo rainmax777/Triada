@@ -28,9 +28,64 @@ public sealed class ReminderWorker : BackgroundService
         {
             try { Run(); }
             catch (Exception ex) { _logger.LogError(ex, "Reminder worker error"); }
+            try { await RunDebtRemindersAsync(stoppingToken); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "Debt reminder error"); }
+            // автоплатежи — тоже раз в день, рядом с напоминаниями
+            try { using var c = _db.Open(); await OnlinePayments.RunAutopayAsync(c, _logger); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "Autopay error"); }
+            // автоматическая сверка онлайн-платежей с ЮKassa — раз в день за вчера
+            try { using var c = _db.Open(); await OnlinePayments.RunDailyReconcileAsync(c, _logger); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "Reconcile error"); }
 
             try { await Task.Delay(TimeSpan.FromMinutes(10), stoppingToken); }
             catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>
+    /// Напоминания семье о долге со ссылкой на онлайн-оплату: раз в несколько дней
+    /// (настройка online_reminder_days). Повтор проверяем по журналу уведомлений.
+    /// </summary>
+    private async Task RunDebtRemindersAsync(CancellationToken ct)
+    {
+        using var c = _db.Open();
+        if (!Notify.Enabled(c) || !OnlinePayments.Ready(c)) return;
+        if (OnlinePayments.Setting(c, "online_reminders_enabled").Trim() != "1") return;
+        var days = 5;
+        if (int.TryParse(OnlinePayments.Setting(c, "online_reminder_days").Trim(), out var d) && d is >= 1 and <= 60) days = d;
+        var cutoff = DateTime.Today.AddDays(-(days - 1)).ToString("yyyy-MM-dd");
+        var today = Db.Today();
+        var returnUrl = OnlinePayments.Setting(c, "online_payments_return_url").Trim();
+        foreach (var debtRow in DashboardApi.Debtors(c))
+        {
+            if (ct.IsCancellationRequested) return;
+            var sid = Convert.ToInt64(debtRow["id"]);
+            var debt = Math.Round(Convert.ToDouble(debtRow["total_debt"]), 2);
+            if (debt <= 0.01) continue;
+            // уже напоминали в этом интервале — пропускаем
+            if (c.Long("SELECT COUNT(*) FROM notifications WHERE dedupe_key LIKE @p AND created_at>=@cutoff",
+                    ("@p", $"online-debt-reminder:{sid}:%"), ("@cutoff", cutoff)) > 0) continue;
+            var url = "";
+            try
+            {
+                if (returnUrl.Length > 0)
+                {
+                    var (link, _) = await OnlinePayments.GetOrCreateDebtLinkAsync(c, 0, returnUrl, sid, debt);
+                    url = (Convert.ToString(link?["confirmation_url"]) ?? "").Trim();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "debt reminder link for student {Student} failed", sid);
+            }
+            var body = url.Length > 0
+                ? OnlinePayments.PayLinkText(c, "задолженность по обучению", debt, url)
+                : $"Задолженность: {debt:0.##} ₽. Оплатите онлайн в разделе «Оплата» кабинета.";
+            Notify.StudentFamily(c, sid, "payments", "info", "Напоминаем об оплате", body,
+                $"online-debt-reminder:{sid}:{today}", "#/me-payments");
         }
     }
 

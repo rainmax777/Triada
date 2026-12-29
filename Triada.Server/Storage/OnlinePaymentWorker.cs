@@ -50,6 +50,14 @@ public sealed class OnlinePaymentWorker : BackgroundService
 
     private async Task TickAsync(CancellationToken ct)
     {
+        // ссылки с истёкшим сроком закрываем до проверки статусов
+        using (var gate = _db.Open())
+        {
+            if (!OnlinePayments.Ready(gate)) return;
+            try { await OnlinePayments.ExpireLinksAsync(gate, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "online link expiry failed"); }
+        }
+
         var ids = new List<long>();
         using (var c = _db.Open())
         {

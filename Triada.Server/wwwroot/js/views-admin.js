@@ -1409,7 +1409,7 @@ export async function DebtorsPage(root) {
       <td class="num">${d.unpaid_lessons} шт.${Number(d.unpaid_lessons_amount) ? `<div class="small muted">${money(d.unpaid_lessons_amount)}</div>` : ''}</td>
       <td class="nowrap">${d.promise_on ? `<span class="badge ${d.promise_on < todayISO() ? 'bad' : 'info'}">${esc(fmtDate(d.promise_on))}</span>` : '—'}</td>
       <td class="num strong" style="color:#ff9c9c">${money(d.total_debt)}</td>
-      <td class="num"><div class="row-actions">
+      <td class="num">        <div class="row-actions">
         <button class="btn btn-sm" data-pay="${d.id}" data-amount="${d.total_debt}" type="button">Принять оплату</button>
         <button class="btn btn-sm" data-remind="${d.id}" type="button">Напомнить</button>
       </div></td>
@@ -1456,8 +1456,10 @@ export async function RequestsPage(root) {
         <button class="chip" data-os="canceled" type="button">Отменён</button>
       </div>
       <input class="input" id="online-search" type="search" autocomplete="off" placeholder="Поиск по ученику: имя или телефон" style="max-width:320px">
+      <button class="btn btn-primary btn-sm" id="online-link-btn" type="button">Ссылка на оплату</button>
       <button class="btn btn-sm" id="online-reconcile-btn" type="button">Сверка с ЮKassa</button>
     </div>
+    <div id="online-report-box" class="card" style="margin-bottom:14px"><div class="small muted">Отчёт по онлайн-оплате загружается…</div></div>
     <div id="online-box"><div class="empty">Загрузка…</div></div>
     <div class="section-title" style="margin-top:24px">Заявки на заморозку</div>
     <div id="freeze-box"><div class="empty">Загрузка…</div></div>
@@ -1521,12 +1523,13 @@ export async function RequestsPage(root) {
           <div class="card-head">
             <div>
               <h3>${esc(p.student_name)} · ${money(p.amount)}</h3>
-              <div class="small muted">${esc(fmtDateTime(p.created_at))}${p.description ? ' · ' + esc(p.description) : ''}</div>
+              <div class="small muted">${esc(fmtDateTime(p.created_at))}${p.description ? ' · ' + esc(p.description) : ''}${canSync && p.expires_at ? ' · ссылка до ' + esc(fmtDateTime(p.expires_at)) : ''}</div>
             </div>
             <div class="more"><span class="badge ${tone}">${esc(label)}</span></div>
           </div>
           ${p.error && p.status !== 'succeeded' ? `<div class="small" style="color:#ff9c9c">${esc(p.error)}</div>` : ''}
           ${p.paid_at ? `<div class="small muted" style="margin-top:6px">Зачтён: ${esc(fmtDateTime(p.paid_at))}</div>` : ''}
+          ${p.status === 'succeeded' && p.receipt_state ? `<div class="small muted" style="margin-top:4px">${p.receipt_state === 'canceled' ? '<span style="color:#ff9c9c">Чек не зарегистрирован</span>' : p.receipt_state === 'succeeded' ? 'Чек отправлен' + (p.receipt_contact ? ' на ' + esc(p.receipt_contact) : '') : 'Чек: ' + esc(p.receipt_state)}</div>` : ''}
           ${Number.isFinite(refunded) && refunded > 0 ? `<div class="small muted" style="margin-top:4px">Возвращено: ${money(refunded)}</div>` : ''}
           ${refunds.length ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${refunds.map((r) => {
             const [rLabel, rTone] = ONLINE_REFUND_LABELS[r.status] || [r.status, ''];
@@ -1541,6 +1544,9 @@ export async function RequestsPage(root) {
           }).join('')}</div>` : ''}
           ${(canSync || canRefund) ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
             ${canSync ? `<button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>` : ''}
+            ${p.status === 'waiting' && p.confirmation_url ? `<button class="btn btn-sm" data-copy-link="${esc(p.confirmation_url)}" type="button">Скопировать ссылку</button>` : ''}
+            ${p.status === 'waiting' && p.confirmation_url ? `<button class="btn btn-primary btn-sm" data-notify-link="${p.id}" type="button">Отправить родителю</button>` : ''}
+            ${canSync ? `<button class="btn btn-sm" data-cancel-link="${p.id}" type="button">Отменить ссылку</button>` : ''}
             ${canRefund ? `<button class="btn btn-danger btn-sm" data-online-refund="${p.id}" type="button">Вернуть деньги</button>` : ''}
           </div>` : ''}
         </div>`;
@@ -1565,6 +1571,30 @@ export async function RequestsPage(root) {
             toast(e.message, 'bad');
             await loadOnline();
           }
+        };
+      });
+
+      box.querySelectorAll('[data-copy-link]').forEach((b) => {
+        b.onclick = () => copyPaymentLink(b.dataset.copyLink);
+      });
+      box.querySelectorAll('[data-notify-link]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          try {
+            await api.post(`/api/admin/online-payments/${b.dataset.notifyLink}/notify`);
+            toast('Уведомление со ссылкой отправлено родителю', 'good');
+          } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+        };
+      });
+      box.querySelectorAll('[data-cancel-link]').forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmBox('Отменить ссылку? Родитель больше не сможет по ней заплатить.'))) return;
+          b.disabled = true;
+          try {
+            await api.post(`/api/admin/online-payments/${b.dataset.cancelLink}/cancel`);
+            toast('Ссылка отменена', 'good');
+          } catch (e) { toast(e.message, 'bad'); }
+          await Promise.all([loadOnline(), load()]);
         };
       });
 
@@ -1679,12 +1709,179 @@ export async function RequestsPage(root) {
     clearTimeout(onlineTimer);
     onlineTimer = setTimeout(loadOnline, 250);
   };
+  const linkBtn = root.querySelector('#online-link-btn');
+  if (linkBtn) linkBtn.onclick = () => openPaymentLink(() => loadOnline());
   const reconcileBtn = root.querySelector('#online-reconcile-btn');
+  const reportBox = root.querySelector('#online-report-box');
+  const reportMonth = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+  const loadOnlineReport = async (month) => {
+    if (!reportBox) return;
+    try {
+      const r = await api.get(`/api/admin/online-payments/report?month=${encodeURIComponent(month || reportMonth())}`);
+      const value = r.month || reportMonth();
+      reportBox.innerHTML = `<div class="card-head" style="margin-bottom:10px">
+          <h3>Онлайн-оплата за месяц</h3>
+          <input class="input" id="online-report-month" type="month" style="max-width:170px" value="${esc(value)}">
+        </div>
+        <div class="grid grid-4" style="gap:10px">
+          <div class="stat"><div class="label">Оплачено онлайн</div><div class="value">${money(r.succeeded_amount)}</div><div class="small muted">платежей: ${Number(r.succeeded_count) || 0}</div></div>
+          <div class="stat"><div class="label">Ждут оплаты</div><div class="value">${money(r.waiting_amount)}</div><div class="small muted">платежей: ${Number(r.waiting_count) || 0}</div></div>
+          <div class="stat"><div class="label">Ссылки от администратора</div><div class="value">${Number(r.links_paid) || 0} из ${Number(r.links_count) || 0}</div><div class="small muted">оплачено из созданных, ждут: ${Number(r.links_waiting) || 0}</div></div>
+          <div class="stat"><div class="label">Возвращено</div><div class="value">${money(r.refunded_amount)}</div><div class="small muted">отменено: ${Number(r.canceled_count) || 0}, с ошибкой: ${Number(r.failed_count) || 0}</div></div>
+        </div>`;
+      const monthInput = reportBox.querySelector('#online-report-month');
+      if (monthInput) monthInput.onchange = () => loadOnlineReport(monthInput.value);
+    } catch (e) {
+      reportBox.innerHTML = `<div class="small muted">${esc(e.message)}</div>`;
+    }
+  };
   if (reconcileBtn) reconcileBtn.onclick = () => openOnlineReconcile(() => {
     loadOnline();
     load();
   });
-  await Promise.all([load(), loadOnline(), loadFreezes(), loadFreezeHistory()]);
+  await Promise.all([load(), loadOnline(), loadOnlineReport(reportMonth()), loadFreezes(), loadFreezeHistory()]);
+}
+
+/* Ссылка на оплату от администратора: ученик, назначение и сумма — ссылка на страницу ЮKassa для родителя. */
+async function copyPaymentLink(url) {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(url); ok = true; }
+  } catch { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch { ok = false; }
+  }
+  if (ok) toast('Ссылка скопирована', 'good');
+  else toast('Не удалось скопировать. Выделите ссылку и нажмите Ctrl+C.', 'bad');
+  return ok;
+}
+
+export function openPaymentLink(onCreated) {
+  const receipts = !!state.meta?.online_receipts;
+  const m = openModal({
+    title: 'Ссылка на оплату',
+    content: `
+      ${field({ name: 'student_id', label: 'Ученик', type: 'select', required: true, options: [{ value: '', label: '— выберите —' }, ...studentOptions()] })}
+      ${field({ name: 'target', label: 'За что', type: 'select', options: [{ value: '', label: 'Без привязки — закроет долги сама' }] })}
+      <div class="form-row">
+        ${field({ name: 'amount', label: 'Сумма, ₽', type: 'number', min: 1, step: 50, required: true })}
+        ${field({ name: 'purpose', label: 'Назначение', placeholder: 'Абонемент 8 занятий' })}
+      </div>
+      <div class="form-row">
+        ${field({ name: 'expires_hours', label: 'Срок ссылки', type: 'select', value: '48', options: [
+          { value: '24', label: '24 часа' }, { value: '48', label: '2 дня' }, { value: '72', label: '3 дня' }, { value: '168', label: '7 дней' }
+        ] })}
+        ${receipts ? field({ name: 'contact', label: 'Email или телефон для чека', placeholder: 'если пусто — контакт родителя' }) : ''}
+      </div>
+      <div class="form-hint" style="margin:-6px 0 14px">Родитель откроет ссылку и оплатит картой или через СБП. После оплаты платёж зачтётся сам. Когда срок ссылки кончится, она перестанет действовать.</div>
+      <div id="pay-link-box"></div>`,
+    footer: `${btn('Закрыть', 'close')}${btn('Создать ссылку', 'create', 'btn-primary')}`
+  });
+  const r = m.root;
+  r.querySelector('[data-act="close"]').onclick = () => m.close();
+  const createBtn = r.querySelector('[data-act="create"]');
+  const box = r.querySelector('#pay-link-box');
+  const studentSel = r.querySelector('select[name="student_id"]');
+  const targetSel = r.querySelector('select[name="target"]');
+  const amountInput = r.querySelector('input[name="amount"]');
+  const purposeInput = r.querySelector('input[name="purpose"]');
+  let targets = {};
+  const loadTargets = async () => {
+    targets = {};
+    targetSel.innerHTML = '<option value="">Без привязки — закроет долги сама</option>';
+    if (!studentSel.value) return;
+    try {
+      const d = await api.get(`/api/admin/students/${studentSel.value}/online-link-options`);
+      (d.invoices || []).forEach((i) => {
+        targets[`invoice:${i.id}`] = { invoiceId: i.id, due: i.left_amount, purpose: `Оплата счёта: ${i.title}` };
+        targetSel.insertAdjacentHTML('beforeend', `<option value="invoice:${i.id}">Счёт: ${esc(i.title)} · остаток ${money(i.left_amount)}</option>`);
+      });
+      (d.subscriptions || []).forEach((s) => {
+        targets[`sub:${s.id}`] = { subscriptionId: s.id, due: s.debt, purpose: `Оплата абонемента: ${s.title}` };
+        targetSel.insertAdjacentHTML('beforeend', `<option value="sub:${s.id}">Абонемент: ${esc(s.title)} · долг ${money(s.debt)}</option>`);
+      });
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  studentSel.onchange = loadTargets;
+  targetSel.onchange = () => {
+    const t = targets[targetSel.value];
+    if (!t) return;
+    if (!isHidden(t.due)) amountInput.value = t.due;
+    purposeInput.value = t.purpose;
+  };
+  // Один ключ на попытку: повтор после обрыва связи вернёт ту же ссылку, а не создаст вторую.
+  let requestKey = `paylink-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let saving = false;
+  createBtn.onclick = async () => {
+    if (saving) return;
+    const v = formValues(r);
+    if (!v.student_id) return toast('Выберите ученика', 'bad');
+    const t = targets[v.target] || {};
+    if (!Number(v.amount) || Number(v.amount) <= 0) return toast('Укажите сумму', 'bad');
+    saving = true;
+    createBtn.disabled = true;
+    try {
+      const res = await api.postOnce('/api/admin/online-payments/link', {
+        student_id: Number(v.student_id),
+        amount: Number(v.amount),
+        purpose: v.purpose || '',
+        contact: v.contact || '',
+        invoice_id: t.invoiceId || null,
+        subscription_id: t.subscriptionId || null,
+        expires_hours: Number(v.expires_hours) || 48
+      }, requestKey);
+      const url = res.confirmation_url || '';
+      if (!url) { toast('ЮKassa не вернула ссылку на оплату', 'bad'); return; }
+      requestKey = `paylink-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const student = studentOptions().find((s) => Number(s.value) === Number(v.student_id));
+      const school = state.meta?.school?.school_name || 'ТриадА';
+      const desc = res.description || v.purpose || 'Оплата обучения';
+      const msgText = `Здравствуйте! Просим оплатить занятия в школе «${school}»: ${desc}, ${res.amount} ₽. Ссылка на оплату: ${url}`;
+      box.innerHTML = `<div class="card" style="margin-top:12px">
+        <div class="small muted">Ссылка на оплату · ${esc(student ? student.label : '')} · ${money(res.amount)}${res.expires_at ? ' · до ' + esc(fmtDateTime(res.expires_at)) : ''}</div>
+        <input class="input" id="pay-link-url" readonly value="${esc(url)}" style="margin-top:6px">
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" data-act="copy-link" type="button">Скопировать ссылку</button>
+          <button class="btn btn-sm" data-act="copy-text" type="button">Скопировать текст для WhatsApp</button>
+          <button class="btn btn-primary btn-sm" data-act="notify" type="button">Отправить родителю</button>
+          <a class="btn btn-sm" href="${esc(url)}" target="_blank" rel="noopener">Открыть</a>
+        </div>
+        <div class="form-hint" style="margin-top:8px">«Отправить родителю» — уведомление в кабинете и приложении. «Скопировать текст» — готовое сообщение для мессенджера.</div>
+      </div>`;
+      const urlInput = box.querySelector('#pay-link-url');
+      box.querySelector('[data-act="copy-link"]').onclick = () => copyPaymentLink(url);
+      box.querySelector('[data-act="copy-text"]').onclick = () => copyPaymentLink(msgText);
+      const notifyBtn = box.querySelector('[data-act="notify"]');
+      notifyBtn.onclick = async () => {
+        notifyBtn.disabled = true;
+        try {
+          await api.post(`/api/admin/online-payments/${res.id}/notify`);
+          toast('Уведомление со ссылкой отправлено родителю', 'good');
+        } catch (e) { toast(e.message, 'bad'); notifyBtn.disabled = false; }
+      };
+      createBtn.textContent = 'Создать ещё ссылку';
+      if (onCreated) onCreated();
+      urlInput.focus();
+      urlInput.select();
+    } catch (e) {
+      toast(e.message, 'bad');
+    } finally {
+      createBtn.disabled = false;
+      saving = false;
+    }
+  };
 }
 
 /* Сверка онлайн-платежей с ЮKassa за период: расхождения и кнопка «Подтянуть оплату». */

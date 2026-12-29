@@ -619,7 +619,11 @@ CREATE TABLE IF NOT EXISTS online_payments (
   error               TEXT NOT NULL DEFAULT '',
   created_at          TEXT NOT NULL DEFAULT '',
   updated_at          TEXT NOT NULL DEFAULT '',
-  sync_requested_at   TEXT NOT NULL DEFAULT '' -- время последней ручной проверки статуса
+  sync_requested_at   TEXT NOT NULL DEFAULT '', -- время последней ручной проверки статуса
+  expires_at          TEXT NOT NULL DEFAULT '', -- срок действия ссылки на оплату (пусто — без срока)
+  autopay             INTEGER NOT NULL DEFAULT 0, -- автоплатёж с сохранённой карты
+  receipt_state       TEXT NOT NULL DEFAULT '', -- регистрация чека в ЮKassa: pending | succeeded | canceled
+  save_method         INTEGER NOT NULL DEFAULT 0 -- сохранить карту для автоплатежей после оплаты
 );
 CREATE INDEX IF NOT EXISTS ix_online_payments_student ON online_payments(student_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_online_payments_provider ON online_payments(provider_payment_id)
@@ -639,6 +643,15 @@ CREATE TABLE IF NOT EXISTS online_payment_events (
   created_at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_online_payment_events_payment ON online_payment_events(online_payment_id);
+
+-- сохранённая карта для автоплатежей: одна на ученика (номер карты и ключ хранит ЮKassa)
+CREATE TABLE IF NOT EXISTS saved_payment_methods (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  method_id  TEXT NOT NULL DEFAULT '', -- payment_method_id в ЮKassa
+  title      TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT ''
+);
 
 -- возвраты онлайн-платежей через ЮKassa: полная сумма или часть
 CREATE TABLE IF NOT EXISTS online_refunds (
@@ -713,7 +726,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(p
                      "ALTER TABLE users ADD COLUMN ui_prefs TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE online_payments ADD COLUMN receipt_contact TEXT NOT NULL DEFAULT ''",
                      "ALTER TABLE online_payment_events ADD COLUMN online_refund_id INTEGER",
-                     "ALTER TABLE online_payments ADD COLUMN sync_requested_at TEXT NOT NULL DEFAULT ''"
+                     "ALTER TABLE online_payments ADD COLUMN sync_requested_at TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE online_payments ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE online_payments ADD COLUMN autopay INTEGER NOT NULL DEFAULT 0",
+                     "ALTER TABLE online_payments ADD COLUMN receipt_state TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE online_payments ADD COLUMN save_method INTEGER NOT NULL DEFAULT 0",
+                     "ALTER TABLE subscriptions ADD COLUMN autopay INTEGER NOT NULL DEFAULT 0"
                  })
         {
             try { c.Exec(sql); }
@@ -820,6 +838,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_online_refunds_provider ON online_refunds(p
             ("online_payments_return_url", ""),
             ("yookassa_receipt_enabled", "0"),
             ("yookassa_vat_code", "1"),
+            ("online_link_hours", "48"),
+            ("online_reminders_enabled", "0"),
+            ("online_reminder_days", "5"),
+            ("online_autopay_enabled", "0"),
             ("currency", "₽"),
             ("absent_deducts_lesson", "0"),
             ("subscription_warning_days", "7"),

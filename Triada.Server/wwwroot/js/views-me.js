@@ -29,6 +29,12 @@ function isRecentOnlinePayment(createdAt) {
   const t = new Date(String(createdAt || '').replace(' ', 'T')).getTime();
   return Number.isFinite(t) && Date.now() - t <= ONLINE_RESUME_HOURS * 3600 * 1000;
 }
+// Ссылка с ограниченным сроком: после expires_at она больше не действует.
+function isLinkFresh(expiresAt) {
+  if (!expiresAt) return true;
+  const t = new Date(String(expiresAt).replace(' ', 'T')).getTime();
+  return Number.isFinite(t) && t > Date.now();
+}
 
 // Ссылка на оплату по СБП задаётся владельцем в «Настройках школы».
 // Если настройка пуста (или её нет в базе), используется стандартная ссылка школы.
@@ -659,7 +665,8 @@ export async function MePaymentsPage(root) {
       const debt = sumMoney(active, 'debt', open, 'left_amount');
       // незавершённая онлайн-оплата: можно вернуться на страницу ЮKassa и закончить,
       // но только свежая — старые ссылки могут быть уже недействительны
-      const pendingOnline = online.find((p) => p.status === 'waiting' && p.confirmation_url && isRecentOnlinePayment(p.created_at));
+      const pendingOnline = online.find((p) => p.status === 'waiting' && p.confirmation_url
+        && isRecentOnlinePayment(p.created_at) && isLinkFresh(p.expires_at));
 
       debtBox.innerHTML = `<div class="card">
         <div class="card-head"><h3>К оплате сейчас</h3>${debt > 0 ? '<span class="badge bad more">есть долг</span>' : '<span class="badge good more">всё оплачено</span>'}</div>
@@ -674,7 +681,7 @@ export async function MePaymentsPage(root) {
         }).join('')}
         ${active.filter((s) => Number(s.debt) > 0).map((s) => `
           <div class="kv"><span class="k">${esc(s.tariff_name)} · остаток по абонементу</span>
-            <span class="nowrap">${money(s.debt)}${onlineReady ? ` <button class="btn btn-sm" data-pay-sub="${s.id}" type="button">Оплатить онлайн</button>` : ''}</span></div>`).join('')}
+            <span class="nowrap">${money(s.debt)}${onlineReady && Number(s.debt) > 0 ? ` <button class="btn btn-sm" data-pay-sub="${s.id}" type="button">Оплатить онлайн</button>` : ''}</span></div>`).join('')}
         ${debt === 0 ? '<div class="small muted">Задолженности нет. Спасибо, что вы с нами!</div>' : ''}
         ${pendingOnline ? `<div class="notice" style="margin-top:12px">Онлайн-оплата на ${money(pendingOnline.amount)} не завершена.
           <a href="${esc(pendingOnline.confirmation_url)}" style="text-decoration:underline;margin-left:6px">Продолжить оплату</a></div>` : ''}
@@ -734,7 +741,7 @@ export async function MePaymentsPage(root) {
             const canSync = ['pending', 'waiting', 'processing'].includes(p.status);
             return `<tr>
               <td class="nowrap">${esc(fmtDate(p.created_at))}</td>
-              <td>${esc(p.description || 'Онлайн-оплата')}${p.error && p.status !== 'succeeded' ? `<div class="small muted">${esc(p.error)}</div>` : ''}</td>
+              <td>${esc(p.description || 'Онлайн-оплата')}${p.status === 'succeeded' && p.receipt_state ? `<div class="small muted">${p.receipt_state === 'canceled' ? 'Чек не зарегистрирован — обратитесь в школу' : p.receipt_state === 'succeeded' ? 'Чек отправлен' + (p.receipt_contact ? ' на ' + esc(p.receipt_contact) : '') : ''}</div>` : ''}${p.error && p.status !== 'succeeded' ? `<div class="small muted">${esc(p.error)}</div>` : ''}</td>
               <td class="num strong">${money(p.amount)}</td>
               <td><span class="badge ${tone}">${esc(label)}</span></td>
               <td class="num">${canSync ? `<button class="btn btn-sm" data-online-sync="${p.id}" type="button">Проверить оплату</button>` : ''}</td>
@@ -883,7 +890,8 @@ export async function MePaymentsPage(root) {
       submitLabel: 'Перейти к оплате',
       busyLabel: 'Готовим оплату…',
       submit: async ({ groupId, tariffId, root }) => {
-        const contact = receipts ? String(formValues(root).contact || '').trim() : '';
+        const v = formValues(root);
+        const contact = receipts ? String(v.contact || '').trim() : '';
         if (receipts && !contact) throw new Error('Укажите email или телефон для чека');
         const res = await api.postOnce('/api/me/online-payments', {
           studentId: current.id, tariffId, groupId, contact

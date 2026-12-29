@@ -1,8 +1,17 @@
 {
     "name":  "Triada",
-    "generatedAt":  "2026-12-29T10:14:55Z",
-    "latest":  "1.1.76",
+    "generatedAt":  "2026-12-29T11:49:53Z",
+    "latest":  "1.1.77",
     "releases":  [
+                     {
+                         "version":  "1.1.77",
+                         "releasedAt":  "2026-12-29",
+                         "notes":  "Напоминания о долге со ссылкой на оплату и автоплатёж с сохранённой картой: настройки, кнопка «Напомнить со ссылкой» у должников, сохранение карты и управление автоплатежом в кабинете.",
+                         "file":  "Triada-1.1.77.zip",
+                         "sizeBytes":  92342154,
+                         "sha256":  "C37AB798CA097D150CFB6E4547D47DE88986BAA30A7E2CCA1FCB0F081C25131A",
+                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.77/Triada-1.1.77.zip"
+                     },
                      {
                          "version":  "1.1.76",
                          "releasedAt":  "2026-12-29",
@@ -38,15 +47,6 @@
                          "sizeBytes":  92278345,
                          "sha256":  "11E4FA83ED8DBD17A0E5AE70EBB1C40F2077EA9CFF82EDABE2C5FB858B7FB7C2",
                          "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.73/Triada-1.1.73.zip"
-                     },
-                     {
-                         "version":  "1.1.72",
-                         "releasedAt":  "2026-12-25",
-                         "notes":  "",
-                         "file":  "Triada-1.1.72.zip",
-                         "sizeBytes":  92246477,
-                         "sha256":  "F50F79ECCF43945684C072CA52A941AFBBD4D3B32AC787E6E25E813BD8980D3C",
-                         "url":  "https://github.com/rainmax777/Triada/releases/download/v1.1.72/Triada-1.1.72.zip"
                      }
                  ]
 }
